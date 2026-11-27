@@ -89,6 +89,23 @@ test('a machine that couldn’t connect says why, and offers to retry or edit it
   expect(screen.getByLabelText('Destination')).toHaveValue('me@vps.example.com')
 })
 
+test('machine dates in date-first locales do not get an ago suffix', () => {
+  const date = Date.now() - 31 * 86_400_000
+  const original = Date.prototype.toLocaleDateString
+  const locale = vi.spyOn(Date.prototype, 'toLocaleDateString').mockImplementation(function (this: Date, _locales, options) {
+    return original.call(this, 'fr-FR', options)
+  })
+
+  try {
+    show([THIS, { ...VPS, state: 'failed', reason: 'Unavailable', since: date }], 'native')
+    const said = new Date(date).toLocaleDateString('fr-FR', { month: 'short', day: 'numeric' })
+    expect(screen.getByRole('region', { name: 'vps' })).toHaveTextContent(`Tried ${said}`)
+    expect(screen.getByRole('region', { name: 'vps' })).not.toHaveTextContent(`${said} ago`)
+  } finally {
+    locale.mockRestore()
+  }
+})
+
 test('a machine’s own page lists the machines but can’t change them, though it can retry opening one', () => {
   const down: Backend = { ...VPS, id: 'ssh:down', label: 'down', state: 'failed', reason: 'Couldn’t reach it.' }
   show([THIS, { ...VPS, state: 'connected' }, down], 'ssh:vps')

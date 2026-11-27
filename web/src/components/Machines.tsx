@@ -22,18 +22,13 @@ import { useNow } from '../now'
 import { keys } from '../query'
 import { fieldsOf, machineProblem, withCode } from '../machines'
 import { SETTINGS_HEADING } from '../settingsContext'
-import { ago } from '../time'
+import { agoWithSuffix } from '../time'
 import { Banner, Button, Dot, Icon, type IconName, Input, Menu, Spinner, cx, toast } from '../ui'
 
 /** Says why switching machines failed; mounted once, beside the toasts. */
 export function SwitchFailures() {
   useSwitchFailed(useCallback((failure: SwitchFailure) => toast(<>{withCode(failure.reason)}</>, 'danger'), []))
   return null
-}
-
-const since = (ms: number, now: number) => {
-  const said = ago(ms, now)
-  return /^\d/.test(said) ? `${said} ago` : said
 }
 
 function Status({ backend, shown, installing }: { backend: Backend; shown: boolean; installing?: string }) {
@@ -176,16 +171,16 @@ function MachineRow({
     machine.state === 'connecting'
       ? machine.step
       : machine.state === 'failed'
-        ? machine.since && `Tried ${since(machine.since, now)}`
+        ? machine.since && `Tried ${agoWithSuffix(machine.since, now)}`
         : machine.pendingRestart && machine.state === 'connected'
           ? joined([machine.version && `silt ${machine.version} installed`, restarts(machine.pendingRestart)])
           : machine.state === 'connected' || shown
             ? joined([
                 machine.version && `silt ${machine.version}`,
-                !shown && machine.since && `connected ${since(machine.since, now)}`,
+                !shown && machine.since && `connected ${agoWithSuffix(machine.since, now)}`,
               ])
             : joined([
-                machine.lastShown ? `Last shown ${since(machine.lastShown, now)}` : 'Not shown yet',
+                machine.lastShown ? `Last shown ${agoWithSuffix(machine.lastShown, now)}` : 'Not shown yet',
                 alias && (
                   <>
                     a <code className="font-mono">Host</code> in <code className="font-mono">~/.ssh/config</code>
