@@ -1637,6 +1637,10 @@ impl Core {
                 Ok(thread) => to_response(self.set_preset(thread, preset).await),
                 Err(error) => Response::error(error),
             },
+            Request::AgentSandbox { thread, sandbox } => match self.find_thread(&thread) {
+                Ok(thread) => to_response(self.set_sandbox(thread, sandbox).await),
+                Err(error) => Response::error(error),
+            },
             Request::AcpSteer { thread, text, attachments } => {
                 let steer = match (self.find_thread(&thread), crate::acp::decode(attachments, &self.data_dir)) {
                     (Ok(thread), Ok(files)) => self.acp_steer(thread, &text, files).await,
