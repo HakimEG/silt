@@ -1,3 +1,4 @@
+mod blobs;
 mod capture;
 mod daemon;
 mod hook;
@@ -11,9 +12,9 @@ use exn::{Exn, ResultExt};
 
 use crate::BenchError;
 use crate::budgets::{
-    APP_HISTORY, APP_THREADS, CAPTURE_VIEW_WAIT, CHECKOUT_RESCAN, DAEMON_IDLE, DAEMON_READY, DAEMON_STARTUP, DOC_REPLAY,
-    IMPORT_SESSION, Measured, PAGE_FOLD, RECORD_HOOK, RECORD_HOOK_DAEMONLESS, RECORD_IMPORT, SHEET_EVAL, STORE_SIZE, SYNC_PULL,
-    SYNC_PUSH,
+    APP_HISTORY, APP_THREADS, BLOB_RANGE, BLOB_READ, BLOB_SIZE, BLOB_STORE, CAPTURE_VIEW_WAIT, CHECKOUT_RESCAN, DAEMON_IDLE,
+    DAEMON_READY, DAEMON_STARTUP, DOC_REPLAY, IMPORT_SESSION, Measured, PAGE_FOLD, RECORD_HOOK, RECORD_HOOK_DAEMONLESS,
+    RECORD_IMPORT, SHEET_EVAL, STORE_SIZE, SYNC_PULL, SYNC_PUSH,
 };
 use crate::fixtures::Fixtures;
 
@@ -26,10 +27,11 @@ pub enum Scenario {
     Sync,
     Pages,
     Capture,
+    Blobs,
 }
 
 impl Scenario {
-    pub const ALL: [Self; 6] = [Self::Hook, Self::Rescan, Self::Daemon, Self::Sync, Self::Pages, Self::Capture];
+    pub const ALL: [Self; 7] = [Self::Hook, Self::Rescan, Self::Daemon, Self::Sync, Self::Pages, Self::Capture, Self::Blobs];
 
     pub fn budgets(self) -> &'static [&'static str] {
         match self {
@@ -39,6 +41,7 @@ impl Scenario {
             Self::Sync => &[SYNC_PUSH, SYNC_PULL, APP_THREADS, APP_HISTORY],
             Self::Pages => &[PAGE_FOLD, DOC_REPLAY, SHEET_EVAL],
             Self::Capture => &[CAPTURE_VIEW_WAIT],
+            Self::Blobs => &[BLOB_SIZE, BLOB_STORE, BLOB_READ, BLOB_RANGE],
         }
     }
 
@@ -66,6 +69,10 @@ impl Scenario {
             Self::Sync => sync::measure(silt, root.path(), fixtures).await,
             Self::Pages => Ok(pages::measure()),
             Self::Capture => capture::measure(silt, root.path()).map(|wait| vec![(CAPTURE_VIEW_WAIT, wait)]),
+            Self::Blobs => {
+                let transcript = fixtures.transcript().or_raise(|| BenchError("cannot write the transcript".into()))?;
+                blobs::measure(root.path(), &transcript)
+            }
         };
         if keep {
             eprintln!("silt-bench: kept {self:?} in {}", root.keep().display());

@@ -147,3 +147,4 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0139](0139-macos-and-windows-ci-advisory-at-first.md) | macOS and Windows CI, advisory at first | accepted |
 | [0143](0143-capture-reads-files-off-the-core.md) | Capture reads files off the core, in batches | accepted |
 | [0146](0146-text-bases-binaries-by-reference-and-unrecorded-files.md) | Text bases as blobs, binaries by reference, and files too large to record | accepted |
+| [0149](0149-blobs-compressed-in-seekable-frames.md) | Blobs compressed at rest, in seekable frames | accepted |

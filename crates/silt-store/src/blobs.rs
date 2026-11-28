@@ -426,7 +426,10 @@ pub fn hash_file(path: &Path) -> io::Result<(BlobHash, u64)> {
 fn put_file(root: &Path, durable: bool, source: &Path, take: bool) -> io::Result<(BlobHash, u64)> {
     // A file that stays raw, as most uploads (videos, images) do, is moved
     // rather than written again.
-    if take && !compresses(std::fs::File::open(source)?)? && let Some(moved) = move_file(root, durable, source)? {
+    if take
+        && !compresses(std::fs::File::open(source)?)?
+        && let Some(moved) = move_file(root, durable, source)?
+    {
         return Ok(moved);
     }
     let stored = put_reader(root, durable, std::fs::File::open(source)?)?;
@@ -873,7 +876,9 @@ mod tests {
         assert!(!video.exists() && !notes.exists());
         #[cfg(unix)]
         assert_eq!(
-            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(Form::Raw.path(&dir.path().join("blobs"), raw)).expect("stat")),
+            std::os::unix::fs::MetadataExt::ino(
+                &std::fs::metadata(Form::Raw.path(&dir.path().join("blobs"), raw)).expect("stat")
+            ),
             inode,
             "moved, not written again"
         );
