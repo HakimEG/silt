@@ -6719,6 +6719,7 @@ version = "0.0.1"
 dependencies = [
  "exn",
  "pulldown-cmark",
+ "silt-proto",
  "tempfile",
  "thiserror 2.0.21",
 ]

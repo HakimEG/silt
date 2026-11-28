@@ -2,6 +2,8 @@
 
 User-visible changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/). A change to the sync protocol says so in bold: every machine and the server then need updating together.
 
+New entries wait in [`changes/`](changes/README.md), a file each, until a release folds them in here. `cargo run -p silt-site -- changelog` prints `[Unreleased]` with them, as the docs site's Changelog page shows it.
+
 ## [Unreleased]
 
 Silt has no releases yet; this section collects what changes until the first one. The git history has everything before this file began.
@@ -15,7 +17,6 @@ Protocol version 26.
 - **Agents from the web UI** over ACP, agents asking other agents, artifacts, themes, workspaces with their own rules, Silt's sandbox on Linux, plugins, and local models.
 
 ### Added
-- Threads start in folders that aren't git repositories, without adding a `.git` to them (ADR 0147). `silt claude`, New thread and resume record such a folder through a git directory Silt keeps for it under `folders/` in its data directory, and its threads work in the folder itself. What isn't recorded is that directory's `info/exclude`, which starts with other version controls' directories, `node_modules`, `target`, `.venv`, `__pycache__`, `build`, `dist`, and Unity's and Unreal's caches, and the folder's `.gitignore` files apply too. Run `git init` there later and its threads go on in the repository, with nothing recorded lost.
 - Silt's sandbox in the composer (ADR 0140). A shield before the agent's mark, in a thread, New thread and New chat, says whether the agent runs in Silt's sandbox, and opens what it reaches: the switch, the network, devices, and the GPU, Docker and `ssh-agent`. The choice is the thread's, kept for its later runs, from the web UI and a terminal alike, and starts as its workspace's rules; **Make it the workspace's** saves it there. An org's policy still locks and caps it. A running agent keeps the sandbox it started in, and a change offers to restart it.
 - The message box shows how much of your Antigravity plan is left, as it does for Claude Code, Codex and GitHub Copilot: the 5-hour and weekly limits for Gemini and for Claude & GPT, and your plan. The daemon asks `agy` itself, through the `statusLine` hook it runs for a moment with a scratch folder, and keeps the answer three minutes. Silt never reads Antigravity's sign-in. **Plan usage** in Settings › Network turns it off (ADR 0095).
 - While an agent works, ⏎ steers it: Claude, Codex and OpenCode hear your prompt once the step they're on ends, such as the command they run, and go on in the same turn rather than waiting for it to end. The prompt shows dashed where it will land until the agent takes it in, with **Send now** beside it to stop the turn and send it at once. The button beside + reads **Queue** (⌘⏎, Ctrl+⏎) to hold a prompt for when the turn ends instead. Other agents keep ⏎ queueing and Steer now (ADR 0138).
