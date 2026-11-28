@@ -74,6 +74,7 @@ impl Core {
             .deferred_uploads()
             .unwrap_or_default()
             .into_iter()
+            .filter(|(hash, _)| !self.deferred.awaiting_push.values().any(|(_, held)| held.contains(hash)))
             .filter_map(|(hash, family)| Some((hash, self.remote_of(family.parse().ok()?)?.clone())))
             .collect();
         if waiting.is_empty() {
@@ -177,13 +178,17 @@ impl Core {
             .collect();
         self.learn_secrets(found);
         let (blobs, deferred) = referenced_blobs(&deltas, self.store.blobs());
-        Some(PushBatch { family, epoch: self.sync_epoch(family), blobs, deferred, deltas })
+        let epoch = self.sync_epoch(family);
+        self.deferred.awaiting_push.insert(family, (epoch, deferred.clone()));
+        Some(PushBatch { family, epoch, blobs, deferred, deltas })
     }
 
     /// Starts the family's sync over from `sync`. Answers to requests sent
     /// under the old state are ignored when they come.
     pub(crate) fn replace_sync(&mut self, family: FamilyId, sync: ClientSync) {
         *self.sync_epochs.entry(family).or_default() += 1;
+        // The push in flight is answered under the old epoch and ignored.
+        self.deferred.awaiting_push.remove(&family);
         self.syncs.insert(family, sync);
     }
 
@@ -199,6 +204,9 @@ impl Core {
         outcome: Outcome,
         error: Option<String>,
     ) {
+        if self.deferred.awaiting_push.get(&family).is_some_and(|(held, _)| *held == epoch) {
+            self.deferred.awaiting_push.remove(&family);
+        }
         if epoch != self.sync_epoch(family) {
             return;
         }
@@ -206,6 +214,7 @@ impl Core {
         let effects = self.syncs.entry(family).or_default().on_push(generation, outcome);
         self.handle_effects(family, effects).await;
         self.save_sync(family).await;
+        self.drive_deferred_uploads();
     }
 
     pub(crate) async fn pulled(
@@ -839,6 +848,9 @@ pub(crate) struct DeferredUploads {
     running: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// When the last try failed, to wait a while before the next.
     failed: std::sync::Arc<Mutex<Option<Instant>>>,
+    /// The large files of each family's push in flight, sent only once the
+    /// server has answered it, so they never go before their deltas.
+    awaiting_push: HashMap<FamilyId, (u64, Vec<BlobHash>)>,
 }
 
 pub(crate) struct PushBatch {
