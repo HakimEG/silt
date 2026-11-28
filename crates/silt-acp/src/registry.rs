@@ -1,5 +1,5 @@
 //! The agents Silt can start (ADR 0005): those of the registry bundled with
-//! Silt, at the versions Silt checked them at (ADR 0140), then those only
+//! Silt, at the versions Silt checked them at (ADR 0142), then those only
 //! the public ACP registry lists, marked unverified, plus the user's own.
 
 use std::collections::{BTreeMap, HashMap};
@@ -45,7 +45,7 @@ pub struct AgentInfo {
     #[serde(skip)]
     pub clis: Vec<String>,
     /// Only the public registry lists it: Silt hasn't checked it, at any
-    /// version (ADR 0140).
+    /// version (ADR 0142).
     #[serde(default)]
     pub unverified: bool,
 }
@@ -260,7 +260,7 @@ pub fn parse(text: &str) -> Vec<AgentInfo> {
 
 /// The registry's agents: each Silt checked, at the version it checked,
 /// whatever the public registry cached in `data_dir` says of it now; then
-/// those only the public registry lists, marked unverified (ADR 0140).
+/// those only the public registry lists, marked unverified (ADR 0142).
 pub fn cached(data_dir: &Path) -> Vec<AgentInfo> {
     let public = std::fs::read_to_string(data_dir.join("acp-registry.json")).map(|text| parse(&text)).unwrap_or_default();
     pinned(parse(SNAPSHOT), public)

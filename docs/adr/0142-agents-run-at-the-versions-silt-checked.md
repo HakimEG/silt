@@ -1,4 +1,4 @@
-# 0140: Agents run at the versions Silt checked
+# 0142: Agents run at the versions Silt checked
 
 - Status: accepted
 - Date: 2026-11-27
