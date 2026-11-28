@@ -61,9 +61,10 @@ Silt is an open-source (AGPL-3.0), self-hostable workspace for coding with agent
 
   architecture.md has the full layout and the `SILT_*` variables.
 - **`web/`:** React + Vite + TypeScript. It's embedded in the binary from `web/dist`, and served by the daemon at `/` and by the server at `/app/`.
-- **`docs/`:** the site's pages (`guide/`, `self-hosting.md`, `reference/`, `architecture.md`, `contributing.md`), the ADRs and the research notes.
+- **`docs/`:** the site's pages (`guide/`, `self-hosting.md`, `reference/`, `architecture.md`, `contributing.md`), the ADRs and the research notes. The site's changelog and ADR index are built by `silt-site`.
+- **`changes/`:** the changelog's entries until a release folds them into `CHANGELOG.md` (`cargo run -p silt-site -- changelog` prints them in place).
 - **`templates/plugin/`:** a plugin to start one from, built and tested against this repository by `silt-plugin-test`'s tests.
-- **`scripts/`:** `gate.sh`, `fetch-traces.sh`, `selfhost-walkthrough.sh`, which checks self-hosting.md on fresh containers, `wsl-handoff.sh`, which hands threads between Windows and a WSL distribution, `install-windows.sh`, which `just install-wsl` runs to build and install the Windows side from WSL, `cloud-setup.sh`, which installs the gate's tools in a Claude Code cloud container, `local-model-probe.sh`, which reports on a machine's GPU, llama.cpp's builds and Claude Code on a local model, for whoever wants to check theirs (ADR 0092), and `build-sandbox-tools.sh`, which builds the static bubblewrap and pasta that go beside `silt` in release archives, once there are releases.
+- **`scripts/`:** `gate.sh`, `adr-number.sh`, which claims ADR numbers on issues, `fetch-traces.sh`, `selfhost-walkthrough.sh`, which checks self-hosting.md on fresh containers, `wsl-handoff.sh`, which hands threads between Windows and a WSL distribution, `install-windows.sh`, which `just install-wsl` runs to build and install the Windows side from WSL, `cloud-setup.sh`, which installs the gate's tools in a Claude Code cloud container, `local-model-probe.sh`, which reports on a machine's GPU, llama.cpp's builds and Claude Code on a local model, for whoever wants to check theirs (ADR 0092), and `build-sandbox-tools.sh`, which builds the static bubblewrap and pasta that go beside `silt` in release archives, once there are releases.
 
 ## Generated files
 Each one fails a test while it's out of date. Never edit them by hand.
@@ -95,7 +96,7 @@ Each one fails a test while it's out of date. Never edit them by hand.
 ## Pitfalls met so far
 - **The web UI is embedded.** Run `pnpm -C web build` before `cargo build`, or `silt` serves a stale UI.
 - **The two serving modes.** The daemon's `/api` and the server's `/app/api` answer the same client. A change to what the UI reads needs both, through `silt_proto::view`.
-- **The protocol version.** A change to the wire format bumps `silt_proto::PROTOCOL`, and CHANGELOG says to update every machine and the server together.
+- **The protocol version.** A change to the wire format bumps `silt_proto::PROTOCOL` and `CHANGELOG.md`'s `Protocol version` line with it (a test holds them equal), and its changelog entry says to update every machine and the server together.
 - **Capture without a daemon.** Capture must stay correct with no daemon running. Put capture logic in the shared step, never only in the daemon's path (ADR 0018).
 - **Peer content is untrusted.** Deltas come from possibly hostile peers. Writes to disk go through `silt_checkout::is_writable`, and ids are checked before they become file names or arguments (ADR 0016).
 - **The gate runs on the pull request** (ADR 0130, ADR 0131): CI runs the whole gate on every push, and `/claude merge` merges once it passed. Running `scripts/gate.sh` locally is optional; `scripts/gate.sh --quick` takes a few minutes and catches most of what CI would.
@@ -124,10 +125,10 @@ Each one fails a test while it's out of date. Never edit them by hand.
    - Show light and dark, and phone width where the screen works there.
 4. **Finishing a task:** a task is done only after its pull request's gate passes (CI, and `/claude merge`, which merges only then). Then:
    - its pull request closes the issue (`Fixes #<n>`);
-   - update `CHANGELOG.md` when behaviour changed.
+   - add a changelog entry to `changes/` when behaviour changed, one file each (`changes/README.md`), rather than editing `CHANGELOG.md` (ADR 0148).
 5. **New work:** open an issue for newly discovered work, with the labels and milestone it fits; don't do it silently. Label what's blocked `blocked`, saying what unblocks it.
 6. **Ending a session:** leave the issue of unfinished work saying where it stands and what's next.
-7. **Decisions:** record a significant design decision, or a reversal of one, as a new ADR in `docs/adr/`.
+7. **Decisions:** record a significant design decision, or a reversal of one, as a new ADR in `docs/adr/`. Claim its number on the issue first: `scripts/adr-number.sh claim <issue>`, or in a cloud session `next`, a `Claims ADR NNNN` comment with the GitHub tools, then `check <number> <issue>` (docs/adr/README.md).
 
 ## Rules
 - Never copy code or assets from closed-source products. Open-source code may be used under its licence, credited in NOTICE (as Zed's `sum_tree` is).

@@ -129,7 +129,7 @@ Each one has a test that fails while it's out of date, and the failure says how 
 Built rather than kept:
 - `web/src/wasm/` comes from `pnpm -C web wasm`.
 - `web/dist/` comes from `pnpm -C web build`. When it's missing, `silt-web`'s build script runs that build itself, as `cargo install` needs; `SILT_SKIP_WEB_BUILD=1` builds without the UI.
-- `target/site/` comes from `cargo run -p silt-site`.
+- `target/site/` comes from `cargo run -p silt-site`, with the changelog's page from `CHANGELOG.md` and `changes/`, and the ADRs' index from each record's header.
 - The plugins shipped with Silt (`plugins/`, for `wasm32-wasip2`) are built by `silt-shipped`'s build script, in its own target folder, and embedded in `silt`; `SILT_SKIP_PLUGIN_BUILD=1` builds Silt without them.
 
 ## The database and sqlx
@@ -157,7 +157,7 @@ Built rather than kept:
 The fixtures are cached in `target/silt-bench`.
 
 ## The docs
-`cargo run -p silt-site` builds this site into `target/site`: the landing page, the guide, self-hosting, the reference and these pages, as static HTML. It fails when a page links to a doc that isn't there.
+`cargo run -p silt-site` builds this site into `target/site`: the landing page, the guide, self-hosting, the reference, these pages, the changelog and the ADRs' index, as static HTML. It fails when a page links to a doc that isn't there, a changelog entry is misnamed, or two ADRs have one number.
 
 ## Rust style
 - `thiserror` in libraries, `exn` in binaries;
@@ -171,7 +171,7 @@ The pure crates must stay free of I/O.
 ## Where the work is
 - **ROADMAP.md** has the direction and the milestones, now and next.
 - **GitHub issues** have the work itself, each in its milestone, labelled by kind and area; `blocked` says it waits on something, `good first issue` that it's a good place to start.
-- **`docs/adr/`** has the decisions. A significant decision, or reversing one, gets a new ADR.
-- **CHANGELOG.md** lists the user-visible changes.
+- **`docs/adr/`** has the decisions. A significant decision, or reversing one, gets a new ADR, its number claimed on its issue first: `scripts/adr-number.sh claim <issue>` ([how](adr/README.md)).
+- **CHANGELOG.md** lists the user-visible changes, and `changes/` the ones not folded into it yet.
 
-Update CHANGELOG.md when behaviour changes.
+When behaviour changes, add an entry to `changes/` rather than editing CHANGELOG.md: one file, `<issue>-<slug>.<kind>.md`, holding the list item (the format is in `changes/README.md`). Neither an entry nor an ADR then edits a file another pull request edits ([ADR 0148](adr/0148-changelog-entries-and-adr-numbers-without-conflicts.md)).
