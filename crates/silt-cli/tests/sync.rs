@@ -292,3 +292,77 @@ fn a_pin_on_one_machine_reaches_the_persons_other_machines_and_survives_a_restar
     home.silt(&["daemon", "stop"]);
     assert!(eventually(|| pinned(home)), "the pin is kept on the home machine");
 }
+
+/// The family of `thread` as the browser's replica gets it from `machine`.
+fn replica_family(machine: &Machine, thread: &str) -> silt_log::Family {
+    use base64::Engine as _;
+    let mut family = silt_log::Family::new();
+    let mut after = 0;
+    loop {
+        let reply = machine.web("GET", &format!("/api/threads/{thread}/replica?after={after}"), None);
+        let bytes = base64::engine::general_purpose::STANDARD.decode(reply["deltas"].as_str().expect("deltas")).expect("base64");
+        let deltas: Vec<silt_log::Delta> = postcard::from_bytes(&bytes).expect("postcard");
+        after += deltas.len();
+        for delta in deltas {
+            let _ = family.apply(delta, &mut std::collections::HashMap::new());
+        }
+        if reply["total"].as_u64().is_none_or(|total| after as u64 >= total) {
+            return family;
+        }
+    }
+}
+
+#[test]
+fn an_edit_pulled_without_its_text_base_fetches_it_and_writes_the_file_as_text() {
+    use base64::Engine as _;
+    use silt_log::{Author, Content, Op};
+
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    laptop.silt(&["claude"]);
+    let short = thread_of(laptop);
+    assert!(eventually(|| home.log_line(&short).is_some()), "{}", home.stdout(&["log"]));
+    let checkout = checkout_from(&home.silt(&["resume", &short]).stderr);
+
+    // Nothing records a text base yet (ADR 0146), so the laptop's browser
+    // adds one, kept in the laptop's blob store as capture would.
+    let base = b"base line\n";
+    let hash = silt_types::BlobHash(*blake3::hash(base).as_bytes());
+    let hex = hash.to_string();
+    let stored = laptop.silt_home.join("blobs").join(&hex[..2]).join(&hex[2..]);
+    fs::create_dir_all(stored.parent().expect("a dir")).expect("mkdir");
+    fs::write(&stored, base).expect("store the base");
+    let summaries = laptop.web("GET", "/api/threads", None);
+    let id = summaries
+        .as_array()
+        .and_then(|all| all.iter().find_map(|summary| summary["id"].as_str().filter(|id| id.ends_with(&short))))
+        .expect("the thread")
+        .to_owned();
+    let thread: silt_types::ThreadId = id.parse().expect("an id");
+    let mut family = replica_family(laptop, &id);
+    let actor = silt_types::ActorId(0x7e57);
+    let op = Op::Create {
+        kind: silt_crdt::InodeKind::File,
+        parent: silt_crdt::Parent::Root,
+        name: "notes.txt".into(),
+        content: Content::TextBlob(hash),
+        executable: false,
+    };
+    let created = family.delta(actor, thread, Author::User, 0, family.thread_head(thread), op);
+    let mut bases = std::collections::HashMap::from([(silt_log::Base::Blob(hash), String::from_utf8_lossy(base).into_owned())]);
+    family.apply(created.clone(), &mut bases).expect("applies");
+    let inode = silt_crdt::InodeId(created.span.first());
+    let insert = Op::Text { inode, op: silt_crdt::TextOp::Insert { pos: 0, content: "edited\n".into() } };
+    let edited = family.delta(actor, thread, Author::User, 0, family.thread_head(thread), insert);
+    let encoded =
+        base64::engine::general_purpose::STANDARD.encode(postcard::to_allocvec(&vec![created, edited]).expect("encodes"));
+    laptop.web("POST", &format!("/api/threads/{id}/replica"), Some(serde_json::json!({ "deltas": encoded })));
+
+    let notes = checkout.join("notes.txt");
+    assert!(
+        eventually(|| fs::read_to_string(&notes).is_ok_and(|text| text == "edited\nbase line\n")),
+        "the home machine fetched the base and wrote the file as text: {:?}\n{}",
+        fs::read_to_string(&notes),
+        home.daemon_log()
+    );
+}
