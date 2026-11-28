@@ -126,7 +126,7 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0118](0118-an-agents-own-modes-in-the-permissions-menu.md) | An agent's own modes in the permissions menu | accepted |
 | [0119](0119-no-windows-ci-or-releases.md) | No Windows CI or Windows releases | accepted; amended by 0129, 0139 |
 | [0120](0120-agents-ask-other-agents.md) | Agents ask other agents | accepted |
-| [0121](0121-videos-and-images-without-a-size-limit.md) | Videos, and images without a size limit | accepted |
+| [0121](0121-videos-and-images-without-a-size-limit.md) | Videos, and images without a size limit | accepted; amended by 0146 |
 | [0122](0122-the-plugin-sdk-is-mit.md) | The plugin SDK is MIT | accepted |
 | [0123](0123-redaction-ids-keyed-per-machine.md) | Redaction ids keyed per machine | accepted |
 | [0124](0124-an-agents-own-allow-all-follows-the-preset.md) | An agent's own allow-all follows the preset | accepted; amended by 0118 |
@@ -145,4 +145,5 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0137](0137-agents-memory-follows-the-person.md) | Agents' memory follows the person, across agents and machines | accepted |
 | [0138](0138-enter-steers-mid-turn.md) | ⏎ steers mid-turn | accepted |
 | [0139](0139-macos-and-windows-ci-advisory-at-first.md) | macOS and Windows CI, advisory at first | accepted |
+| [0146](0146-text-bases-binaries-by-reference-and-unrecorded-files.md) | Text bases as blobs, binaries by reference, and files too large to record | accepted |
 | [0147](0147-folders-without-git-through-a-git-directory-of-silts-own.md) | Folders without git, through a git directory of Silt's own | accepted |
