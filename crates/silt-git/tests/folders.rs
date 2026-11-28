@@ -136,3 +136,17 @@ fn silts_own_data_is_never_recorded() {
     assert!(matches!(Repo::init_folder(&inside, &world.folders), Err(GitError::FolderRefused { .. })));
     assert!(matches!(Repo::init_folder(Path::new("/"), &world.folders), Err(GitError::FolderRefused { .. })));
 }
+
+#[test]
+fn a_watcher_leaves_out_what_the_folder_excludes() {
+    let world = world();
+    Repo::init_folder(&world.folder, &world.folders).expect("recorded");
+    let repo = Repo::discover_in(&world.folder, &world.folders).expect("found");
+    let watched = repo.dirs_to_watch(&world.folder, &world.folder).expect("listed");
+    let watched: Vec<String> =
+        watched.iter().map(|dir| dir.strip_prefix(&world.folder).expect("inside").to_string_lossy().replace('\\', "/")).collect();
+    assert!(watched.contains(&String::new()) && watched.contains(&"2026/trip".to_owned()), "{watched:?}");
+    for excluded in ["node_modules", "target", "Library", ".hg", "__pycache__"] {
+        assert!(!watched.iter().any(|dir| dir.starts_with(excluded)), "{excluded} isn't watched: {watched:?}");
+    }
+}
