@@ -729,6 +729,32 @@ fn utf8_path(path: &[u8]) -> Option<String> {
     }
 }
 
+/// Git's id for a blob of `size` bytes, computed as they go by, so a large
+/// file is compared with git's version of it without holding it.
+pub struct BlobId {
+    hasher: gix::hash::Hasher,
+    size: u64,
+    seen: u64,
+}
+
+impl BlobId {
+    pub fn new(size: u64) -> Self {
+        let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+        hasher.update(&gix::objs::encode::loose_header(gix::objs::Kind::Blob, size));
+        Self { hasher, size, seen: 0 }
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.hasher.update(bytes);
+        self.seen += bytes.len() as u64;
+    }
+
+    /// The id, unless the bytes weren't as many as said, or they collide.
+    pub fn finish(self) -> Option<GitOid> {
+        (self.seen == self.size).then(|| self.hasher.try_finalize().ok().map(oid)).flatten()
+    }
+}
+
 fn oid(id: gix::ObjectId) -> GitOid {
     let mut bytes = [0u8; 20];
     bytes.copy_from_slice(id.as_bytes());
