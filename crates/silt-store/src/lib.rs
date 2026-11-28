@@ -151,6 +151,7 @@ pub struct DiskFile {
     pub hash: BlobHash,
     pub size: u64,
     pub mtime_ns: i64,
+    pub executable: bool,
     pub version: Frontier,
 }
 
@@ -1704,18 +1705,18 @@ impl Store {
         // As one row: a large checkout's rows one by one take a hook capturing
         // on its own a quarter of its budget (ADR 0018).
         let rows = sqlx::query_scalar!(
-            r#"SELECT json_group_array(json_array(path, hex(inode), hex(hash), size, mtime_ns, hex(version))) AS "rows!: String"
+            r#"SELECT json_group_array(json_array(path, hex(inode), hex(hash), size, mtime_ns, executable, hex(version))) AS "rows!: String"
                FROM disk_files WHERE checkout_id = ?"#,
             checkout
         )
         .fetch_one(&self.pool)
         .await?;
         // Hex has nothing to unescape, so it's read in place.
-        let rows: Vec<(String, &str, &str, i64, i64, &str)> =
+        let rows: Vec<(String, &str, &str, i64, i64, i64, &str)> =
             serde_json::from_str(&rows).map_err(|_| StoreError::Corrupt { what: "disk state" })?;
         let mut buffer = Vec::new();
         rows.into_iter()
-            .map(|(path, inode, hash, size, mtime_ns, version)| {
+            .map(|(path, inode, hash, size, mtime_ns, executable, version)| {
                 let mut hash_bytes = [0; 32];
                 if hash.len() != 64 {
                     return Err(StoreError::Corrupt { what: "hash" });
@@ -1728,6 +1729,7 @@ impl Store {
                         hash: BlobHash(hash_bytes),
                         size: u64::try_from(size).unwrap_or_default(),
                         mtime_ns,
+                        executable: executable != 0,
                         version: postcard::from_bytes(unhex_reused(version, &mut buffer)?)?,
                     },
                 ))
@@ -1989,15 +1991,18 @@ async fn put_disk_file_in(
         (postcard::to_allocvec(&file.inode)?, file.hash.0.as_slice(), postcard::to_allocvec(&file.version)?);
     let size = i64::try_from(file.size).unwrap_or(i64::MAX);
     sqlx::query!(
-        "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, version) VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode,
-                 hash = excluded.hash, size = excluded.size, mtime_ns = excluded.mtime_ns, version = excluded.version",
+        "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, executable, version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode, hash = excluded.hash,
+                 size = excluded.size, mtime_ns = excluded.mtime_ns, executable = excluded.executable,
+                 version = excluded.version",
         checkout,
         path,
         inode,
         hash,
         size,
         file.mtime_ns,
+        file.executable,
         version,
     )
     .execute(&mut *connection)

@@ -1952,12 +1952,11 @@ impl Core {
         }
         let checkout = self.checkout(checkout_id)?;
         let whole = probes.iter().any(|probe| matches!(probe, Probe::Root(_)));
-        let thread_view = self.families.get(&checkout.family).map(|family| family.thread_view(checkout.record.thread));
-        let mode_of = executable_in(thread_view.as_ref(), checkout.repo.tracks_file_mode());
-        let view = thread_view.as_ref().filter(|_| whole);
-        let family_paths = view.map(ThreadView::paths).unwrap_or_default();
+        let view = self.families.get(&checkout.family).filter(|_| whole).map(|family| family.thread_view(checkout.record.thread));
+        let family_paths = view.as_ref().map(ThreadView::paths).unwrap_or_default();
+        let modes_count = checkout.repo.tracks_file_mode();
         let is_dir = |path: &str| {
-            let kind = view.zip(family_paths.get(path)).and_then(|(view, inode)| view.tree().kind(*inode));
+            let kind = view.as_ref().zip(family_paths.get(path)).and_then(|(view, inode)| view.tree().kind(*inode));
             kind == Some(silt_crdt::InodeKind::Dir)
         };
         let (entries, now) = (checkout.bridge.entries(), now_ms());
@@ -1969,11 +1968,10 @@ impl Core {
         let maybe_changed = |file: &ListedFile| {
             !matches!((recorded.get(&file.path), file.stat), (Some(entry), Some((size, mtime_ns)))
                 if entry.size == size && entry.mtime_ns == mtime_ns && settled(mtime_ns, now)
-                    && mode_of(&file.path).is_none_or(|executable| executable == file.executable))
+                    && (entry.executable == file.executable || !modes_count))
         };
         let thread_paths = family_paths.keys().map(String::as_str);
         let Candidates { paths, listed } = candidates(probes, entries.keys(), thread_paths, is_dir, maybe_changed);
-        drop(mode_of);
         let Sorted { paths: mut worklist, mut ignored } = self.sorted(checkout_id, paths, &listed)?;
         // Most ignored paths, such as a build's output, were never the thread's.
         let entries = self.checkout(checkout_id)?.bridge.entries();
@@ -2211,17 +2209,15 @@ impl Core {
                 _ => None,
             }
         };
-        let mode_of = executable_in(view.as_ref().map(|(view, _)| view), checkout.repo.tracks_file_mode());
+        let modes_count = checkout.repo.tracks_file_mode();
         let looking = paths.into_iter().map(|path| {
             let (root, blobs, entry, git) = (root.clone(), blobs.clone(), entries.get(&path).cloned(), git_base(&path));
-            let executable = mode_of(&path);
             move || {
-                let scan = look(&root, &path, entry.as_ref(), executable, git, &blobs);
+                let scan = look(&root, &path, entry.as_ref(), modes_count, git, &blobs);
                 (path, entry, scan)
             }
         });
         let mut scans = on_blocking_threads(looking.collect::<Vec<_>>());
-        drop(mode_of);
         let (mut batch, mut again) = (Captured::default(), Vec::new());
         loop {
             let next = match scans.next().now_or_never() {
@@ -2524,7 +2520,14 @@ impl Core {
                         None => return Ok(Some(path)),
                     },
                 };
-                let entry = DiskEntry { inode, hash: written.hash, size: written.size(), mtime_ns: written.mtime_ns, version };
+                let entry = DiskEntry {
+                    inode,
+                    hash: written.hash,
+                    size: written.size(),
+                    mtime_ns: written.mtime_ns,
+                    executable: written.executable,
+                    version,
+                };
                 self.checkouts.get_mut(&checkout_id).expect("checked above").bridge.record_written(&path, entry);
                 self.persist_entry(checkout_id, &path).await?;
                 if let Some(old) = moved_from {
@@ -3401,14 +3404,14 @@ fn look(
     root: &Path,
     path: &str,
     entry: Option<&DiskEntry>,
-    executable: Option<bool>,
+    modes_count: bool,
     git: Option<GitOid>,
     blobs: &silt_store::BlobStore,
 ) -> std::io::Result<Scan> {
     let stat = disk::stat(root, path).ok().flatten();
     // `chmod` leaves the size, the modification time and the bytes as they
     // were, so only the mode says the file changed.
-    let mode_changed = stat.zip(executable).is_some_and(|((_, _, on_disk), thread)| on_disk != thread);
+    let mode_changed = modes_count && entry.zip(stat).is_some_and(|(entry, (_, _, executable))| entry.executable != executable);
     if let (Some(entry), Some((size, mtime_ns, _))) = (entry, stat)
         && !mode_changed
         && entry.size == size
@@ -3418,13 +3421,6 @@ fn look(
         return Ok(Scan::Known { size, mtime_ns });
     }
     disk::scan(root, path, entry.filter(|_| !mode_changed).map(|entry| entry.hash), git, blobs)
-}
-
-/// Whether the thread has a file executable, where the checkout's modes
-/// count: git ignores them where `core.fileMode` is off, as on Windows.
-fn executable_in<'a>(view: Option<&'a ThreadView<'_>>, modes_count: bool) -> impl Fn(&str) -> Option<bool> + 'a {
-    let found = view.filter(|_| modes_count).map(|view| (view, view.paths()));
-    move |path| found.as_ref().map(|(view, paths)| paths.get(path).is_some_and(|inode| view.is_executable(*inode)))
 }
 
 /// Files staged at most, and text bytes, before a batch is stored.
@@ -3457,6 +3453,7 @@ fn stored_entry(entry: &DiskEntry) -> silt_store::DiskFile {
         hash: entry.hash,
         size: entry.size,
         mtime_ns: entry.mtime_ns,
+        executable: entry.executable,
         version: entry.version.clone(),
     }
 }
@@ -3613,6 +3610,7 @@ pub(crate) async fn stored_entries(store: &Store, checkout: CheckoutId) -> Resul
                     hash: file.hash,
                     size: file.size,
                     mtime_ns: file.mtime_ns,
+                    executable: file.executable,
                     version: file.version,
                 },
             )
@@ -3767,6 +3765,7 @@ mod tests {
             hash: BlobHash([0; 32]),
             size,
             mtime_ns: 0,
+            executable: false,
             version: Frontier::default(),
         };
         let entries: BTreeMap<String, DiskEntry> =
