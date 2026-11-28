@@ -313,7 +313,7 @@ impl Core {
     /// A side's content's size in bytes, unless it's a blob this machine lacks.
     fn content_size(&self, change: &FileChange) -> Option<u64> {
         match change.new_blob {
-            Some(hash) => std::fs::metadata(self.store.blobs().file(hash)?).ok().map(|meta| meta.len()),
+            Some(hash) => self.store.blobs().size(hash),
             None => Some(change.new_text.len() as u64),
         }
     }

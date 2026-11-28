@@ -143,8 +143,8 @@ The first resume or fork of such a thread imports the commit's tree before check
 
 | Path | What it is |
 |---|---|
-| `silt.sqlite`, `blobs/` | The store: families, deltas, threads, checkouts and their disk state, sessions and their offsets, the outbox, snapshots, families' digests, the search index, the prompt queue, personal state, homes, imported sessions. Blobs are addressed by BLAKE3 |
-| `files/` | Each file's state as a family's snapshot names it, by BLAKE3, read when the family first reads the file ([ADR 0116](adr/0116-memory-that-follows-the-work.md)). The daemon sweeps the states no snapshot names an hour after it starts, then every six hours, keeping those written in the last hour |
+| `silt.sqlite`, `blobs/` | The store: families, deltas, threads, checkouts and their disk state, sessions and their offsets, the outbox, snapshots, families' digests, the search index, the prompt queue, personal state, homes, imported sessions. Blobs are addressed by BLAKE3 of their raw bytes. One whose first MiB zstd makes at least a 32nd smaller is kept as `<hash>.zst`, in frames of 1 MiB with a seek table (the zstd seekable format), so a range decodes one frame at most; any other stays raw as `<hash>`, as every blob was before. Readers get raw bytes either way (`BlobStore::open`), and the wire carries raw bytes ([ADR 0146](adr/0146-text-bases-binaries-by-reference-and-unrecorded-files.md)) |
+| `files/` | Each file's state as a family's snapshot names it, by BLAKE3, compressed as blobs are, read when the family first reads the file ([ADR 0116](adr/0116-memory-that-follows-the-work.md)). The daemon sweeps the states no snapshot names an hour after it starts, then every six hours, keeping those written in the last hour |
 | `daemon.sock`, `daemon.lock`, `daemon.log` | The resident daemon's socket, lock and log. On Windows the control channel is the named pipe `\\.\pipe\silt-<hash of the data dir>` instead of a socket |
 | `capture.lock`, `recording/`, `spooled-hooks/` | Taking turns at writing, and the hooks waiting for one |
 | `actor` | This replica's actor id |
@@ -171,7 +171,7 @@ The first resume or fork of such a thread imports the commit's tree before check
 **The server's data dir** holds four things:
 - `server.toml`, written by `silt server init`;
 - `server.sqlite`, with users, devices, orgs, families, deltas, threads, leases, search, the inbox, push subscriptions and control commands;
-- `blobs/`;
+- `blobs/`, compressed as a machine's are;
 - `git/`, the mirrors.
 
 **A clone** holds:

@@ -3786,8 +3786,7 @@ mod tests {
         let Some(silt_log::FileView::Blob(hash)) = family.file(inode) else {
             panic!("a large file is a blob");
         };
-        let stored = core.store.blobs().file(hash).expect("stored");
-        assert_eq!(std::fs::metadata(&stored).expect("stat").len(), SIZE);
+        assert_eq!(core.store.blobs().size(hash), Some(SIZE));
         assert!(view.paths().contains_key("notes.md"));
         if let Some(peak) = peak {
             assert!(peak < ALLOWED, "held {} MiB at most to read a {} MiB file", peak >> 20, SIZE >> 20);

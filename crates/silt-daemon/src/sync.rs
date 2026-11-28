@@ -759,9 +759,7 @@ fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<Blo
             continue;
         };
         let attachment = matches!(delta.op, silt_log::Op::Conv(silt_log::ConvOp::Attachment { .. }));
-        let large = || {
-            blobs.file(hash).and_then(|path| std::fs::metadata(path).ok()).is_some_and(|meta| meta.len() > silt_proto::BLOB_CHUNK)
-        };
+        let large = || blobs.size(hash).is_some_and(|size| size > silt_proto::BLOB_CHUNK);
         if attachment && large() { after.push(hash) } else { before.push(hash) }
     }
     after.retain(|hash| !before.contains(hash));
@@ -774,12 +772,12 @@ fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<Blo
 /// noted for the next try.
 pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, Remote)>) -> Result<(), String> {
     for (hash, remote) in waiting {
-        let Some(path) = store.blobs().file(hash) else {
+        let Ok(blob) = store.blobs().open(hash) else {
             // Erased since: nothing to send.
             let _ = store.blobs().uploaded(hash).await;
             continue;
         };
-        match remote.upload_blob(hash, &path).await {
+        match remote.upload_blob(hash, blob).await {
             Ok(()) => {
                 let _ = store.blobs().uploaded(hash).await;
             }
@@ -808,10 +806,10 @@ async fn upload_blobs(
         if uploaded.lock().expect("lock").contains(&hash) {
             continue;
         }
-        let Some(path) = store.blobs().file(hash) else {
+        let Ok(blob) = store.blobs().open(hash) else {
             continue;
         };
-        match remote.upload_blob(hash, &path).await {
+        match remote.upload_blob(hash, blob).await {
             // Over the server's cap: it stays here, and the deltas go, rather
             // than hold up everything after them (ADR 0121).
             Err(RemoteError::TooLarge(message)) => {

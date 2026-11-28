@@ -1,9 +1,11 @@
-use std::io;
+use std::io::{self, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use silt_types::BlobHash;
 use tokio::fs;
+
+use crate::packed::{FRAME, Packer, saves, table_size};
 
 /// Content-addressed blobs on disk, named by their BLAKE3 hash.
 #[derive(Debug, Clone)]
@@ -25,6 +27,11 @@ impl BlobStore {
         Self { root: root.into(), durable: false }
     }
 
+    /// Where its blobs are, for another holder of the same store.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn hash(bytes: &[u8]) -> BlobHash {
         BlobHash(*blake3::hash(bytes).as_bytes())
     }
@@ -34,70 +41,65 @@ impl BlobStore {
     /// never leave a partial blob behind.
     pub async fn put(&self, bytes: &[u8]) -> io::Result<BlobHash> {
         let hash = Self::hash(bytes);
-        let path = self.path(hash);
-        if fs::try_exists(&path).await? {
+        if let Some((path, _)) = stored(&self.root, hash) {
             // Fresh again: garbage collection spares recently stored blobs,
             // and a delta referring to this one may be on its way.
-            let touched = path.clone();
-            // Windows changes a file's times only through a handle that may write.
-            tokio::task::spawn_blocking(move || {
-                std::fs::File::options().write(true).open(touched)?.set_modified(SystemTime::now())
-            })
-            .await
-            .map_err(io::Error::other)??;
+            tokio::task::spawn_blocking(move || touch(&path)).await.map_err(io::Error::other)??;
             return Ok(hash);
         }
-        let dir = path.parent().expect("blob paths have a parent");
-        fs::create_dir_all(dir).await?;
-        let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-        let temporary = dir.join(format!(".{hash}.{}-{unique}.tmp", std::process::id()));
-        let mut file = fs::File::create(&temporary).await?;
-        tokio::io::AsyncWriteExt::write_all(&mut file, bytes).await?;
-        if self.durable {
-            file.sync_all().await?;
-        }
-        drop(file);
-        fs::rename(&temporary, &path).await?;
-        if self.durable {
-            let dir = dir.to_owned();
-            tokio::task::spawn_blocking(move || silt_os::sync_dir(&dir)).await.map_err(io::Error::other)??;
-        }
+        let (root, durable, bytes) = (self.root.clone(), self.durable, bytes.to_vec());
+        let (stored, _) =
+            tokio::task::spawn_blocking(move || put_reader(&root, durable, &bytes[..])).await.map_err(io::Error::other)??;
+        debug_assert_eq!(stored, hash);
         Ok(hash)
     }
 
     /// The blob's bytes. One damaged on disk counts as missing, so it gets
     /// stored again rather than handed out.
     pub async fn get(&self, hash: BlobHash) -> io::Result<Vec<u8>> {
-        let bytes = fs::read(self.path(hash)).await?;
-        if Self::hash(&bytes) == hash {
-            Ok(bytes)
-        } else {
-            let _ = fs::remove_file(self.path(hash)).await;
-            Err(io::Error::new(io::ErrorKind::NotFound, format!("blob {hash} was damaged")))
-        }
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.read(hash)).await.map_err(io::Error::other)?
     }
 
     /// [`Self::get`] for a caller that can't wait on the runtime, such as a
     /// family reading a file's state when first used (ADR 0116).
     pub fn read(&self, hash: BlobHash) -> io::Result<Vec<u8>> {
-        let bytes = std::fs::read(self.path(hash))?;
-        if Self::hash(&bytes) == hash {
+        let whole = self.open(hash).and_then(|mut blob| {
+            let mut bytes = Vec::with_capacity(usize::try_from(blob.len()).unwrap_or_default());
+            io::Read::read_to_end(&mut blob, &mut bytes)?;
             Ok(bytes)
-        } else {
-            let _ = std::fs::remove_file(self.path(hash));
-            Err(io::Error::new(io::ErrorKind::NotFound, format!("blob {hash} was damaged")))
+        });
+        match whole {
+            Ok(bytes) if Self::hash(&bytes) == hash => Ok(bytes),
+            Err(error) if error.kind() != io::ErrorKind::InvalidData => Err(error),
+            _ => {
+                self.remove_blocking(hash);
+                Err(io::Error::new(io::ErrorKind::NotFound, format!("blob {hash} was damaged")))
+            }
         }
     }
 
     pub fn contains(&self, hash: BlobHash) -> bool {
-        self.path(hash).is_file()
+        stored(&self.root, hash).is_some()
     }
 
-    /// Where a stored blob is, for a reader that streams it or a range of
-    /// it rather than holding it whole; `None` when it isn't stored.
-    pub fn file(&self, hash: BlobHash) -> Option<PathBuf> {
-        let path = self.path(hash);
-        path.is_file().then_some(path)
+    /// The blob's raw bytes, to stream or read a range of rather than hold
+    /// whole, however it's kept on disk.
+    pub fn open(&self, hash: BlobHash) -> io::Result<Blob> {
+        let Some((path, form)) = stored(&self.root, hash) else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("blob {hash} isn't stored")));
+        };
+        Blob::open(&path, form)
+    }
+
+    /// The blob's size in raw bytes, when it's stored.
+    pub fn size(&self, hash: BlobHash) -> Option<u64> {
+        self.open(hash).ok().map(|blob| blob.len())
+    }
+
+    /// The blob's size on disk, compressed or not, when it's stored.
+    pub fn size_on_disk(&self, hash: BlobHash) -> Option<u64> {
+        stored(&self.root, hash).and_then(|(path, _)| std::fs::metadata(path).ok()).map(|meta| meta.len())
     }
 
     /// Stores the file at `source` without holding it in memory, hashing it
@@ -266,14 +268,122 @@ impl BlobStore {
     }
 
     pub async fn remove(&self, hash: BlobHash) -> io::Result<()> {
-        match fs::remove_file(self.path(hash)).await {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
+        for form in [Form::Raw, Form::Packed] {
+            match fs::remove_file(form.path(&self.root, hash)).await {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_blocking(&self, hash: BlobHash) {
+        for form in [Form::Raw, Form::Packed] {
+            let _ = std::fs::remove_file(form.path(&self.root, hash));
+        }
+    }
+}
+
+/// How a blob is kept on disk, which its file's name says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// The bytes as they are, as every blob was before compression.
+    Raw,
+    /// Compressed frames and their seek table (`packed`).
+    Packed,
+}
+
+/// What a compressed blob's file name ends with.
+const PACKED_SUFFIX: &str = ".zst";
+
+impl Form {
+    fn path(self, root: &Path, hash: BlobHash) -> PathBuf {
+        let hex = hash.to_string();
+        let dir = root.join(&hex[..2]);
+        match self {
+            Self::Raw => dir.join(&hex[2..]),
+            Self::Packed => dir.join(format!("{}{PACKED_SUFFIX}", &hex[2..])),
+        }
+    }
+}
+
+/// Where blob `hash` is, and how it's kept, when it's stored.
+fn stored(root: &Path, hash: BlobHash) -> Option<(PathBuf, Form)> {
+    [Form::Raw, Form::Packed].into_iter().map(|form| (form.path(root, hash), form)).find(|(path, _)| path.is_file())
+}
+
+/// Marks a stored blob as fresh: garbage collection spares recently stored
+/// blobs.
+fn touch(path: &Path) -> io::Result<()> {
+    // Windows changes a file's times only through a handle that may write.
+    std::fs::File::options().write(true).open(path)?.set_modified(SystemTime::now())
+}
+
+/// A stored blob's raw bytes, read and seeked as a file's, whether it's
+/// kept raw or compressed.
+pub struct Blob {
+    file: std::fs::File,
+    unpacker: Option<crate::packed::Unpacker>,
+    len: u64,
+    position: u64,
+}
+
+impl std::fmt::Debug for Blob {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Blob").field("len", &self.len).field("compressed", &self.unpacker.is_some()).finish()
+    }
+}
+
+impl Blob {
+    fn open(path: &Path, form: Form) -> io::Result<Self> {
+        let mut file = std::fs::File::open(path)?;
+        match form {
+            Form::Raw => {
+                let len = file.metadata()?.len();
+                Ok(Self { file, unpacker: None, len, position: 0 })
+            }
+            Form::Packed => {
+                let unpacker = crate::packed::Unpacker::new(crate::packed::Frames::read(&mut file)?)?;
+                file.seek(io::SeekFrom::Start(0))?;
+                Ok(Self { file, len: unpacker.len(), unpacker: Some(unpacker), position: 0 })
+            }
         }
     }
 
-    fn path(&self, hash: BlobHash) -> PathBuf {
-        blob_path(&self.root, hash)
+    /// Its size in raw bytes.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl io::Read for Blob {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let read = match &mut self.unpacker {
+            None => self.file.read(out)?,
+            Some(unpacker) => unpacker.read_at(&mut self.file, self.position, out)?,
+        };
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+impl io::Seek for Blob {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        if self.unpacker.is_none() {
+            self.position = self.file.seek(to)?;
+            return Ok(self.position);
+        }
+        let position = match to {
+            io::SeekFrom::Start(offset) => Some(offset),
+            io::SeekFrom::End(delta) => self.len.checked_add_signed(delta),
+            io::SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
+        };
+        self.position = position.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a seek before the start"))?;
+        Ok(self.position)
     }
 }
 
@@ -314,7 +424,9 @@ pub fn hash_file(path: &Path) -> io::Result<(BlobHash, u64)> {
 }
 
 fn put_file(root: &Path, durable: bool, source: &Path, take: bool) -> io::Result<(BlobHash, u64)> {
-    if take && let Some(moved) = move_file(root, durable, source)? {
+    // A file that stays raw, as most uploads (videos, images) do, is moved
+    // rather than written again.
+    if take && !compresses(std::fs::File::open(source)?)? && let Some(moved) = move_file(root, durable, source)? {
         return Ok(moved);
     }
     let stored = put_reader(root, durable, std::fs::File::open(source)?)?;
@@ -324,17 +436,28 @@ fn put_file(root: &Path, durable: bool, source: &Path, take: bool) -> io::Result
     Ok(stored)
 }
 
+/// Whether the blob `reader` gives is kept compressed, by its first frame.
+fn compresses(mut reader: impl io::Read) -> io::Result<bool> {
+    let mut frame = vec![0; FRAME];
+    let read = read_block(&mut reader, &mut frame)?;
+    if read == 0 {
+        return Ok(false);
+    }
+    let packed = Packer::new()?.compress(&frame[..read])?;
+    Ok(saves(read as u64, packed.len() as u64 + table_size(1)))
+}
+
 /// Moves the file at `source` in as its blob, so a large file isn't written
 /// twice; `None` when it can't be moved, as across file systems.
 fn move_file(root: &Path, durable: bool, source: &Path) -> io::Result<Option<(BlobHash, u64)>> {
     let (hash, size) = hash_file(source)?;
-    let path = blob_path(root, hash);
-    let dir = path.parent().expect("blob paths have a parent");
-    if path.is_file() {
-        std::fs::File::options().write(true).open(&path)?.set_modified(SystemTime::now())?;
+    if let Some((path, _)) = stored(root, hash) {
+        touch(&path)?;
         std::fs::remove_file(source)?;
         return Ok(Some((hash, size)));
     }
+    let path = Form::Raw.path(root, hash);
+    let dir = path.parent().expect("blob paths have a parent");
     std::fs::create_dir_all(dir)?;
     let temporary = dir.join(temporary_name());
     if std::fs::rename(source, &temporary).is_err() {
@@ -358,7 +481,7 @@ fn move_file(root: &Path, durable: bool, source: &Path) -> io::Result<Option<(Bl
 }
 
 /// Blocks of zeros this long are skipped rather than written, so a sparse
-/// file, such as a disk image, stays sparse.
+/// file, such as a disk image, stays sparse when it's kept raw.
 const BLOCK: usize = 256 * 1024;
 
 /// Stores what `reader` gives, hashed as it's copied, so it's read once and
@@ -366,59 +489,136 @@ const BLOCK: usize = 256 * 1024;
 /// into place.
 fn put_reader(root: &Path, durable: bool, mut reader: impl io::Read) -> io::Result<(BlobHash, u64)> {
     std::fs::create_dir_all(root)?;
-    let temporary = root.join(temporary_name());
-    let mut file = std::fs::File::create(&temporary)?;
-    let copied = copy_hashing(&mut reader, &mut file);
-    let stored = copied.and_then(|(hash, size)| {
+    let mut temporaries = vec![root.join(temporary_name())];
+    let stored = (|| {
+        let mut file = std::fs::File::create(&temporaries[0])?;
+        let (hash, size, mut form) = copy_hashing(&mut reader, &mut file)?;
+        if form == Form::Packed && !saves(size, file.metadata()?.len()) {
+            // The first frame compressed and the rest didn't: kept raw after all.
+            temporaries.push(root.join(temporary_name() + "-raw"));
+            let mut raw = std::fs::File::create(&temporaries[1])?;
+            drop(file);
+            let mut blob = Blob::open(&temporaries[0], Form::Packed)?;
+            copy_raw(&mut blob, &mut raw)?;
+            file = raw;
+            temporaries.swap(0, 1);
+            form = Form::Raw;
+        }
         if durable {
             file.sync_all()?;
         }
         drop(file);
-        let path = blob_path(root, hash);
-        let dir = path.parent().expect("blob paths have a parent");
-        if path.is_file() {
-            // Fresh again: garbage collection spares recently stored blobs.
-            std::fs::File::options().write(true).open(&path)?.set_modified(SystemTime::now())?;
-            std::fs::remove_file(&temporary)?;
+        if let Some((path, _)) = stored(root, hash) {
+            touch(&path)?;
             return Ok((hash, size));
         }
+        let path = form.path(root, hash);
+        let dir = path.parent().expect("blob paths have a parent");
         std::fs::create_dir_all(dir)?;
-        std::fs::rename(&temporary, &path)?;
+        std::fs::rename(&temporaries[0], &path)?;
         if durable {
             silt_os::sync_dir(dir)?;
         }
         Ok((hash, size))
-    });
-    if stored.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+    })();
+    for temporary in &temporaries {
+        let _ = std::fs::remove_file(temporary);
     }
     stored
 }
 
-fn copy_hashing(reader: &mut impl io::Read, file: &mut std::fs::File) -> io::Result<(BlobHash, u64)> {
-    use std::io::{Seek as _, Write as _};
-    let (mut hasher, mut block, mut size) = (blake3::Hasher::new(), vec![0; BLOCK], 0u64);
-    let mut skipped = false;
+/// Copies what `reader` gives into `file`, hashing it: compressed when its
+/// first frame compresses, else raw.
+fn copy_hashing(reader: &mut impl io::Read, file: &mut std::fs::File) -> io::Result<(BlobHash, u64, Form)> {
+    let (mut hasher, mut frame, mut size) = (blake3::Hasher::new(), vec![0; FRAME], 0u64);
+    let read = read_block(reader, &mut frame)?;
+    hasher.update(&frame[..read]);
+    size += read as u64;
+    let mut packer = Packer::new()?;
+    let first = packer.compress(&frame[..read])?;
+    if read == 0 || !saves(read as u64, first.len() as u64 + table_size(1)) {
+        let mut raw = Sparse::default();
+        raw.write(file, &frame[..read])?;
+        let mut tee = Hashing { inner: reader, hasher: &mut hasher, size: &mut size };
+        copy_raw(&mut tee, file)?;
+        return Ok((BlobHash(*hasher.finalize().as_bytes()), size, Form::Raw));
+    }
+    let mut out = io::BufWriter::new(file);
+    packer.write(&mut out, &first, read)?;
+    loop {
+        let read = read_block(reader, &mut frame)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&frame[..read]);
+        size += read as u64;
+        let packed = packer.compress(&frame[..read])?;
+        packer.write(&mut out, &packed, read)?;
+    }
+    packer.finish(&mut out)?;
+    io::Write::flush(&mut out)?;
+    Ok((BlobHash(*hasher.finalize().as_bytes()), size, Form::Packed))
+}
+
+/// A reader that hashes and counts what passes through it.
+struct Hashing<'a, R> {
+    inner: R,
+    hasher: &'a mut blake3::Hasher,
+    size: &'a mut u64,
+}
+
+impl<R: io::Read> io::Read for Hashing<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(out)?;
+        self.hasher.update(&out[..read]);
+        *self.size += read as u64;
+        Ok(read)
+    }
+}
+
+/// Copies `reader` to the end of `file` raw, a block at a time, with blocks
+/// of zeros left as holes.
+fn copy_raw(reader: &mut impl io::Read, file: &mut std::fs::File) -> io::Result<()> {
+    let (mut block, mut sparse) = (vec![0; BLOCK], Sparse::default());
     loop {
         let read = read_block(reader, &mut block)?;
         if read == 0 {
             break;
         }
-        let bytes = &block[..read];
-        hasher.update(bytes);
-        size += read as u64;
-        if bytes.iter().all(|byte| *byte == 0) {
-            file.seek(io::SeekFrom::Current(i64::try_from(read).expect("a block fits")))?;
-            skipped = true;
-        } else {
-            file.write_all(bytes)?;
-            skipped = false;
+        sparse.write(file, &block[..read])?;
+    }
+    sparse.finish(file)
+}
+
+/// Writes raw bytes, seeking past blocks of zeros.
+#[derive(Default)]
+struct Sparse {
+    written: u64,
+    skipped: bool,
+}
+
+impl Sparse {
+    fn write(&mut self, file: &mut std::fs::File, bytes: &[u8]) -> io::Result<()> {
+        use std::io::Write as _;
+        for block in bytes.chunks(BLOCK) {
+            if block.len() == BLOCK && block.iter().all(|byte| *byte == 0) {
+                file.seek(io::SeekFrom::Current(i64::try_from(block.len()).expect("a block fits")))?;
+                self.skipped = true;
+            } else {
+                file.write_all(block)?;
+                self.skipped = false;
+            }
+            self.written += block.len() as u64;
         }
+        Ok(())
     }
-    if skipped {
-        file.set_len(size)?;
+
+    fn finish(&self, file: &mut std::fs::File) -> io::Result<()> {
+        if self.skipped {
+            file.set_len(self.written)?;
+        }
+        Ok(())
     }
-    Ok((BlobHash(*hasher.finalize().as_bytes()), size))
 }
 
 /// Fills `block` as far as the reader goes, so a block of zeros is seen
@@ -441,11 +641,6 @@ fn temporary_name() -> String {
     format!(".{}-{unique}.tmp", std::process::id())
 }
 
-fn blob_path(root: &Path, hash: BlobHash) -> PathBuf {
-    let hex = hash.to_string();
-    root.join(&hex[..2]).join(&hex[2..])
-}
-
 fn list_blobs(root: &Path) -> io::Result<Vec<(BlobHash, SystemTime)>> {
     let mut found = Vec::new();
     let Ok(dirs) = std::fs::read_dir(root) else {
@@ -459,7 +654,8 @@ fn list_blobs(root: &Path) -> io::Result<Vec<(BlobHash, SystemTime)>> {
         }
         for file in std::fs::read_dir(dir.path())? {
             let file = file?;
-            let name = format!("{prefix}{}", file.file_name().to_string_lossy());
+            let name = file.file_name().to_string_lossy().into_owned();
+            let name = format!("{prefix}{}", name.strip_suffix(PACKED_SUFFIX).unwrap_or(&name));
             if let Ok(hash) = name.parse::<BlobHash>() {
                 found.push((hash, file.metadata()?.modified()?));
             }
@@ -484,19 +680,51 @@ mod tests {
         assert_eq!(blobs.put_file(&source, true).await.expect("again").0, hash);
         assert!(!source.exists());
         assert_eq!(blobs.get(hash).await.expect("get"), b"\x1a\x45\xdf\xa3 a clip");
-        assert!(blobs.file(hash).is_some());
+        assert!(blobs.contains(hash));
+    }
+
+    /// Bytes zstd can't make smaller.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect()
+    }
+
+    /// Text zstd makes much smaller, `len` bytes of it.
+    fn text(len: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(len);
+        let mut line = 0u64;
+        while bytes.len() < len {
+            bytes.extend(format!("{line:>6}: fn handle(request: Request) -> Response {{ todo!() }}\n").bytes());
+            line += 1;
+        }
+        bytes.truncate(len);
+        bytes
+    }
+
+    fn packed(dir: &Path, hash: BlobHash) -> bool {
+        Form::Packed.path(dir, hash).is_file()
     }
 
     #[test]
-    fn a_stream_is_stored_by_its_hash_and_stays_sparse() {
+    fn a_stream_is_stored_by_its_hash_and_stays_sparse_when_raw() {
         let dir = tempfile::tempdir().expect("dir");
         let blobs = BlobStore::new(dir.path().join("blobs"));
-        let mut bytes = vec![0u8; BLOCK * 3 + 17];
-        bytes[BLOCK + 5] = 7;
+        // The first frame doesn't compress, so it's kept raw, holes and all.
+        let mut bytes = noise(FRAME);
+        bytes.resize(FRAME + BLOCK * 3 + 17, 0);
+        bytes[FRAME + BLOCK + 5] = 7;
         // A reader giving a few bytes at a time still has its zeros seen whole.
         let trickle = io::Read::chain(&bytes[..10], &bytes[10..]);
         let (hash, size) = blobs.put_reader(trickle).expect("put");
         assert_eq!((hash, size), (BlobStore::hash(&bytes), bytes.len() as u64));
+        assert!(!packed(&dir.path().join("blobs"), hash));
         assert_eq!(blobs.read(hash).expect("read"), bytes);
         assert_eq!(blobs.put_reader(&bytes[..]).expect("again"), (hash, size), "once stored, it's only touched");
         assert_eq!(blobs.put_reader(&[][..]).expect("empty").0, BlobStore::hash(b""));
@@ -515,14 +743,142 @@ mod tests {
             let allocated = |path: &Path| std::fs::metadata(path).expect("stat").blocks() * 512;
             let probe = dir.path().join("blobs").join("probe");
             let mut file = std::fs::File::create(&probe).expect("creates");
-            file.seek(io::SeekFrom::Start(BLOCK as u64)).expect("seeks");
-            file.write_all(&bytes[BLOCK..BLOCK * 2]).expect("writes");
+            file.write_all(&bytes[..FRAME]).expect("writes");
+            file.seek(io::SeekFrom::Start((FRAME + BLOCK) as u64)).expect("seeks");
+            file.write_all(&bytes[FRAME + BLOCK..FRAME + BLOCK * 2]).expect("writes");
             file.set_len(bytes.len() as u64).expect("sizes");
             drop(file);
             let keeps_holes = allocated(&probe) < bytes.len() as u64;
-            let sparse = allocated(&blobs.file(hash).expect("stored")) < bytes.len() as u64;
+            let sparse = allocated(&Form::Raw.path(&dir.path().join("blobs"), hash)) < bytes.len() as u64;
             assert_eq!(sparse, keeps_holes, "zeros take no space where the file system keeps holes");
         }
+    }
+
+    #[tokio::test]
+    async fn text_is_kept_compressed_and_read_back_raw() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path());
+        let bytes = text(100_000);
+        let hash = blobs.put(&bytes).await.expect("put");
+        assert_eq!(hash, BlobStore::hash(&bytes), "named by its raw bytes");
+        assert!(packed(dir.path(), hash));
+        assert_eq!(blobs.get(hash).await.expect("get"), bytes);
+        assert_eq!(blobs.read(hash).expect("read"), bytes);
+        assert_eq!(blobs.size(hash), Some(bytes.len() as u64));
+        let on_disk = blobs.size_on_disk(hash).expect("stored");
+        assert!(on_disk * 10 < bytes.len() as u64, "{on_disk} bytes on disk for {} of text", bytes.len());
+        // Any zstd reads it: the seek table is a frame decoders skip.
+        let file = std::fs::read(Form::Packed.path(dir.path(), hash)).expect("file");
+        assert_eq!(zstd::stream::decode_all(&file[..]).expect("decodes"), bytes);
+        assert_eq!(blobs.put(&bytes).await.expect("again"), hash);
+        assert_eq!(blobs.list().await.expect("list").iter().map(|(hash, _)| *hash).collect::<Vec<_>>(), vec![hash]);
+        blobs.remove(hash).await.expect("remove");
+        assert!(!blobs.contains(hash));
+    }
+
+    #[test]
+    fn incompressible_and_empty_blobs_are_kept_raw() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path());
+        for bytes in [noise(3 * FRAME + 5), noise(100), Vec::new(), b"tiny".to_vec()] {
+            let (hash, size) = blobs.put_reader(&bytes[..]).expect("put");
+            assert_eq!(size, bytes.len() as u64);
+            assert!(!packed(dir.path(), hash), "{} bytes kept raw", bytes.len());
+            assert_eq!(blobs.read(hash).expect("read"), bytes);
+            assert_eq!(blobs.size(hash), Some(size));
+        }
+        // Text first and noise after: compressing saves too little, so it's
+        // rewritten raw.
+        let mut mixed = text(FRAME / 4);
+        mixed.extend(noise(8 * FRAME));
+        let (hash, _) = blobs.put_reader(&mixed[..]).expect("put");
+        assert!(!packed(dir.path(), hash));
+        assert_eq!(blobs.read(hash).expect("read"), mixed);
+        let names: Vec<_> = std::fs::read_dir(dir.path().join(&hash.to_string()[..2]))
+            .expect("lists")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 1, "no temporary file is left behind: {names:?}");
+    }
+
+    #[test]
+    fn a_compressed_blob_is_read_by_range_from_any_frame() {
+        use std::io::{Read as _, Seek as _};
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path());
+        let bytes = text(FRAME * 5 / 2);
+        let (hash, _) = blobs.put_reader(&bytes[..]).expect("put");
+        assert!(packed(dir.path(), hash));
+        let mut blob = blobs.open(hash).expect("open");
+        assert_eq!(blob.len(), bytes.len() as u64);
+        for (start, len) in [(0, 10), (FRAME - 3, 7), (FRAME * 2 + 100, 5000), (bytes.len() - 4, 4), (17, FRAME * 2)] {
+            blob.seek(io::SeekFrom::Start(start as u64)).expect("seek");
+            let mut part = Vec::new();
+            (&mut blob).take(len as u64).read_to_end(&mut part).expect("read");
+            assert_eq!(part, &bytes[start..start + len], "{len} bytes from {start}");
+        }
+        assert_eq!(blob.seek(io::SeekFrom::End(-2)).expect("from the end"), bytes.len() as u64 - 2);
+        let mut tail = Vec::new();
+        blob.read_to_end(&mut tail).expect("read");
+        assert_eq!(tail, &bytes[bytes.len() - 2..]);
+        assert_eq!(blob.read(&mut [0; 8]).expect("past the end"), 0);
+        assert!(blob.seek(io::SeekFrom::Current(-(bytes.len() as i64) - 1)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_blob_stored_raw_before_compression_reads_as_it_is() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path());
+        let bytes = text(50_000);
+        let hash = BlobStore::hash(&bytes);
+        let path = Form::Raw.path(dir.path(), hash);
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        std::fs::write(&path, &bytes).expect("write");
+        assert!(blobs.contains(hash));
+        assert_eq!(blobs.get(hash).await.expect("get"), bytes);
+        assert_eq!(blobs.size(hash), Some(bytes.len() as u64));
+        assert_eq!(blobs.put(&bytes).await.expect("put"), hash);
+        assert!(!packed(dir.path(), hash), "nothing is rewritten");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_compressed_blob_counts_as_missing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path());
+        let bytes = text(FRAME * 2);
+        let hash = blobs.put(&bytes).await.expect("put");
+        let path = Form::Packed.path(dir.path(), hash);
+        let mut file = std::fs::read(&path).expect("file");
+        file[100] ^= 0xff;
+        std::fs::write(&path, &file).expect("damage");
+        assert_eq!(blobs.get(hash).await.expect_err("damaged").kind(), io::ErrorKind::NotFound);
+        assert!(!blobs.contains(hash), "dropped, to be stored again");
+        let hash = blobs.put(&bytes).await.expect("again");
+        std::fs::write(Form::Packed.path(dir.path(), hash), b"short").expect("truncate");
+        assert_eq!(blobs.read(hash).expect_err("damaged").kind(), io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_file_taken_in_is_moved_when_raw_and_compressed_when_text() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path().join("blobs"));
+        let (video, notes) = (dir.path().join("clip.webm"), dir.path().join("notes.txt"));
+        std::fs::write(&video, noise(FRAME + 3)).expect("write");
+        std::fs::write(&notes, text(FRAME + 3)).expect("write");
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&video).expect("stat"));
+        let (raw, _) = blobs.put_file(&video, true).await.expect("video");
+        let (text_hash, _) = blobs.put_file(&notes, true).await.expect("notes");
+        assert!(!video.exists() && !notes.exists());
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(Form::Raw.path(&dir.path().join("blobs"), raw)).expect("stat")),
+            inode,
+            "moved, not written again"
+        );
+        assert!(packed(&dir.path().join("blobs"), text_hash));
+        assert_eq!(blobs.read(text_hash).expect("read"), text(FRAME + 3));
     }
 
     #[tokio::test]

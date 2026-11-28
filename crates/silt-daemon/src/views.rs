@@ -541,12 +541,14 @@ impl Core {
     /// What a binary file is when it's an image or a video: by its first
     /// bytes when it's here, else by its name, as the server has it.
     fn file_media(&self, hash: silt_types::BlobHash, path: &str) -> Option<silt_proto::view::FileMedia> {
-        let (media_type, size) = match self.store.blobs().file(hash) {
-            Some(file) => {
-                let (media_type, _) = silt_media::sniff(&crate::artifacts::head_of(&file).ok()?)?;
-                (media_type, std::fs::metadata(&file).ok()?.len())
+        let (media_type, size) = match self.store.blobs().open(hash) {
+            Ok(blob) => {
+                let size = blob.len();
+                let mut head = Vec::with_capacity(silt_media::HEAD);
+                std::io::Read::read_to_end(&mut std::io::Read::take(blob, silt_media::HEAD as u64), &mut head).ok()?;
+                (silt_media::sniff(&head)?.0, size)
             }
-            None => (media_type_by_name(path)?, 0),
+            Err(_) => (media_type_by_name(path)?, 0),
         };
         Some(silt_proto::view::FileMedia { blob: hash.to_string(), media_type: media_type.to_owned(), size })
     }
