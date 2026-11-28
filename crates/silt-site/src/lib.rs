@@ -2,6 +2,8 @@
 //! from `docs/`, rendered to static HTML that needs no service to host, in
 //! Nous as the Docs and Landing page boards draw it (ADR 0033, ADR 0039).
 
+pub mod adr;
+pub mod changelog;
 pub mod check;
 
 use std::collections::BTreeSet;
@@ -44,7 +46,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ),
     ("Running a server", &["self-hosting.md"]),
     ("Reference", &["reference/cli.md"]),
-    ("Working on Silt", &["architecture.md", "contributing.md"]),
+    ("Changelog", &["changelog.md"]),
+    ("Working on Silt", &["architecture.md", "contributing.md", "adr/index.md"]),
 ];
 
 /// The site's pages, in the order the sidebar lists them, by their path
@@ -81,6 +84,13 @@ pub const PAGES: &[&str] = &[
     "contributing.md",
 ];
 
+/// The pages built rather than read: the changelog, with the entries under
+/// `changes/` folded in, and the ADRs' index, from each record's header (ADR 0148).
+pub const GENERATED: &[&str] = &[CHANGELOG_PAGE, ADR_INDEX];
+
+pub const CHANGELOG_PAGE: &str = "changelog.md";
+pub const ADR_INDEX: &str = "adr/index.md";
+
 /// The landing page, rendered as the site's `index.html` (ADR 0033).
 pub const LANDING: &str = "landing.md";
 
@@ -102,6 +112,10 @@ pub enum SiteError {
     Unreachable { page: String },
     #[error("{page} names `silt {command}`, which isn't in the command-line reference")]
     UnknownCommand { page: String, command: String },
+    #[error(transparent)]
+    Changelog(#[from] changelog::ChangelogError),
+    #[error(transparent)]
+    Adr(#[from] adr::AdrError),
 }
 
 /// Where the guide starts, and the page every other one is reached from.
@@ -246,7 +260,7 @@ fn local_target(page: &str, dest: &str) -> Option<(String, String)> {
     }
     let target = parts.join("/");
     let anchor = anchor.map(|anchor| format!("#{anchor}")).unwrap_or_default();
-    let href = if PAGES.contains(&target.as_str()) {
+    let href = if PAGES.contains(&target.as_str()) || GENERATED.contains(&target.as_str()) {
         format!("{stem}.html{anchor}")
     } else {
         format!("{REPOSITORY_DOCS}/{target}{anchor}")
@@ -264,6 +278,7 @@ const SECTIONS: &[(&str, &str, &str)] = &[
     ("Guide", "Guides", "guide/index.html"),
     ("Running a server", "Self-hosting", "self-hosting.html"),
     ("Reference", "CLI reference", "reference/cli.html"),
+    ("Changelog", "Changelog", "changelog.html"),
 ];
 
 /// The docs' top bar: the mark, the sections with the page's own marked, the source and installing.
@@ -277,7 +292,7 @@ fn topbar(up: &str, group: &str) -> String {
         .collect();
     format!(
         "<header class=\"topbar\"><div class=\"bar\"><a class=\"brand\" href=\"{up}index.html\">{MARK}silt <b>docs</b></a>\
-         <nav aria-label=\"site\">{sections}<a href=\"{REPOSITORY}/blob/main/CHANGELOG.md\">Changelog</a></nav>\
+         <nav aria-label=\"site\">{sections}</nav>\
          <span class=\"right\"><a href=\"{REPOSITORY}\">Source</a><a class=\"button\" href=\"{up}guide/install.html\">Install</a></span></div></header>"
     )
 }
@@ -392,9 +407,7 @@ pub fn build(docs: &Path, out: &Path) -> Result<Vec<PathBuf>, SiteError> {
         markdowns.push((*page, markdown));
     }
     for (page, rendered) in &pages {
-        if let Some(target) = rendered.links.iter().find(|target| !docs.join(target).is_file()) {
-            return Err(SiteError::BrokenLink { page: (*page).to_owned(), target: target.clone() });
-        }
+        check_links(docs, page, rendered)?;
     }
     check_guide_is_in_the_site(docs)?;
     let links: Vec<(&str, &[String])> = pages.iter().map(|(page, rendered)| (*page, &rendered.links[..])).collect();
@@ -405,6 +418,16 @@ pub fn build(docs: &Path, out: &Path) -> Result<Vec<PathBuf>, SiteError> {
     for (page, markdown) in markdowns.iter().filter(|(page, _)| *page != REFERENCE) {
         check_commands(page, markdown, &known)?;
     }
+    let root = docs.join("..");
+    let changelog = render(CHANGELOG_PAGE, &from_the_root(&folded_changelog(&root)?));
+    let index = render(ADR_INDEX, &adr_index(docs)?);
+    for (page, rendered) in [(CHANGELOG_PAGE, &changelog), (ADR_INDEX, &index)] {
+        check_links(docs, page, rendered)?;
+    }
+    pages.push((CHANGELOG_PAGE, changelog));
+    pages.push((ADR_INDEX, index));
+    let order: Vec<&str> = GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()).collect();
+    pages.sort_by_key(|(page, _)| order.iter().position(|other| other == page).unwrap_or(order.len()));
     let titles: Vec<(String, String)> =
         pages.iter().map(|(page, rendered)| ((*page).to_owned(), rendered.title.clone())).collect();
     let mut written = Vec::new();
@@ -507,7 +530,7 @@ pub fn landing_document(landing: &Landing) -> String {
          <p><a class=\"button\" href=\"guide/index.html\">Get started</a><a class=\"button secondary\" href=\"{REPOSITORY}\">Read the source</a></p></section>\
          </main>\n<footer><div class=\"wrap\"><a class=\"brand\" href=\"index.html\">{MARK}silt</a>\
          <nav aria-label=\"footer\"><a href=\"guide/index.html\">Docs</a><a href=\"self-hosting.html\">Self-hosting</a><a href=\"reference/cli.html\">CLI reference</a>\
-         <a href=\"{REPOSITORY}\">Source</a><a href=\"{REPOSITORY}/blob/main/CHANGELOG.md\">Changelog</a></nav>\
+         <a href=\"{REPOSITORY}\">Source</a><a href=\"changelog.html\">Changelog</a></nav>\
          <span class=\"meta\">AGPL-3.0</span></div></footer>{SCRIPT}</body></html>\n",
         title = escape(&landing.hero.title),
         browser = checklist(&[
@@ -541,6 +564,80 @@ pub fn check_commands(page: &str, markdown: &str, known: &BTreeSet<Vec<String>>)
         Some(words) => Err(SiteError::UnknownCommand { page: page.to_owned(), command: words.join(" ") }),
         None => Ok(()),
     }
+}
+
+fn check_links(docs: &Path, page: &str, rendered: &Rendered) -> Result<(), SiteError> {
+    match rendered.links.iter().find(|target| !GENERATED.contains(&target.as_str()) && !docs.join(target).is_file()) {
+        Some(target) => Err(SiteError::BrokenLink { page: page.to_owned(), target: target.clone() }),
+        None => Ok(()),
+    }
+}
+
+/// The entries waiting under `changes/`, each with its file. A missing
+/// folder has none; its README and dotfiles aren't entries.
+pub fn read_fragments(changes: &Path) -> Result<Vec<(PathBuf, changelog::Fragment)>, SiteError> {
+    let entries = match fs::read_dir(changes) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(SiteError::Read { path: changes.to_owned(), source }),
+    };
+    let mut fragments = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| SiteError::Read { path: changes.to_owned(), source })?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "README.md" || name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        fragments.push((path.clone(), changelog::Fragment::parse(&name, &read(&path)?)?));
+    }
+    fragments.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(fragments)
+}
+
+/// `CHANGELOG.md` at `root` with the entries under `changes/` folded in.
+pub fn folded_changelog(root: &Path) -> Result<String, SiteError> {
+    let fragments: Vec<changelog::Fragment> =
+        read_fragments(&root.join("changes"))?.into_iter().map(|(_, fragment)| fragment).collect();
+    Ok(changelog::fold(&read(&root.join("CHANGELOG.md"))?, &fragments)?)
+}
+
+/// `CHANGELOG.md` links files from the repository's root: on the site, a
+/// doc's link goes to it under `docs/`, and any other file's to the repository.
+fn from_the_root(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some(at) = rest.find("](") {
+        let (before, after) = rest.split_at(at + 2);
+        out.push_str(before);
+        rest = match after.strip_prefix("docs/") {
+            Some(doc) => doc,
+            None if after.contains("://") && after.find("://") < after.find(')') => after,
+            None if after.starts_with('#') || after.starts_with("mailto:") => after,
+            None => {
+                out.push_str(&format!("{REPOSITORY}/blob/main/"));
+                after
+            }
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `docs/adr/README.md` with the table of every record after it.
+fn adr_index(docs: &Path) -> Result<String, SiteError> {
+    let folder = docs.join("adr");
+    let entries = fs::read_dir(&folder).map_err(|source| SiteError::Read { path: folder.clone(), source })?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| SiteError::Read { path: folder.clone(), source })?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if adr::number_of(&name).is_some() {
+            files.push((name, read(&entry.path())?));
+        }
+    }
+    let records = adr::records(&files)?;
+    Ok(format!("{}\n\n{}", read(&folder.join("README.md"))?.trim_end(), adr::table(&records)))
 }
 
 fn check_guide_is_in_the_site(docs: &Path) -> Result<(), SiteError> {
@@ -699,6 +796,17 @@ mod tests {
     }
 
     #[test]
+    fn the_changelogs_links_go_to_the_site_or_the_repository() {
+        assert_eq!(
+            from_the_root(
+                "[Auto](docs/guide/auto.md), [entries](changes/README.md), [nightly](https://github.com/Urcra/silt/releases), [below](#fixed)"
+            ),
+            "[Auto](guide/auto.md), [entries](https://github.com/Urcra/silt/blob/main/changes/README.md), \
+             [nightly](https://github.com/Urcra/silt/releases), [below](#fixed)"
+        );
+    }
+
+    #[test]
     fn sections_get_anchors_and_code_blocks_a_copy_button() {
         let rendered = render("guide/handoff.md", "# Hand off\n\n## On the laptop, first\n\n```sh\nsilt claude\n```\n");
         assert_eq!(rendered.sections, [("on-the-laptop-first".to_owned(), "On the laptop, first".to_owned())]);
@@ -724,14 +832,24 @@ mod tests {
         let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
         let out = tempfile::tempdir().expect("temp dir");
         let written = build(&docs, out.path()).expect("the site builds");
-        assert_eq!(written.len(), PAGES.len() + 1);
+        assert_eq!(written.len(), PAGES.len() + GENERATED.len() + 1);
         let handoff = fs::read_to_string(out.path().join("guide/handoff.html")).expect("read");
         assert!(handoff.contains("<title>Hand off a thread to another machine · Silt</title>"));
         let landing = fs::read_to_string(out.path().join("index.html")).expect("read");
         assert!(landing.contains("class=\"landing\"") && landing.contains("href=\"guide/index.html\""), "{landing}");
         assert!(landing.contains("href=\"guide/handoff.html\""), "the landing page reaches the guide");
         let grouped: Vec<&str> = GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()).collect();
-        assert_eq!(grouped, PAGES, "the sidebar's groups hold every page of the site, in order");
+        let built: Vec<&str> = PAGES.iter().chain(GENERATED).copied().collect();
+        assert_eq!(
+            grouped.iter().copied().collect::<BTreeSet<_>>(),
+            built.iter().copied().collect::<BTreeSet<_>>(),
+            "the sidebar's groups hold every page of the site"
+        );
+        assert_eq!(grouped.len(), built.len(), "each page is in one group");
+        let changelog = fs::read_to_string(out.path().join("changelog.html")).expect("read");
+        assert!(changelog.contains("<h2 id=\"unreleased\">[Unreleased]</h2>"), "{changelog}");
+        let adrs = fs::read_to_string(out.path().join("adr/index.html")).expect("read");
+        assert!(adrs.contains("blob/main/docs/adr/0001-crdt-design.md\">0001</a>"), "the index links each record");
     }
 
     #[test]
@@ -744,27 +862,68 @@ mod tests {
         }
     }
 
+    /// A copy of the repository's docs and changelog to change, and where to build it.
+    fn copy_of_the_docs() -> (tempfile::TempDir, PathBuf) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let copy = tempfile::tempdir().expect("temp dir");
+        let docs = copy.path().join("docs");
+        fs::create_dir_all(&docs).expect("mkdir");
+        copy_dir(&root.join("docs"), &docs);
+        fs::copy(root.join("CHANGELOG.md"), copy.path().join("CHANGELOG.md")).expect("copy");
+        (copy, docs)
+    }
+
+    #[test]
+    fn the_changelog_page_shows_the_entries_waiting_in_changes() {
+        let (copy, docs) = copy_of_the_docs();
+        fs::create_dir_all(copy.path().join("changes")).expect("mkdir");
+        fs::write(copy.path().join("changes/README.md"), "# Not an entry\n").expect("write");
+        fs::write(
+            copy.path().join("changes/999999-waiting.added.md"),
+            "- Something new, as [the guide](docs/guide/handoff.md) says.\n",
+        )
+        .expect("write");
+        let out = tempfile::tempdir().expect("temp dir");
+        build(&docs, out.path()).expect("the site builds");
+        let changelog = fs::read_to_string(out.path().join("changelog.html")).expect("read");
+        assert!(
+            changelog.contains(
+                "<h3 id=\"added\">Added</h3>\n<ul>\n<li>Something new, as <a href=\"guide/handoff.html\">the guide</a> says.</li>"
+            ),
+            "{changelog}"
+        );
+
+        fs::write(copy.path().join("changes/999999-bad.new.md"), "- Bad.\n").expect("write");
+        let error = build(&docs, out.path()).expect_err("the build fails");
+        assert!(matches!(error, SiteError::Changelog(changelog::ChangelogError::BadName { .. })), "{error}");
+    }
+
+    #[test]
+    fn two_adrs_with_one_number_fail_the_build() {
+        let (_copy, docs) = copy_of_the_docs();
+        fs::write(docs.join("adr/0001-another.md"), "# 0001: Another\n\n- Status: accepted\n").expect("write");
+        let out = tempfile::tempdir().expect("temp dir");
+        let error = build(&docs, out.path()).expect_err("the build fails");
+        assert!(matches!(error, SiteError::Adr(adr::AdrError::Duplicate { number: 1, .. })), "{error}");
+    }
+
     #[test]
     fn a_guide_page_left_out_of_the_site_fails_the_build() {
-        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
-        let copy = tempfile::tempdir().expect("temp dir");
-        copy_dir(&docs, copy.path());
-        fs::write(copy.path().join("guide/lost.md"), "# Lost\n").expect("write");
+        let (_copy, docs) = copy_of_the_docs();
+        fs::write(docs.join("guide/lost.md"), "# Lost\n").expect("write");
         let out = tempfile::tempdir().expect("temp dir");
-        let error = build(copy.path(), out.path()).expect_err("the build fails");
+        let error = build(&docs, out.path()).expect_err("the build fails");
         assert!(matches!(error, SiteError::NotAPage { ref page } if page == "guide/lost.md"), "{error}");
     }
 
     #[test]
     fn a_command_the_reference_lacks_fails_the_build() {
-        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
-        let copy = tempfile::tempdir().expect("temp dir");
-        copy_dir(&docs, copy.path());
-        let handoff = copy.path().join("guide/handoff.md");
+        let (_copy, docs) = copy_of_the_docs();
+        let handoff = docs.join("guide/handoff.md");
         let text = fs::read_to_string(&handoff).expect("read");
         fs::write(&handoff, format!("{text}\nThen `silt frobnicate --now`.\n")).expect("write");
         let out = tempfile::tempdir().expect("temp dir");
-        let error = build(copy.path(), out.path()).expect_err("the build fails");
+        let error = build(&docs, out.path()).expect_err("the build fails");
         assert_eq!(error.to_string(), "guide/handoff.md names `silt frobnicate`, which isn't in the command-line reference");
     }
 

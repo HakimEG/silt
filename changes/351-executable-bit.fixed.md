@@ -1,0 +1,1 @@
+- A file made executable, or no longer executable, with its bytes unchanged is now recorded, so a resume or fork writes it with its new mode. `chmod` leaves a file's size and modification time as they were, so capture took it as unchanged (#351).
