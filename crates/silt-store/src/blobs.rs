@@ -41,10 +41,10 @@ impl BlobStore {
     /// never leave a partial blob behind.
     pub async fn put(&self, bytes: &[u8]) -> io::Result<BlobHash> {
         let hash = Self::hash(bytes);
-        if let Some((path, _)) = stored(&self.root, hash) {
-            // Fresh again: garbage collection spares recently stored blobs,
-            // and a delta referring to this one may be on its way.
-            tokio::task::spawn_blocking(move || touch(&path)).await.map_err(io::Error::other)??;
+        // Fresh again: garbage collection spares recently stored blobs, and a
+        // delta referring to this one may be on its way.
+        let root = self.root.clone();
+        if tokio::task::spawn_blocking(move || fresh(&root, hash)).await.map_err(io::Error::other)?? {
             return Ok(hash);
         }
         let (root, durable, bytes) = (self.root.clone(), self.durable, bytes.to_vec());
@@ -267,6 +267,35 @@ impl BlobStore {
         tokio::task::spawn_blocking(move || list_blobs(&root)).await.map_err(io::Error::other)?
     }
 
+    /// Removes blob `hash` if it was last written before `before`. It's set
+    /// aside first and its time read after, so a store racing it, in this
+    /// process or another, either touched it in time to keep it or finds it
+    /// gone and writes it again ([`touch`]).
+    pub async fn remove_if_older(&self, hash: BlobHash, before: SystemTime) -> io::Result<bool> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || match set_aside(&root, hash)? {
+            Some((aside, form)) => finish_sweep(&root, hash, (&aside, form), before),
+            None => Ok(false),
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    /// Puts back the blobs a sweep set aside and never finished with, as when
+    /// it stopped midway; the next sweep looks at them again.
+    pub async fn restore_set_aside(&self) -> io::Result<usize> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || restore_set_aside(&root)).await.map_err(io::Error::other)?
+    }
+
+    /// The blobs a server refused, which stay: no server has them.
+    pub fn refused_blobs(&self) -> io::Result<Vec<BlobHash>> {
+        let Ok(entries) = std::fs::read_dir(self.root.join(REFUSED)) else {
+            return Ok(Vec::new());
+        };
+        Ok(entries.flatten().filter_map(|entry| entry.file_name().to_string_lossy().parse().ok()).collect())
+    }
+
     pub async fn remove(&self, hash: BlobHash) -> io::Result<()> {
         for form in [Form::Raw, Form::Packed] {
             match fs::remove_file(form.path(&self.root, hash)).await {
@@ -321,11 +350,96 @@ fn stored(root: &Path, hash: BlobHash) -> Option<(PathBuf, Form)> {
     packed.is_file().then_some((packed, Form::Packed))
 }
 
-/// Marks a stored blob as fresh: garbage collection spares recently stored
-/// blobs.
+/// Makes blob `hash` new again if it's stored, in whichever form; `false`
+/// when it isn't, or a sweep removed it just now, for the caller to write it.
+fn fresh(root: &Path, hash: BlobHash) -> io::Result<bool> {
+    let Some((path, _)) = stored(root, hash) else {
+        return Ok(false);
+    };
+    match touch(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Makes the blob at `path` new again, or fails with `NotFound` for a caller
+/// to write it again. It's looked for once more after: a sweep that set it
+/// aside since it was opened reads its time after setting it aside, so it
+/// either sees this touch and puts it back, or set it aside before this look.
+/// Windows changes a file's times only through a handle that may write.
 fn touch(path: &Path) -> io::Result<()> {
-    // Windows changes a file's times only through a handle that may write.
-    std::fs::File::options().write(true).open(path)?.set_modified(SystemTime::now())
+    std::fs::File::options().write(true).open(path)?.set_modified(SystemTime::now())?;
+    std::fs::metadata(path).map(drop)
+}
+
+/// Where a sweep sets blob `hash`, kept in `form`, aside while it decides:
+/// named so [`list_blobs`] passes it by, and so it's put back in its form.
+fn aside_path(root: &Path, hash: BlobHash, form: Form) -> PathBuf {
+    let suffix = if form == Form::Packed { PACKED_SUFFIX } else { "" };
+    form.path(root, hash).with_file_name(format!("{SET_ASIDE}{hash}{suffix}-{}", std::process::id()))
+}
+
+/// Moves blob `hash` aside; `None` when it isn't stored.
+fn set_aside(root: &Path, hash: BlobHash) -> io::Result<Option<(PathBuf, Form)>> {
+    for form in [Form::Raw, Form::Packed] {
+        let aside = aside_path(root, hash, form);
+        match std::fs::rename(form.path(root, hash), &aside) {
+            Ok(()) => return Ok(Some((aside, form))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+/// Removes the blob set aside at `aside` if it was last written before
+/// `before`, else puts it back. Putting it back may replace a copy a store
+/// wrote meanwhile: their bytes are the same.
+fn finish_sweep(root: &Path, hash: BlobHash, (aside, form): (&Path, Form), before: SystemTime) -> io::Result<bool> {
+    let written = std::fs::metadata(aside).and_then(|meta| meta.modified());
+    if written.as_ref().is_ok_and(|written| *written < before) {
+        std::fs::remove_file(aside)?;
+        return Ok(true);
+    }
+    match std::fs::rename(aside, form.path(root, hash)) {
+        Ok(()) => {
+            // A store may have written the other form meanwhile.
+            stored(root, hash);
+            written.map(|_| false)
+        }
+        // Put back already, by a sweep restoring what an earlier one left.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn restore_set_aside(root: &Path) -> io::Result<usize> {
+    let mut restored = 0;
+    let Ok(dirs) = std::fs::read_dir(root) else {
+        return Ok(0);
+    };
+    for dir in dirs.flatten() {
+        if !dir.file_type()?.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(dir.path())?.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let Some((kept, _)) = name.strip_prefix(SET_ASIDE).and_then(|rest| rest.rsplit_once('-')) else {
+                continue;
+            };
+            let (hash, form) = match kept.strip_suffix(PACKED_SUFFIX) {
+                Some(hash) => (hash, Form::Packed),
+                None => (kept, Form::Raw),
+            };
+            if let Ok(hash) = hash.parse::<BlobHash>() {
+                std::fs::rename(file.path(), form.path(root, hash))?;
+                stored(root, hash);
+                restored += 1;
+            }
+        }
+    }
+    Ok(restored)
 }
 
 /// A stored blob's raw bytes, read and seeked as a file's, whether it's
@@ -402,6 +516,9 @@ const PARTIAL: &str = ".partial";
 const DEFERRED: &str = ".deferred";
 /// Blobs a server refused, with why.
 const REFUSED: &str = ".refused";
+/// How a blob a sweep set aside is named, before its hash and the sweep's
+/// process.
+const SET_ASIDE: &str = ".sweep-";
 
 /// How a chunk of an upload went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,8 +580,7 @@ fn compresses(mut reader: impl io::Read) -> io::Result<bool> {
 /// twice; `None` when it can't be moved, as across file systems.
 fn move_file(root: &Path, durable: bool, source: &Path) -> io::Result<Option<(BlobHash, u64)>> {
     let (hash, size) = hash_file(source)?;
-    if let Some((path, _)) = stored(root, hash) {
-        touch(&path)?;
+    if fresh(root, hash)? {
         std::fs::remove_file(source)?;
         return Ok(Some((hash, size)));
     }
@@ -521,8 +637,7 @@ fn put_reader(root: &Path, durable: bool, mut reader: impl io::Read) -> io::Resu
             file.sync_all()?;
         }
         drop(file);
-        if let Some((path, _)) = stored(root, hash) {
-            touch(&path)?;
+        if fresh(root, hash)? {
             return Ok((hash, size));
         }
         let path = form.path(root, hash);
@@ -955,6 +1070,98 @@ mod tests {
         assert!(!blobs.contains(hash));
         assert!(blobs.list().await.expect("list").is_empty());
         assert!(blobs.append("../x", hash, 0, b"a", 1).await.is_err());
+    }
+
+    fn age(blobs: &BlobStore, hash: BlobHash) {
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        let (path, _) = stored(&blobs.root, hash).expect("stored");
+        std::fs::File::options().write(true).open(path).and_then(|file| file.set_modified(old)).expect("ages");
+    }
+
+    #[tokio::test]
+    async fn a_store_racing_a_sweep_keeps_its_blob() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (root, blobs) = (dir.path(), BlobStore::new(dir.path()));
+        // Raw and compressed alike.
+        for bytes in [b"named by a delta on its way".to_vec(), text(FRAME + 7)] {
+            let hash = blobs.put(&bytes).await.expect("put");
+            let before = SystemTime::now() - std::time::Duration::from_secs(1);
+
+            // Stored while the sweep has it aside: written again, and the
+            // sweep removes only its own copy.
+            age(&blobs, hash);
+            let (aside, form) = set_aside(root, hash).expect("sets aside").expect("stored");
+            assert!(!blobs.contains(hash));
+            assert_eq!(blobs.put(&bytes).await.expect("put"), hash);
+            assert!(finish_sweep(root, hash, (&aside, form), before).expect("finishes"));
+            assert_eq!(blobs.get(hash).await.expect("kept"), bytes);
+
+            // Touched through a handle opened before it was set aside: the
+            // sweep reads its time after, sees the touch and puts it back.
+            age(&blobs, hash);
+            let opened = std::fs::File::options().write(true).open(stored(root, hash).expect("stored").0).expect("opens");
+            let (aside, form) = set_aside(root, hash).expect("sets aside").expect("stored");
+            opened.set_modified(SystemTime::now()).expect("touches");
+            assert!(!finish_sweep(root, hash, (&aside, form), before).expect("finishes"));
+            assert_eq!(blobs.get(hash).await.expect("kept"), bytes);
+
+            // Streamed or moved in while it's aside: written again too.
+            let source = dir.path().join("upload");
+            for take in [false, true] {
+                age(&blobs, hash);
+                let (aside, form) = set_aside(root, hash).expect("sets aside").expect("stored");
+                std::fs::write(&source, &bytes).expect("writes");
+                assert_eq!(blobs.put_file(&source, take).await.expect("put").0, hash);
+                assert!(finish_sweep(root, hash, (&aside, form), before).expect("finishes"));
+                assert!(blobs.contains(hash), "taken: {take}");
+            }
+            age(&blobs, hash);
+            let (aside, form) = set_aside(root, hash).expect("sets aside").expect("stored");
+            assert_eq!(blobs.put_reader(&bytes[..]).expect("put").0, hash);
+            assert!(finish_sweep(root, hash, (&aside, form), before).expect("finishes"));
+            assert_eq!(blobs.read(hash).expect("read"), bytes);
+            let names = std::fs::read_dir(root.join(&hash.to_string()[..2])).expect("dir").count();
+            assert_eq!(names, 1, "one file for the blob, nothing set aside left");
+        }
+        assert_eq!(blobs.list().await.expect("list").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_compressed_blob_a_sweep_sets_aside_keeps_its_form() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path());
+        let bytes = text(FRAME * 2);
+        let hash = blobs.put(&bytes).await.expect("put");
+        assert!(packed(dir.path(), hash));
+        let (aside, form) = set_aside(dir.path(), hash).expect("sets aside").expect("stored");
+        assert_eq!(form, Form::Packed);
+        assert!(aside.file_name().expect("named").to_string_lossy().starts_with(SET_ASIDE));
+        assert!(blobs.list().await.expect("list").is_empty(), "set aside, it isn't listed");
+        assert_eq!(blobs.restore_set_aside().await.expect("restores"), 1);
+        assert!(packed(dir.path(), hash), "put back compressed, under its .zst name");
+        assert_eq!(blobs.read(hash).expect("read"), bytes);
+        // Kept when newer than the sweep's cutoff, removed when older.
+        assert!(!blobs.remove_if_older(hash, SystemTime::now() - std::time::Duration::from_secs(60)).await.expect("looks"));
+        assert!(packed(dir.path(), hash));
+        assert!(blobs.remove_if_older(hash, SystemTime::now() + std::time::Duration::from_secs(1)).await.expect("removes"));
+        assert!(!blobs.contains(hash));
+        assert_eq!(std::fs::read_dir(dir.path().join(&hash.to_string()[..2])).expect("dir").count(), 0, "nothing left aside");
+    }
+
+    #[tokio::test]
+    async fn a_blob_a_stopped_sweep_set_aside_is_put_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path());
+        let hash = blobs.put(b"set aside").await.expect("put");
+        set_aside(dir.path(), hash).expect("sets aside").expect("stored");
+        assert!(blobs.list().await.expect("list").is_empty(), "set aside, it isn't listed");
+        assert_eq!(blobs.restore_set_aside().await.expect("restores"), 1);
+        assert_eq!(blobs.get(hash).await.expect("back"), b"set aside");
+        assert_eq!(blobs.restore_set_aside().await.expect("again"), 0);
+        assert!(!blobs.remove_if_older(hash, SystemTime::now() - std::time::Duration::from_secs(60)).await.expect("looks"));
+        assert!(blobs.remove_if_older(hash, SystemTime::now() + std::time::Duration::from_secs(1)).await.expect("removes"));
+        assert!(!blobs.contains(hash));
+        assert_eq!(std::fs::read_dir(dir.path().join(&hash.to_string()[..2])).expect("dir").count(), 0, "nothing left aside");
     }
 
     #[tokio::test]
