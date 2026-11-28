@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-11-24
 - Amends: [ADR 0068](0068-artifacts.md) (what agents show), [ADR 0009](0009-sync-and-handoff.md) (blobs on the server)
+- Amended by: [ADR 0146](0146-text-bases-binaries-by-reference-and-unrecorded-files.md): tree files over 8 MiB upload on Hand off
 
 ## Context
 Agents show the person images with `silt_show`, and people attach images to prompts. Nothing showed a video: not an agent's recording of a bug, not a video a person attached, not a video file in the repository. Images were capped at 10 MiB as artifacts and at 10 MiB each, 25 MiB together, as attachments. They opened at one size in a small dialog, with no zoom.
