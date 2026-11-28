@@ -14,7 +14,7 @@ use common::{Machine, Server, canonical, eventually, git, origin};
 struct World {
     laptop: Machine,
     home: Machine,
-    _server: Server,
+    server: Server,
     folder: PathBuf,
     _root: tempfile::TempDir,
 }
@@ -29,7 +29,7 @@ fn world() -> World {
     fs::create_dir_all(folder.join("node_modules/left-pad")).expect("mkdir");
     fs::write(folder.join("node_modules/left-pad/index.js"), "module.exports = 1\n").expect("write");
     fs::write(folder.join("rename.py"), "print('rename')\n").expect("write");
-    World { laptop, home, _server: server, folder: canonical(&folder), _root: root }
+    World { laptop, home, server, folder: canonical(&folder), _root: root }
 }
 
 fn in_folder(machine: &Machine, folder: &Path, args: &[&str]) -> std::process::Output {
@@ -81,8 +81,15 @@ fn a_folder_without_git_is_recorded_continued_and_kept_through_git_init() {
     assert!(!isolated.status.success());
     assert!(String::from_utf8_lossy(&isolated.stderr).contains("threads work in the folder itself"));
 
+    // Like any project without a remote, its threads stay here until its home is a server (ADR 0053).
+    assert!(laptop.stdout(&["log"]).contains("this machine only"), "{}", laptop.stdout(&["log"]));
+    let moved = serde_json::json!({"repo": project, "home": world.server.url});
+    laptop.web("PUT", "/api/projects/home", Some(moved));
     // Another machine continues it in the same folder, recorded its own way.
-    assert!(eventually(|| !threads_in(home, &project).is_empty()), "the thread reaches the other machine");
+    assert!(
+        eventually(|| home.try_stdout(&["show", &thread]).contains("src/main.rs")),
+        "the thread and its history reach the other machine"
+    );
     let resumed = in_folder(home, folder, &["resume", &thread]);
     assert!(
         String::from_utf8_lossy(&resumed.stderr).contains(&folder.to_string_lossy().into_owned()),
@@ -94,7 +101,14 @@ fn a_folder_without_git_is_recorded_continued_and_kept_through_git_init() {
     // The person makes it a repository: what was recorded stays, and more goes on.
     git(folder, &["init", "-q"]);
     in_folder(laptop, folder, &["claude"]);
-    assert_eq!(threads_in(laptop, &project).len(), 2, "in the same project, which is the folder's");
+    let listed = laptop.web("GET", "/api/threads", None);
+    let recorded_here = listed
+        .as_array()
+        .expect("threads")
+        .iter()
+        .filter(|listed| listed["repo"] == project && listed["location"] == "here" && listed["id"] != thread.as_str())
+        .count();
+    assert_eq!(recorded_here, 1, "the new thread is in the same project, which is the folder's: {listed}");
     let repo = silt_git::Repo::discover(folder).expect("a repository");
     assert!(!repo.is_folder());
     assert!(repo.has_commit(first_commit(laptop, folder)), "the first commit was carried over");

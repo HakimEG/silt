@@ -28,7 +28,7 @@ The person chose the last.
 - `.gitignore` files in the folder apply too, as do the person's global excludes.
 
 **Such a folder is a project named by its folder (ADR 0053), worked in Local.**
-- Its project is the folder's normalized path, as for a repository without a remote.
+- Its project is the folder's normalized path, as for a repository without a remote, and its threads stay on this machine as that project's do, until the person makes a server its home (Settings › Projects, or `PUT /api/projects/home`).
 - Its threads work in the folder itself: a managed checkout of a commit that tracks nothing would hold none of its files. Worktree and a base branch are refused, and resume and fork continue in the folder, as with `--here`. Cloud needs a repository.
 - `silt claude`, the web UI's New thread and Open folder, and resume all record such a folder the same way. Capture without a daemon makes the directory itself, from the same step (ADR 0018).
 - Silt refuses the filesystem's root, the person's whole home folder, and any folder holding its own data dir.
@@ -37,7 +37,7 @@ The person chose the last.
 - A repository made around a recorded folder, such as dotfiles in the home folder, leaves the folder recorded as it was, as a nested repository would.
 - `git init` in the folder itself takes over. Silt writes the first commit's objects into the new repository, and nothing else: its refs and index stay the person's. The threads' project is the same folder path, so they stay where they were; the daemon moves the folder's checkouts onto the repository when it next looks for commits, and records the person's commits from then on as in any repository. Silt's git directory is kept, unused, so nothing recorded through it is lost.
 
-**Another machine records the same folder its own way.** Resume finds no repository there, and the thread's project is the folder's path, so it makes that machine's own git directory for it, with the same first commit, and continues the thread in place.
+**Another machine records the same folder its own way**, once the project's home is a server it shares. Resume finds no repository there, and the thread's project is the folder's path, so it makes that machine's own git directory for it, with the same first commit, and continues the thread in place.
 
 ## Consequences
 - Every `Repo::discover` outside a repository's root looks at one directory per folder above it, a `stat` each. A git command run for such a folder is told `GIT_DIR` and `GIT_WORK_TREE`.
