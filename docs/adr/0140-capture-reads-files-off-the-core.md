@@ -16,6 +16,6 @@ ADR 0128 answered pages' views between the files capture records, but each file 
 - **Moves compare hashes only.** When files vanished, only new files of a vanished file's size are hashed, streamed, off the core; a match is then read as any file is.
 
 ## Consequences
-- A 1 GiB file is captured holding under 100 MiB, and the thread listing, asked every 10 ms meanwhile, waits a few ms instead of the whole read (`capture.view_wait`).
+- A 1 GiB file is captured holding under 100 MiB, and the thread listing, asked every 10 ms meanwhile, waits a few ms instead of the whole read. With a 2 GB file in the perf build on a cloud session's 4 cores, the longest wait is 40 to 95 ms (`capture.view_wait`, enforced at 100 ms on the development box and 300 ms on a cloud session or a runner).
 - A rescan costs a transaction for each batch rather than two for each file.
 - What a disk action writes (`perform`, `disk::replace`) still reads whole; streaming it is separate work.
