@@ -19,6 +19,8 @@ A new thread imported `HEAD` and then scanned its checkout with no record of its
 - **Without a daemon nothing changes but the listing:** a process recording on its own has no later turn to read in, so it reads the rest before the agent starts (ADR 0018).
 
 ## Consequences
+- In the perf build on a cloud session's 4 cores, `StartSession` in ADR 0145's large repository (20,000 files, 5% modified, 2,000 untracked) answers in 0.47–0.49 s, from 15.4–16.5 s, and in its folder of sparse files in 18–25 ms, from 1.37 s. `tree.repo.start` and `tree.folder.start` are enforced from here. Most of what's left is importing `HEAD` and storing the records of the files found unchanged.
+- A new family's first snapshot waits until its first capture has read its files, rather than holding the agent's start: for 20,000 files it held the core for 7.9 s, and now for 2.8 s after the agent started (#379). The files' states a snapshot stores go in on one blocking thread.
 - A new thread in a clean clone reads only what differs from `HEAD`, plus untracked files, until #334 holds those by reference too. A later thread in the same folder doesn't ask git when nothing changed.
 - A file recorded unread can't be recognised as moved until it's read, so moving one before that is a delete and a create.
 - A thread's files can be read while its agent works. A daemon that stops before they're all read leaves the rest to the next whole scan, which credits what it finds to whoever the hooks say, not to the import.

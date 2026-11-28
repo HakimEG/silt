@@ -8,6 +8,7 @@
 - Amended by: [ADR 0037](0037-cloud-machine-budgets.md): Budgets for a cloud session's machine
 - Amended by: [ADR 0126](0126-budgets-for-a-github-actions-runner.md): Budgets for a GitHub Actions runner
 - Amended by: [ADR 0091](0091-a-faster-gate-and-a-pass-that-stands.md): A faster gate, and a pass that stands
+- Amended by: [ADR 0145](0145-budgets-for-large-working-trees.md): Budgets for large working trees, reported until they're met
 
 ## Context
 Dogfooding Silt on its own repository showed it doesn't keep up with real-sized history:
