@@ -155,3 +155,44 @@ fn a_projects_memory_follows_its_person_to_their_other_machines() {
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert!(!on_theirs.join("project-gate.md").exists() && !on_theirs.join("feedback-tests.md").exists());
 }
+
+/// Two machines that start at once may each make the project's memory
+/// thread before hearing of the other's; they still end up sharing one.
+#[test]
+fn two_machines_starting_at_once_end_up_sharing_one_memory() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    let desktop = Machine::new(root.path(), "desktop", &origin, &server);
+    let (on_laptop, on_desktop) = (shared_folder(&laptop), shared_folder(&desktop));
+    for (folder, name, body) in
+        [(&on_laptop, "project-gate.md", "CI runs the gate."), (&on_desktop, "feedback-tests.md", "A real store.")]
+    {
+        fs::create_dir_all(folder).expect("dir");
+        fs::write(folder.join(name), format!("---\nname: {name}\nmetadata:\n  type: project\n---\n\n{body}\n")).expect("write");
+    }
+    std::thread::scope(|scope| {
+        for machine in [&laptop, &desktop] {
+            scope.spawn(move || {
+                machine.silt(&["claude"]);
+                machine.web("GET", "/api/memory", None);
+            });
+        }
+    });
+
+    for (folder, name, body) in [
+        (&on_desktop, "project-gate.md", "CI runs the gate."),
+        (&on_laptop, "feedback-tests.md", "A real store."),
+        (&on_laptop, "project-gate.md", "CI runs the gate."),
+        (&on_desktop, "feedback-tests.md", "A real store."),
+    ] {
+        assert!(
+            eventually(|| fs::read_to_string(folder.join(name)).is_ok_and(|text| text.contains(body))),
+            "{name} in {}\nlaptop:\n{}\ndesktop:\n{}",
+            folder.display(),
+            laptop.daemon_log(),
+            desktop.daemon_log()
+        );
+    }
+}
