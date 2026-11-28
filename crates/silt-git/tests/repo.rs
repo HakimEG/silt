@@ -409,3 +409,20 @@ fn a_checkout_stash_or_reset_rewrites_the_worktree_and_a_commit_does_not() {
     assert!(!repo.rewritten_since(&before), "an edit");
     assert_eq!(repo.git_state().to_string().parse::<silt_git::GitState>().expect("parses"), repo.git_state());
 }
+
+#[test]
+fn a_blobs_id_is_gits_when_its_bytes_go_by_in_parts() {
+    let dir = repo_with_commit();
+    let bytes: Vec<u8> = (0..70_000u32).map(|n| (n % 251) as u8).collect();
+    fs::write(dir.path().join("asset.bin"), &bytes).expect("writes");
+    let output = Command::new("git").args(["hash-object", "asset.bin"]).current_dir(dir.path()).output().expect("git");
+    let expected = String::from_utf8(output.stdout).expect("hex");
+    let mut id = silt_git::BlobId::new(bytes.len() as u64);
+    for part in bytes.chunks(4096) {
+        id.update(part);
+    }
+    assert_eq!(id.finish().expect("an id").to_string(), expected.trim());
+    let mut short = silt_git::BlobId::new(bytes.len() as u64 + 1);
+    short.update(&bytes);
+    assert!(short.finish().is_none(), "fewer bytes than said have no id");
+}

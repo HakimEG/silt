@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use silt_checkout::TEXT_LIMIT;
 use silt_store::BlobStore;
-use silt_types::BlobHash;
+use silt_types::{BlobHash, GitOid};
 
 /// A file's bytes and metadata as found on disk.
 #[derive(Debug, Clone)]
@@ -32,8 +32,12 @@ pub enum Scan {
     /// No regular file Silt reads: missing, a symlink, or a path Silt
     /// doesn't write.
     Absent,
-    /// A file with the bytes it was expected to have; nothing was kept.
-    Known,
+    /// A file with the bytes it was expected to have, as found now; nothing
+    /// was kept.
+    Known {
+        size: u64,
+        mtime_ns: i64,
+    },
     Found(Scanned),
 }
 
@@ -44,9 +48,17 @@ pub struct Scanned {
     pub size: u64,
     pub mtime_ns: i64,
     pub executable: bool,
-    /// The bytes when they are text; otherwise they were stored in the blob
-    /// store, under `hash`.
-    pub text: Option<Vec<u8>>,
+    pub body: Body,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Body {
+    /// Text, whole.
+    Text(Vec<u8>),
+    /// Not text, and now in the blob store under the file's hash.
+    Stored,
+    /// Not text, and byte for byte git's blob, so it wasn't stored.
+    Git(GitOid),
 }
 
 /// Whether `path` (relative to the checkout) is Silt's or git's own data,
@@ -148,8 +160,9 @@ pub fn read(root: &Path, path: &str) -> io::Result<Option<RawFile>> {
 /// Reads a regular file to record it, holding at most [`TEXT_LIMIT`] of it:
 /// a text candidate is read whole, and anything larger is streamed into
 /// `blobs` as it's hashed. A file whose bytes hash to `known` is only read,
-/// never stored. It blocks; capture runs it on blocking threads.
-pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, blobs: &BlobStore) -> io::Result<Scan> {
+/// never stored, and so is one that isn't text and is git's blob `git`. It
+/// blocks; capture runs it on blocking threads.
+pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, git: Option<GitOid>, blobs: &BlobStore) -> io::Result<Scan> {
     use std::io::{Read as _, Seek as _};
     let Some((full, metadata)) = regular(root, path)? else {
         return Ok(Scan::Absent);
@@ -164,33 +177,62 @@ pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, blobs: &BlobStore)
     let limit = TEXT_LIMIT as u64 + 1;
     let mut head = Vec::with_capacity(usize::try_from(metadata.len().min(limit)).unwrap_or(TEXT_LIMIT));
     io::Read::by_ref(&mut file).take(limit).read_to_end(&mut head)?;
-    let found = |hash, size, text| Scan::Found(Scanned { hash, size, mtime_ns, executable, text });
+    let found = |hash, size, body| Scan::Found(Scanned { hash, size, mtime_ns, executable, body });
     if head.len() <= TEXT_LIMIT {
-        let hash = BlobStore::hash(&head);
+        let (hash, size) = (BlobStore::hash(&head), head.len() as u64);
         if known == Some(hash) {
-            return Ok(Scan::Known);
+            return Ok(Scan::Known { size, mtime_ns });
         }
-        let size = head.len() as u64;
         if is_text(&head) {
-            return Ok(found(hash, size, Some(head)));
+            return Ok(found(hash, size, Body::Text(head)));
+        }
+        if let Some(git) = git {
+            let mut id = silt_git::BlobId::new(size);
+            id.update(&head);
+            if id.finish() == Some(git) {
+                return Ok(found(hash, size, Body::Git(git)));
+            }
         }
         blobs.put_reader(&head[..])?;
-        return Ok(found(hash, size, None));
+        return Ok(found(hash, size, Body::Stored));
     }
-    if let Some(known) = known {
+    if known.is_some() || git.is_some() {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(&head);
-        hasher.update_reader(&mut file)?;
-        if BlobHash(*hasher.finalize().as_bytes()) == known {
-            return Ok(Scan::Known);
-        }
+        let mut id = git.map(|_| silt_git::BlobId::new(metadata.len()));
+        let mut size = 0;
+        let mut feed = |bytes: &[u8]| {
+            hasher.update(bytes);
+            if let Some(id) = &mut id {
+                id.update(bytes);
+            }
+            size += bytes.len() as u64;
+        };
+        feed(&head);
         drop(head);
+        let mut block = vec![0; 1 << 20];
+        loop {
+            match file.read(&mut block) {
+                Ok(0) => break,
+                Ok(read) => feed(&block[..read]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let hash = BlobHash(*hasher.finalize().as_bytes());
+        if known == Some(hash) {
+            return Ok(Scan::Known { size, mtime_ns });
+        }
+        if let Some(git) = git
+            && id.and_then(silt_git::BlobId::finish) == Some(git)
+        {
+            return Ok(found(hash, size, Body::Git(git)));
+        }
         file.rewind()?;
         let (hash, size) = blobs.put_reader(file)?;
-        return Ok(found(hash, size, None));
+        return Ok(found(hash, size, Body::Stored));
     }
     let (hash, size) = blobs.put_reader(io::Read::chain(&head[..], file))?;
-    Ok(found(hash, size, None))
+    Ok(found(hash, size, Body::Stored))
 }
 
 /// A regular file's hash and size, read a block at a time; `None` as for
@@ -357,34 +399,37 @@ mod tests {
         let (dir, data) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
         let blobs = BlobStore::new(data.path());
         write(dir.path(), "a.txt", b"text\n", false).expect("writes");
-        let Scan::Found(text) = scan(dir.path(), "a.txt", None, &blobs).expect("scans") else { panic!("found") };
-        assert_eq!(text.text.as_deref(), Some(&b"text\n"[..]));
+        let Scan::Found(text) = scan(dir.path(), "a.txt", None, None, &blobs).expect("scans") else { panic!("found") };
+        assert_eq!(text.body, Body::Text(b"text\n".to_vec()));
         assert!(!blobs.contains(text.hash), "text isn't stored as a blob");
 
         write(dir.path(), "img.bin", &[1, 0, 2], false).expect("writes");
-        let Scan::Found(binary) = scan(dir.path(), "img.bin", None, &blobs).expect("scans") else { panic!("found") };
-        assert!(binary.text.is_none() && blobs.contains(binary.hash) && binary.size == 3);
+        let Scan::Found(binary) = scan(dir.path(), "img.bin", None, None, &blobs).expect("scans") else { panic!("found") };
+        assert!(binary.body == Body::Stored && blobs.contains(binary.hash) && binary.size == 3);
 
         let large: Vec<u8> = (0..TEXT_LIMIT + 4096).map(|n| b'a' + (n % 26) as u8).collect();
         std::fs::write(dir.path().join("large.txt"), &large).expect("writes");
-        let Scan::Found(streamed) = scan(dir.path(), "large.txt", None, &blobs).expect("scans") else { panic!("found") };
+        let Scan::Found(streamed) = scan(dir.path(), "large.txt", None, None, &blobs).expect("scans") else { panic!("found") };
         assert_eq!((streamed.hash, streamed.size), (BlobStore::hash(&large), large.len() as u64));
-        assert!(streamed.text.is_none(), "over the limit, text is kept whole as a blob");
+        assert_eq!(streamed.body, Body::Stored, "over the limit, text is kept whole as a blob");
         assert_eq!(blobs.read(streamed.hash).expect("stored"), large);
 
         let empty = tempfile::tempdir().expect("temp dir");
         let none = BlobStore::new(empty.path());
         for (path, hash) in [("img.bin", binary.hash), ("large.txt", streamed.hash), ("a.txt", text.hash)] {
-            assert!(matches!(scan(dir.path(), path, Some(hash), &none).expect("scans"), Scan::Known), "{path} as expected");
+            assert!(
+                matches!(scan(dir.path(), path, Some(hash), None, &none).expect("scans"), Scan::Known { .. }),
+                "{path} as expected"
+            );
         }
         assert!(std::fs::read_dir(empty.path()).map_or(true, |mut entries| entries.next().is_none()), "and nothing stored");
-        let Scan::Found(changed) = scan(dir.path(), "large.txt", Some(binary.hash), &none).expect("scans") else {
+        let Scan::Found(changed) = scan(dir.path(), "large.txt", Some(binary.hash), None, &none).expect("scans") else {
             panic!("found")
         };
         assert_eq!(changed.hash, streamed.hash, "a large file not as expected is stored");
         assert!(none.contains(changed.hash));
 
-        assert!(matches!(scan(dir.path(), "missing", None, &blobs).expect("scans"), Scan::Absent));
+        assert!(matches!(scan(dir.path(), "missing", None, None, &blobs).expect("scans"), Scan::Absent));
         assert_eq!(hash(dir.path(), "large.txt").expect("hashes"), Some((streamed.hash, large.len() as u64)));
         assert_eq!(hash(dir.path(), "missing").expect("hashes"), None);
     }
