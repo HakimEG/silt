@@ -1,4 +1,4 @@
-# 0140: Capture reads files off the core, in batches
+# 0143: Capture reads files off the core, in batches
 
 - Status: accepted
 - Date: 2026-11-28
