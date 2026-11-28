@@ -46,7 +46,7 @@ The dev targets come from the design: the agent waits only for a listing, captur
 A measure that's met before the others turns enforced alone.
 
 ## Baseline
-On a cloud session's machine (4 cores, ext4), 2026-11-28, at `5bff6aee` with the gate's sizes:
+On a cloud session's machine (4 cores, ext4), 2026-11-28, at `5bff6aee` with the gate's sizes, over three runs:
 
 | Budget | Measured | Cloud limit |
 |---|---|---|
@@ -54,10 +54,10 @@ On a cloud session's machine (4 cores, ext4), 2026-11-28, at `5bff6aee` with the
 | `tree.repo.memory` | 210–221 MiB | ≤ 256 MiB |
 | `tree.repo.disk` | 7.27× (203 MiB added for 27.9 MiB of files) | ≤ 0.1× |
 | `tree.repo.view` | 5.2–8.3 s | < 400 ms |
-| `tree.folder.start` | 11.0 s | < 2 s |
+| `tree.folder.start` | 3.0–11.0 s | < 2 s |
 | `tree.folder.memory` | 302 MiB | ≤ 256 MiB |
 | `tree.folder.disk` | 1.04× (1.04 GiB added for 1 GiB) | ≤ 0.1× |
-| `tree.folder.view` | 2.5 s | < 400 ms |
+| `tree.folder.view` | 0.83–2.5 s | < 400 ms |
 
 The repository's disk includes the store's WAL, which isn't checkpointed while it's written (ADR 0034), and its small files, which each take a block. The folder's memory is about one of its large files, read whole.
 
