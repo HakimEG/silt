@@ -2,6 +2,8 @@
 
 User-visible changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/). A change to the sync protocol says so in bold: every machine and the server then need updating together.
 
+New entries wait in [`changes/`](changes/README.md), a file each, until a release folds them in here. `cargo run -p silt-site -- changelog` prints `[Unreleased]` with them, as the docs site's Changelog page shows it.
+
 ## [Unreleased]
 
 Silt has no releases yet; this section collects what changes until the first one. The git history has everything before this file began.
