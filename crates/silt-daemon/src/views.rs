@@ -1282,8 +1282,13 @@ mod tests {
         for (name, content) in
             [("notes.txt", silt_log::Content::TextBlob(base)), ("game.pak", silt_log::Content::Unrecorded { size: 1 << 40 })]
         {
-            let op =
-                Op::Create { kind: InodeKind::File, parent: silt_crdt::Parent::Root, name: name.into(), content, executable: false };
+            let op = Op::Create {
+                kind: InodeKind::File,
+                parent: silt_crdt::Parent::Root,
+                name: name.into(),
+                content,
+                executable: false,
+            };
             let delta = family.delta(silt_types::ActorId(1), thread, Author::User, 0, family.thread_head(thread), op);
             family.apply(delta, &mut RepoBases::maybe(None, core.store.blobs())).expect("applies");
         }

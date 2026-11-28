@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use silt_crdt::InodeId;
-use silt_log::{Applied, Base, ConvOp, Delta, LogError, Op};
+use silt_log::{Applied, Base, ConvOp, Delta, FileView, LogError, Op};
 use silt_proto::{Listing, ThreadInfo};
 use silt_store::{CheckoutId, SearchRow, Store, SyncState, ThreadRecord};
 use silt_sync::{ClientSync, Effect, Outcome};
@@ -445,6 +445,9 @@ impl Core {
             } else {
                 deltas.iter().filter(|delta| !checkout.bridge.is_own(delta)).filter_map(touched_inode).collect()
             };
+            let thread = checkout.record.thread;
+            self.fetch_bases_of(family_id, thread, &inodes).await;
+            let checkout = &self.checkouts[&id];
             let actions = checkout.bridge.reconcile(
                 &self.families[&family_id],
                 &mut RepoBases::new(&checkout.repo, self.store.blobs()),
@@ -454,6 +457,30 @@ impl Core {
             self.ingest_changed_meanwhile(id, again).await?;
         }
         Ok(())
+    }
+
+    /// Fetches the text bases of `inodes` in `thread` that this machine
+    /// lacks, so the checkout writes them through git's filters. One that
+    /// can't be fetched leaves its file as it is on disk (ADR 0146).
+    pub(crate) async fn fetch_bases_of(&mut self, family_id: FamilyId, thread: ThreadId, inodes: &[InodeId]) {
+        let Some(family) = self.families.get(&family_id) else {
+            return;
+        };
+        let view = family.thread_view(thread);
+        let mut missing: Vec<BlobHash> = inodes
+            .iter()
+            .filter_map(|inode| match view.file(*inode) {
+                Some(FileView::TextBlob(hash)) if !self.store.blobs().contains(hash) => Some(hash),
+                _ => None,
+            })
+            .collect();
+        missing.sort_unstable_by_key(|hash| hash.0);
+        missing.dedup();
+        for hash in missing {
+            if let Err(error) = self.blob(family_id, hash).await {
+                warn!(%error, %hash, family = %family_id, "a file's text base couldn't be fetched; it's left as it is on disk");
+            }
+        }
     }
 
     /// A repository to read the family's git blobs from.

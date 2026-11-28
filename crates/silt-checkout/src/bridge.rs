@@ -271,8 +271,12 @@ impl Bridge {
                 Some(FileView::Text(text)) => DiskContent::Text(text),
                 Some(FileView::Blob(hash)) => DiskContent::Blob(hash),
                 Some(FileView::GitText(oid)) => bases.text(Base::Git(oid)).map_or(DiskContent::GitBlob(oid), DiskContent::Text),
-                // A text base not here yet is written as its blob is, once fetched.
-                Some(FileView::TextBlob(hash)) => bases.text(Base::Blob(hash)).map_or(DiskContent::Blob(hash), DiskContent::Text),
+                // A text base not here yet leaves the file as it is on disk
+                // until it arrives: its bytes need git's filters (ADR 0146).
+                Some(FileView::TextBlob(hash)) => match bases.text(Base::Blob(hash)) {
+                    Some(text) => DiskContent::Text(text),
+                    None => continue,
+                },
                 // Never read, so there's nothing to write (ADR 0146).
                 Some(FileView::Unrecorded { .. }) | None => continue,
             };

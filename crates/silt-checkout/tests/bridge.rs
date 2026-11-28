@@ -469,12 +469,14 @@ fn a_text_blob_is_written_from_its_base_and_edited_as_text() {
 }
 
 #[test]
-fn a_text_blob_whose_base_isnt_here_is_written_as_its_blob() {
+fn a_text_blob_whose_base_isnt_here_is_left_as_it_is_on_disk_until_it_arrives() {
     let (family, notes, _) = family_with_references();
     let bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::new());
     let actions = bridge.reconcile(&family, &mut HashMap::new(), [notes]);
+    assert!(actions.is_empty(), "never its raw bytes, which skip git's filters: {actions:?}");
+    let actions = bridge.reconcile(&family, &mut bases(), [notes]);
     assert!(
-        matches!(&actions[..], [DiskAction::Write { path, content: DiskContent::Blob(hash), .. }] if path == "notes.txt" && *hash == TEXT_BASE),
+        matches!(&actions[..], [DiskAction::Write { path, content: DiskContent::Text(text), .. }] if path == "notes.txt" && text == "notes\n"),
         "{actions:?}"
     );
 }

@@ -434,11 +434,15 @@ impl Core {
     /// thread deleted, so the following rescan finds nothing to record.
     async fn materialize(&mut self, checkout_id: CheckoutId) -> Result<(), CoreError> {
         let checkout = &self.checkouts[&checkout_id];
-        let family_id = checkout.family;
+        let (family_id, thread) = (checkout.family, checkout.record.thread);
+        let view = self.families[&family_id].thread_view(thread);
+        let files: Vec<_> =
+            view.paths().values().copied().filter(|inode| view.tree().kind(*inode) != Some(InodeKind::Dir)).collect();
+        self.fetch_bases_of(family_id, thread, &files).await;
+        let checkout = &self.checkouts[&checkout_id];
         let family = &self.families[&family_id];
-        let view = family.thread_view(checkout.record.thread);
+        let view = family.thread_view(thread);
         let paths = view.paths();
-        let files: Vec<_> = paths.values().copied().filter(|inode| view.tree().kind(*inode) != Some(InodeKind::Dir)).collect();
         let actions = checkout.bridge.reconcile(family, &mut RepoBases::new(&checkout.repo, self.store.blobs()), files);
         let root = checkout.record.path.clone();
         let stale: Vec<String> = checkout
