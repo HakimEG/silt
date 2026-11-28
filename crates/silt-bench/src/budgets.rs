@@ -122,6 +122,7 @@ pub const STORE_SIZE: &str = "store.size";
 pub const DAEMON_STARTUP: &str = "daemon.startup";
 pub const DAEMON_READY: &str = "daemon.ready";
 pub const CHECKOUT_RESCAN: &str = "checkout.rescan";
+pub const CAPTURE_VIEW_WAIT: &str = "capture.view_wait";
 pub const DAEMON_IDLE: &str = "daemon.idle";
 pub const SYNC_PUSH: &str = "sync.push";
 pub const SYNC_PULL: &str = "sync.pull";
@@ -194,6 +195,14 @@ pub const BUDGETS: &[Budget] = &[
         dev: Limit::Time(Duration::from_millis(200)),
         cloud: Limit::Time(Duration::from_millis(850)),
         ci: Limit::Time(Duration::from_millis(520)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: CAPTURE_VIEW_WAIT,
+        measures: "the longest a thread listing, asked every 10 ms, waits while a new thread's first scan captures a 2 GB file",
+        dev: Limit::Time(Duration::from_millis(100)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
         status: Status::Enforced,
     },
     Budget {
