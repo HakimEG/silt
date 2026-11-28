@@ -175,7 +175,7 @@ async fn fork_family(home: &Home, root: &Path) -> Result<(), Exn<BenchError>> {
                 summary: Some(format!("Adds fork{index}")),
             };
             let request: MrSummary = decode(home.request(&opened)?)?;
-            home.request(&Request::MrApprove { mr: request.id })?;
+            home.request(&Request::MrApprove { mr: request.id, keep: Default::default() })?;
         } else {
             pulling.push(forked);
         }

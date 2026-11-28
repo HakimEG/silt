@@ -1,3 +1,4 @@
+mod capture;
 mod daemon;
 mod hook;
 mod pages;
@@ -11,9 +12,10 @@ use exn::{Exn, ResultExt};
 
 use crate::BenchError;
 use crate::budgets::{
-    APP_HISTORY, APP_THREADS, CHECKOUT_RESCAN, DAEMON_IDLE, DAEMON_READY, DAEMON_STARTUP, DOC_REPLAY, FOLDER_DISK, FOLDER_MEMORY,
-    FOLDER_START, FOLDER_VIEW, IMPORT_SESSION, Measured, PAGE_FOLD, RECORD_HOOK, RECORD_HOOK_DAEMONLESS, RECORD_IMPORT,
-    REPO_DISK, REPO_MEMORY, REPO_START, REPO_VIEW, SHEET_EVAL, STORE_SIZE, SYNC_PULL, SYNC_PUSH,
+    APP_HISTORY, APP_THREADS, CAPTURE_VIEW_WAIT, CHECKOUT_RESCAN, DAEMON_IDLE, DAEMON_READY, DAEMON_STARTUP, DOC_REPLAY,
+    FOLDER_DISK, FOLDER_MEMORY, FOLDER_START, FOLDER_VIEW, IMPORT_SESSION, Measured, PAGE_FOLD, RECORD_HOOK,
+    RECORD_HOOK_DAEMONLESS, RECORD_IMPORT, REPO_DISK, REPO_MEMORY, REPO_START, REPO_VIEW, SHEET_EVAL, STORE_SIZE, SYNC_PULL,
+    SYNC_PUSH,
 };
 use crate::fixtures::{Fixtures, TreeSize};
 
@@ -25,6 +27,7 @@ pub enum Scenario {
     Daemon,
     Sync,
     Pages,
+    Capture,
     /// A new thread in a large git repository out of sync with git.
     LargeRepo,
     /// A new thread in a folder of large files with no commits.
@@ -32,8 +35,8 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Self; 7] =
-        [Self::Hook, Self::Rescan, Self::Daemon, Self::Sync, Self::Pages, Self::LargeRepo, Self::LargeFolder];
+    pub const ALL: [Self; 8] =
+        [Self::Hook, Self::Rescan, Self::Daemon, Self::Sync, Self::Pages, Self::Capture, Self::LargeRepo, Self::LargeFolder];
 
     pub fn budgets(self) -> &'static [&'static str] {
         match self {
@@ -42,6 +45,7 @@ impl Scenario {
             Self::Daemon => &[RECORD_IMPORT, STORE_SIZE, IMPORT_SESSION, DAEMON_STARTUP, DAEMON_READY, DAEMON_IDLE],
             Self::Sync => &[SYNC_PUSH, SYNC_PULL, APP_THREADS, APP_HISTORY],
             Self::Pages => &[PAGE_FOLD, DOC_REPLAY, SHEET_EVAL],
+            Self::Capture => &[CAPTURE_VIEW_WAIT],
             Self::LargeRepo => &[REPO_START, REPO_MEMORY, REPO_DISK, REPO_VIEW],
             Self::LargeFolder => &[FOLDER_START, FOLDER_MEMORY, FOLDER_DISK, FOLDER_VIEW],
         }
@@ -71,6 +75,7 @@ impl Scenario {
             Self::Daemon => daemon::measure(silt, root.path(), fixtures, wanted).await,
             Self::Sync => sync::measure(silt, root.path(), fixtures).await,
             Self::Pages => Ok(pages::measure()),
+            Self::Capture => capture::measure(silt, root.path()).map(|wait| vec![(CAPTURE_VIEW_WAIT, wait)]),
             Self::LargeRepo => tree::repo(silt, root.path(), fixtures, trees),
             Self::LargeFolder => tree::folder(silt, root.path(), trees),
         };

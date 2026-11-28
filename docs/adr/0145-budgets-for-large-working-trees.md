@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-11-28
 - Amends: [ADR 0034](0034-performance-budgets.md) (the gate reports pending budgets)
-- Builds on: [ADR 0037](0037-cloud-machine-budgets.md), [ADR 0126](0126-budgets-for-a-github-actions-runner.md), [ADR 0140](0140-capture-reads-files-off-the-core.md) (`capture.view_wait`, #347)
+- Builds on: [ADR 0037](0037-cloud-machine-budgets.md), [ADR 0126](0126-budgets-for-a-github-actions-runner.md), [ADR 0143](0143-capture-reads-files-off-the-core.md) (`capture.view_wait`, #347)
 
 ## Context
 Opening a thread in a large folder, with git or without, is slow today, and the daemon copies what it finds (#311, #324, docs/research/large-working-trees.md). No budget measured any of it: `checkout.rescan` compares a 50,000-file checkout already recorded, of small text files only, and nothing timed a new thread, its memory, or what its capture adds to the data dir. A fix could land without showing what it gained, and a later change could undo it unseen.
@@ -21,7 +21,7 @@ Under ADR 0034 a pending budget isn't measured by the gate at all, only by `silt
 - **`start`:** the time `StartSession` takes to answer, as `silt claude` waits for it before starting the agent.
 - **`memory`:** the daemon's peak memory (`VmHWM`), from its start through the thread's capture.
 - **`disk`:** what the data dir gained (blocks allocated, logs left out), over the folder's size without `.git`, holes counted.
-- **`view_wait`:** the longest wait for the thread list, asked for every 10 ms from before `StartSession` until the capture ends. It is `capture.view_wait`'s measure ([ADR 0140](0140-capture-reads-files-off-the-core.md), #347), one 2 GB file in a small repository, taken on a whole tree instead: that one is enforced with its fix, and these stay pending until the rest of the capture is off the way of views.
+- **`view_wait`:** the longest wait for the thread list, asked for every 10 ms from before `StartSession` until the capture ends. It is `capture.view_wait`'s measure ([ADR 0143](0143-capture-reads-files-off-the-core.md), #347), one 2 GB file in a small repository, taken on a whole tree instead: that one is enforced with its fix, and these stay pending until the rest of the capture is off the way of views.
 
 The capture ends when the daemon has used under a quarter of a core, and its data dir hasn't grown, for three half-seconds in a row. So it's measured to its end whether it happens before `StartSession` answers, as today, or after.
 
