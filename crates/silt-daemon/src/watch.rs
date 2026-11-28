@@ -205,6 +205,14 @@ impl Watchers {
         } else {
             self.rewalk(root, root, repos, false);
         }
+        // The core didn't wait for these watches, so what changed meanwhile
+        // went unheard.
+        let shared = lock(&self.shared);
+        if shared.roots.get(root).is_some_and(|state| state.mode != WatchMode::Rescan) {
+            for route in shared.routes.iter().filter(|route| route.root == root) {
+                (route.on_change)(vec![root.to_owned()]);
+            }
+        }
     }
 
     /// Watches what should be watched in `dir` now, and stops watching what
@@ -702,6 +710,21 @@ mod tests {
         let native = watchers.watch(dir.path(), |_| {});
         watchers.settled();
         assert!(!native.needs_rescan(), "watches again after all routes leave");
+    }
+
+    #[test]
+    fn what_changes_while_watches_are_registered_is_heard() {
+        let (_dir, root) = git_repo();
+        std::fs::create_dir(root.join("src")).expect("mkdir");
+        let watchers = Watchers::new();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _watched = watchers.watch(&root, move |paths| {
+            let _ = sender.send(paths);
+        });
+        std::fs::write(root.join("src/early.rs"), "written before any watch").expect("write");
+        watchers.settled();
+        let heard: Vec<PathBuf> = receiver.try_iter().flatten().collect();
+        assert!(heard.iter().any(|path| root.join("src/early.rs").starts_with(path)), "{heard:?}");
     }
 
     #[test]
