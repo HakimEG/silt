@@ -270,8 +270,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let first = write(dir.path(), "a.txt", b"recorded\n", false).expect("writes");
         std::fs::write(dir.path().join("a.txt"), "edited meanwhile\n").expect("edits");
-        let replaced =
-            replace(dir.path(), "a.txt", &mut &b"from the thread\n"[..], false, |current| current == Some(first.hash)).expect("checks");
+        let replaced = replace(dir.path(), "a.txt", &mut &b"from the thread\n"[..], false, |current| current == Some(first.hash))
+            .expect("checks");
         assert!(replaced.is_none());
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).expect("reads"), "edited meanwhile\n");
         assert!(!dir.path().join(".a.txt.silt-tmp").exists(), "the new content is thrown away");

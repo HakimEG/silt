@@ -907,10 +907,7 @@ fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<Blo
         let Some(hash) = delta.blob() else {
             continue;
         };
-        let deferrable = matches!(
-            delta.op,
-            Op::Create { .. } | Op::SetContent { .. } | Op::Conv(ConvOp::Attachment { .. })
-        );
+        let deferrable = matches!(delta.op, Op::Create { .. } | Op::SetContent { .. } | Op::Conv(ConvOp::Attachment { .. }));
         let large = || {
             blobs.file(hash).and_then(|path| std::fs::metadata(path).ok()).is_some_and(|meta| meta.len() > silt_proto::BLOB_CHUNK)
         };

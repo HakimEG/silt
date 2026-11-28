@@ -2404,7 +2404,9 @@ impl Core {
                 }
                 let modes_count = self.checkout(checkout_id)?.repo.tracks_file_mode();
                 let written = match current {
-                    Some(current) if current.hash == source.hash() && (current.executable == executable || !modes_count) => current,
+                    Some(current) if current.hash == source.hash() && (current.executable == executable || !modes_count) => {
+                        current
+                    }
                     _ => match source.write(&root, &path, executable, unchanged)? {
                         Some(written) => written,
                         None => return Ok(Some(path)),
