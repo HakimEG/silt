@@ -914,6 +914,7 @@ mod tests {
         let (raw, _) = blobs.put_file(&video, true).await.expect("video");
         let (text_hash, _) = blobs.put_file(&notes, true).await.expect("notes");
         assert!(!video.exists() && !notes.exists());
+        assert!(!packed(&dir.path().join("blobs"), raw), "noise is kept raw");
         #[cfg(unix)]
         assert_eq!(
             std::os::unix::fs::MetadataExt::ino(
