@@ -44,7 +44,7 @@ impl Core {
                 let view = change.inode.and_then(|inode| self.families[&family_id].file_at(inode, &then));
                 let bytes = self.worktree_bytes(family_id, root, new_path, view).await?;
                 let executable = current.as_ref().is_some_and(|file| file.executable);
-                disk::replace(root, new_path, &bytes, executable, |_| true)?;
+                disk::replace(root, new_path, &mut bytes.as_slice(), executable, |_| true)?;
                 touched.push(new_path.clone());
             }
             if let Some(old_path) = change.old_path.filter(|old| Some(old) != change.new_path.as_ref()) {

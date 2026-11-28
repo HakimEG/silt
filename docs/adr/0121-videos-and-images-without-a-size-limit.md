@@ -65,3 +65,11 @@ A 400 MB screen recording can't go that way. Even a 20 MB screenshot is a poor t
 - A large file another machine made can't be seen until that machine uploads it. The web UI says so and shows how much has arrived.
 - Previews cost the machine that keeps an image some time and memory once. An image too large to decode within the decoder's limits gets no preview, and the viewer offers the original.
 - Prompt lines and artifact versions name blobs rather than carrying base64 images, so a long thread's history stays small. Older lines with inline images read as before.
+
+## Amendment (2026-11-28)
+"A file's content in the tree is still uploaded before its delta" no longer holds. A folder of large files held back all of a thread's deltas, the conversation included, until every byte was up (#328). Now:
+- **Large files of the tree go after their deltas too.** A file's content over 8 MiB is uploaded after the deltas that name it, by the background upload attachments use. Smaller ones still go before, as do a git bundle and a page's assets, which resuming and pages need at once.
+- **A checkout lacking a file's content leaves the file as it is on disk** and writes it once it arrives. The daemon fetches it off the core, streamed into the blob store and resumed from what an earlier try left, asking the server again every few seconds while it isn't there yet.
+- **Uploads ask the server first.** A blob of any size is sent only when the server's state says it doesn't have it, and a small one is streamed from its file rather than read into memory.
+
+Nothing changes on the wire: a delta could already name a blob the server didn't have, as one it refused.

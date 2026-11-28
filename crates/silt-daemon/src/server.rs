@@ -195,6 +195,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             Event::Pulled { family, epoch, generation, outcome, error } => {
                 core.pulled(family, epoch, generation, outcome, error).await
             }
+            Event::BlobFetched { hash, result } => core.blob_fetched(hash, result).await,
             Event::Listed { server, listing, requested } => core.listed(&server, listing, requested).await,
             Event::OrgPolicies { server, policies } => core.org_policies_fetched(&server, policies).await,
             Event::Personal(synced) => core.personal_synced(*synced).await,
@@ -230,6 +231,7 @@ fn label(event: &Event) -> String {
         Event::Tick => "Tick",
         Event::Pushed { .. } => "Pushed",
         Event::Pulled { .. } => "Pulled",
+        Event::BlobFetched { .. } => "BlobFetched",
         Event::Listed { .. } => "Listed",
         Event::OrgPolicies { .. } => "OrgPolicies",
         Event::Personal(_) => "Personal",
