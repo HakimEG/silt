@@ -307,9 +307,18 @@ impl Form {
     }
 }
 
-/// Where blob `hash` is, and how it's kept, when it's stored.
+/// Where blob `hash` is, and how it's kept, when it's stored. A blob kept
+/// in both forms keeps its raw one, which every writer settles on alike,
+/// so concurrent writers never remove both.
 fn stored(root: &Path, hash: BlobHash) -> Option<(PathBuf, Form)> {
-    [Form::Raw, Form::Packed].into_iter().map(|form| (form.path(root, hash), form)).find(|(path, _)| path.is_file())
+    let (raw, packed) = (Form::Raw.path(root, hash), Form::Packed.path(root, hash));
+    if raw.is_file() {
+        if packed.is_file() {
+            let _ = std::fs::remove_file(packed);
+        }
+        return Some((raw, Form::Raw));
+    }
+    packed.is_file().then_some((packed, Form::Packed))
 }
 
 /// Marks a stored blob as fresh: garbage collection spares recently stored
@@ -480,6 +489,7 @@ fn move_file(root: &Path, durable: bool, source: &Path) -> io::Result<Option<(Bl
     if durable {
         silt_os::sync_dir(dir)?;
     }
+    stored(root, hash);
     Ok(Some((hash, size)))
 }
 
@@ -522,6 +532,8 @@ fn put_reader(root: &Path, durable: bool, mut reader: impl io::Read) -> io::Resu
         if durable {
             silt_os::sync_dir(dir)?;
         }
+        // Another writer may have kept it in the other form meanwhile.
+        stored(root, hash);
         Ok((hash, size))
     })();
     for temporary in &temporaries {
@@ -849,6 +861,28 @@ mod tests {
         assert_eq!(blobs.size(hash), Some(bytes.len() as u64));
         assert_eq!(blobs.put(&bytes).await.expect("put"), hash);
         assert!(!packed(dir.path(), hash), "nothing is rewritten");
+    }
+
+    #[tokio::test]
+    async fn a_blob_is_never_kept_in_both_forms() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path());
+        let bytes = text(FRAME + 10);
+        let hash = blobs.put(&bytes).await.expect("put");
+        assert!(packed(dir.path(), hash));
+        // Written raw meanwhile, as an older build or a racing writer would.
+        std::fs::write(Form::Raw.path(dir.path(), hash), &bytes).expect("raw");
+        assert_eq!(blobs.put(&bytes).await.expect("again"), hash);
+        assert!(!packed(dir.path(), hash), "the raw one stays, and only it");
+        assert_eq!(blobs.read(hash).expect("read"), bytes);
+        let names = std::fs::read_dir(dir.path().join(&hash.to_string()[..2])).expect("lists").count();
+        assert_eq!(names, 1);
+        assert_eq!(blobs.list().await.expect("list").len(), 1);
+        // A stream of the same bytes, stored where the raw one is, adds none.
+        assert_eq!(blobs.put_reader(&bytes[..]).expect("stream").0, hash);
+        assert!(!packed(dir.path(), hash));
+        blobs.remove(hash).await.expect("remove");
+        assert!(!blobs.contains(hash));
     }
 
     #[tokio::test]
