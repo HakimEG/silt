@@ -80,7 +80,7 @@ struct State {
     uis: Mutex<HashMap<String, Url>>,
     /// Asks the gathering to look again now, not at its next turn.
     poke: AtomicBool,
-    /// The files pasted or dropped from a file manager, as offered to the page (ADR 0140).
+    /// The files pasted or dropped from a file manager, as offered to the page (ADR 0141).
     local_files: Arc<LocalFiles>,
 }
 
@@ -445,7 +445,7 @@ fn open_window(app: &AppHandle, state: Arc<State>, silts: Arc<Silts>, dir: Optio
                 std::thread::spawn(move || state.tell());
                 return false;
             }
-            // And for the files pasted or dropped from a file manager (ADR 0140).
+            // And for the files pasted or dropped from a file manager (ADR 0141).
             if let Some(ask) = local_files::ask_of(to) {
                 if navigating.keyed(to) {
                     answer_ask(&asked, &navigating, ask);
@@ -557,7 +557,7 @@ fn open_window(app: &AppHandle, state: Arc<State>, silts: Arc<Silts>, dir: Optio
 }
 
 /// Answers the page's ask for the files pasted or dropped, but only just
-/// after the window's own paste keys or a drop on it (ADR 0140).
+/// after the window's own paste keys or a drop on it (ADR 0141).
 fn answer_ask(app: &AppHandle, state: &State, ask: Ask) {
     let now = Instant::now();
     let refuse = |why: &str| tell_page(app, &Handed::refusing(why).script(ask.request));

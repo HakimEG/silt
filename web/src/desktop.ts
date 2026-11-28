@@ -92,7 +92,7 @@ declare global {
     __siltBackend?: string
     /**
      * Set by the desktop app's window: the commit it was built from (ADR 0100), the key its machines links carry, how
-     * threads are listed (ADR 0136), and whether it hands over files pasted or dropped from a file manager (ADR 0140).
+     * threads are listed (ADR 0136), and whether it hands over files pasted or dropped from a file manager (ADR 0141).
      */
     __siltDesktop?: { commit?: string; key?: string; view?: MachinesView; localFiles?: boolean }
     /** Set by the desktop app's window: the threads of every other connected machine (ADR 0136). */
@@ -376,7 +376,7 @@ interface LocalFilesAnswer {
 }
 
 /**
- * Whether a paste or a drop is of files from a file manager, which the desktop app has to hand over (ADR 0140).
+ * Whether a paste or a drop is of files from a file manager, which the desktop app has to hand over (ADR 0141).
  * WebKitGTK gives the page their `text/uri-list` with its `file:` addresses taken out, and no files; a link from a
  * browser keeps its address, and goes in as text.
  */

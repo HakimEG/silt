@@ -1,4 +1,4 @@
-# 0140: The desktop app hands over files from a file manager
+# 0141: The desktop app hands over files from a file manager
 
 - Status: accepted
 - Date: 2026-11-27

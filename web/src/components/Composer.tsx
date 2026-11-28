@@ -394,7 +394,7 @@ export function ComposerBox({
     event.preventDefault()
     return true
   }
-  /** Files from a file manager, which the desktop app hands over (ADR 0140). */
+  /** Files from a file manager, which the desktop app hands over (ADR 0141). */
   const fromFileManager = (data: DataTransfer, way: 'pasted' | 'dropped') => {
     if (!onFiles || !fileManagerFiles(data)) return false
     localFiles(way).then(
