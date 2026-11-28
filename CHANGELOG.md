@@ -2,6 +2,8 @@
 
 User-visible changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/). A change to the sync protocol says so in bold: every machine and the server then need updating together.
 
+New entries wait in [`changes/`](changes/README.md), a file each, until a release folds them in here. `cargo run -p silt-site -- changelog` prints `[Unreleased]` with them, as the docs site's Changelog page shows it.
+
 ## [Unreleased]
 
 Silt has no releases yet; this section collects what changes until the first one. The git history has everything before this file began.
@@ -41,7 +43,6 @@ Protocol version 26.
 - Three channels: stable, nightly and dev. A build of your own clone is now a dev build, and `silt --version` says `dev` where it said `nightly`. A nightly build says when a newer nightly is out and links to it; a dev build updates its clone as before. The desktop window's title names the channel, as `Silt (dev)`, and plain `Silt` on stable.
 
 ### Changed
-- The blob store compresses what it keeps (ADR 0146, ADR 0149): a file, an attachment or a snapshot's file state is stored with zstd when that makes it at least a 32nd smaller, and raw otherwise, as images, videos and archives mostly are. A 100 MB transcript takes about a sixth of the space it did. Blobs stored before stay as they are and read as before, nothing is rewritten, and what machines and the server send each other doesn't change.
 - Agents from the ACP registry run at the versions Silt checked, from the registry built into Silt, rather than the newest the public registry lists: a new release reaches Silt once it's checked. Claude runs its adapter 0.109.0 again, so ⏎ steers it mid-turn; 0.113.0 had turned that off. Agents only the public registry lists are still offered, their description starting "Not checked by Silt yet" (ADR 0142).
 - Recording a large file no longer holds up the web UI or an agent's start: Silt reads, hashes and stores the files it records off the daemon's core, a few at a time, and streams those over 5 MiB into its blob store without holding them in memory, so a file larger than memory is recorded too, and a sparse one stays sparse. A rescan stores what it found in batches, one database transaction each, rather than two for every file (ADR 0143).
 - Steering Claude no longer stops its turn and the command it runs: Silt sends the steer as a prompt, which Claude Code takes in at its next step. A steer an agent refuses now waits in the queue for the turn to end, rather than cancelling the turn (ADR 0138).
@@ -53,6 +54,7 @@ Protocol version 26.
 - Artifacts' libraries and fonts load through Silt by default, on each machine and on the server, so a viewer's browser contacts no CDN, Google Fonts included. A page naming a library without an exact version loads it only with the switch off. Turn it off in Settings › Network, or with `artifact_proxy = false` in `server.toml`. The switch moved there from Appearance.
 
 ### Fixed
+- The thread list no longer waits many seconds after Windows starts. Windows ends the daemon at every shutdown and logoff without letting it keep its threads' summaries, so its next start read every thread changed since before listing them. The daemon now keeps them every few minutes while it runs, so a daemon ended any way, or one that crashed, has at most a few minutes' worth to read again.
 - In the desktop app on Linux, files pasted or dropped from a file manager attach to a prompt, as files picked with + do. A copied file pasted nothing, and a dropped one never reached the page: WebKitGTK gives a page only the files' addresses, which it can't read, and Tauri kept drops for itself. The app now hands those files over itself, only just after its own Ctrl+V or Shift+Insert or a drop on its window (ADR 0141).
 - An agent that signs in by itself and can't, as Antigravity can't open a browser on a machine without a display, no longer leaves its thread showing "signing in on its machine" forever, holding back the prompt. The card offers its sign-in again and says why it failed.
 - An agent that never starts, as Claude's adapter through `npx` doesn't on a network with no internet behind it, no longer shows as starting forever. After 3 minutes, or 10 for one signing in by itself, Silt stops it and says to check that the machine is online.

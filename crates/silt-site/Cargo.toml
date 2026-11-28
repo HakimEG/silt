@@ -20,4 +20,5 @@ pulldown-cmark = { version = "0.13.5", default-features = false, features = ["ht
 thiserror = "2.0.21"
 
 [dev-dependencies]
+silt-proto = { path = "../silt-proto" }
 tempfile = "3.27.0"

@@ -102,7 +102,7 @@ Arrows point at what a crate depends on. The pure crates do no I/O and build for
 | **Tools** | | |
 | `silt-fake-agent` | A scripted ACP agent for tests, and `silt-fake-claude`, the Claude Code stand-in of the multi-machine tests, and `silt-fake-voice`, the speech helper's | none |
 | `silt-bench` | The performance budgets ([ADR 0034](adr/0034-performance-budgets.md)) | agents, crdt, daemon, log, os, proto, store, types |
-| `silt-site` | This site, from `docs/` | none |
+| `silt-site` | This site, from `docs/`, with the changelog's entries from `changes/` and the ADRs' index from their headers; `silt-site changelog` prints and folds the entries ([ADR 0148](adr/0148-changelog-entries-and-adr-numbers-without-conflicts.md)) | none |
 | `xtask` | `cargo xtask wasm-bindgen`: `silt-wasm`'s JavaScript bindings, for `web/scripts/build-wasm.sh` (ADR 0097) | none |
 
 Libraries return `thiserror` errors; binaries use `exn`.
