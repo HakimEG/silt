@@ -49,6 +49,7 @@ Protocol version 27.
 - Artifacts' libraries and fonts load through Silt by default, on each machine and on the server, so a viewer's browser contacts no CDN, Google Fonts included. A page naming a library without an exact version loads it only with the switch off. Turn it off in Settings › Network, or with `artifact_proxy = false` in `server.toml`. The switch moved there from Appearance.
 
 ### Fixed
+- Two machines that started at about the same time now share a project's memory. Each could make its own memory thread before hearing of the other's, and the two never met, so neither machine's memory reached the other. The newer one now moves onto the older, bringing what it holds.
 - On macOS, a managed checkout's linked paths, such as `node_modules`, are seeded from the clone again: Silt copied them with flags only GNU `cp` takes, so linking failed and the prepare script ran without them.
 - On Windows, `silt` no longer overflows its stack as it starts, which stopped debug builds' commands, the server and the desktop app's backends. Turning off shared memory also no longer fails on Windows removing Gemini CLI's linked memory folder.
 - On Windows, `silt model pull` of a GGUF file on this machine no longer says the model didn't finish downloading once it's added, and a folder an agent asks for shows as `C:\…` on its card, not `\\?\C:\…`, with grants, the workspace's rules and git all taking it. Granting a folder to the workspace for good now keeps it: it was saved with `\`s, which a workspace's folders can't have, and left out.
