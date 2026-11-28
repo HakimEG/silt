@@ -19,11 +19,34 @@ impl RawFile {
     pub fn size(&self) -> u64 {
         self.bytes.len() as u64
     }
+}
 
-    /// Whether the content is text Silt can merge character by character.
-    pub fn is_text(&self) -> bool {
-        self.bytes.len() <= TEXT_LIMIT && !self.bytes.contains(&0) && std::str::from_utf8(&self.bytes).is_ok()
-    }
+/// Whether `bytes` are text Silt can merge character by character.
+pub fn is_text(bytes: &[u8]) -> bool {
+    bytes.len() <= TEXT_LIMIT && !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
+/// What [`scan`] found at a path.
+#[derive(Debug)]
+pub enum Scan {
+    /// No regular file Silt reads: missing, a symlink, or a path Silt
+    /// doesn't write.
+    Absent,
+    /// A file with the bytes it was expected to have; nothing was kept.
+    Known,
+    Found(Scanned),
+}
+
+/// A file as read for recording.
+#[derive(Debug)]
+pub struct Scanned {
+    pub hash: BlobHash,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub executable: bool,
+    /// The bytes when they are text; otherwise they were stored in the blob
+    /// store, under `hash`.
+    pub text: Option<Vec<u8>>,
 }
 
 /// Whether `path` (relative to the checkout) is Silt's or git's own data,
@@ -120,6 +143,99 @@ pub fn read(root: &Path, path: &str) -> io::Result<Option<RawFile>> {
         executable: silt_os::is_executable(&metadata),
         bytes,
     }))
+}
+
+/// Reads a regular file to record it, holding at most [`TEXT_LIMIT`] of it:
+/// a text candidate is read whole, and anything larger is streamed into
+/// `blobs` as it's hashed. A file whose bytes hash to `known` is only read,
+/// never stored. It blocks; capture runs it on blocking threads.
+pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, blobs: &BlobStore) -> io::Result<Scan> {
+    use std::io::{Read as _, Seek as _};
+    let Some((full, metadata)) = regular(root, path)? else {
+        return Ok(Scan::Absent);
+    };
+    let mut file = match fs::File::open(&full) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Scan::Absent),
+        Err(error) => return Err(error),
+    };
+    let (mtime_ns, executable) = (mtime_ns(&metadata), silt_os::is_executable(&metadata));
+    // As read, not as stat'ed: the file may have changed size since.
+    let limit = TEXT_LIMIT as u64 + 1;
+    let mut head = Vec::with_capacity(usize::try_from(metadata.len().min(limit)).unwrap_or(TEXT_LIMIT));
+    io::Read::by_ref(&mut file).take(limit).read_to_end(&mut head)?;
+    let found = |hash, size, text| Scan::Found(Scanned { hash, size, mtime_ns, executable, text });
+    if head.len() <= TEXT_LIMIT {
+        let hash = BlobStore::hash(&head);
+        if known == Some(hash) {
+            return Ok(Scan::Known);
+        }
+        let size = head.len() as u64;
+        if is_text(&head) {
+            return Ok(found(hash, size, Some(head)));
+        }
+        blobs.put_reader(&head[..])?;
+        return Ok(found(hash, size, None));
+    }
+    if let Some(known) = known {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&head);
+        hasher.update_reader(&mut file)?;
+        if BlobHash(*hasher.finalize().as_bytes()) == known {
+            return Ok(Scan::Known);
+        }
+        drop(head);
+        file.rewind()?;
+        let (hash, size) = blobs.put_reader(file)?;
+        return Ok(found(hash, size, None));
+    }
+    let (hash, size) = blobs.put_reader(io::Read::chain(&head[..], file))?;
+    Ok(found(hash, size, None))
+}
+
+/// A regular file's hash and size, read a block at a time; `None` as for
+/// [`scan`]'s [`Scan::Absent`].
+pub fn hash(root: &Path, path: &str) -> io::Result<Option<(BlobHash, u64)>> {
+    let Some((full, _)) = regular(root, path)? else {
+        return Ok(None);
+    };
+    let file = match fs::File::open(&full) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut hasher = blake3::Hasher::new();
+    let mut counted = Counted { inner: file, read: 0 };
+    hasher.update_reader(&mut counted)?;
+    Ok(Some((BlobHash(*hasher.finalize().as_bytes()), counted.read)))
+}
+
+struct Counted<R> {
+    inner: R,
+    read: u64,
+}
+
+impl<R: io::Read> io::Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        self.read += read as u64;
+        Ok(read)
+    }
+}
+
+/// The full path and metadata of a regular file inside the checkout.
+fn regular(root: &Path, path: &str) -> io::Result<Option<(PathBuf, fs::Metadata)>> {
+    let full = match inside(root, path, false) {
+        Ok(full) => full,
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match fs::symlink_metadata(&full) {
+        Ok(metadata) if metadata.is_file() => Ok(Some((full, metadata))),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Writes the file atomically and durably (a synced temporary file, renamed
@@ -229,7 +345,7 @@ mod tests {
         let written = write(dir.path(), "a/b/run.sh", b"#!/bin/sh\n", true).expect("writes");
         let read_back = read(dir.path(), "a/b/run.sh").expect("reads").expect("exists");
         assert_eq!(read_back.hash, written.hash);
-        assert!(read_back.is_text());
+        assert!(is_text(&read_back.bytes));
         assert_eq!(read_back.executable, cfg!(unix), "Windows has no executable bit");
         assert!(read(dir.path(), "missing").expect("reads").is_none());
         remove(dir.path(), "a/b/run.sh").expect("removes");
@@ -237,10 +353,47 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_keeps_text_and_stores_the_rest_once() {
+        let (dir, data) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        let blobs = BlobStore::new(data.path());
+        write(dir.path(), "a.txt", b"text\n", false).expect("writes");
+        let Scan::Found(text) = scan(dir.path(), "a.txt", None, &blobs).expect("scans") else { panic!("found") };
+        assert_eq!(text.text.as_deref(), Some(&b"text\n"[..]));
+        assert!(!blobs.contains(text.hash), "text isn't stored as a blob");
+
+        write(dir.path(), "img.bin", &[1, 0, 2], false).expect("writes");
+        let Scan::Found(binary) = scan(dir.path(), "img.bin", None, &blobs).expect("scans") else { panic!("found") };
+        assert!(binary.text.is_none() && blobs.contains(binary.hash) && binary.size == 3);
+
+        let large: Vec<u8> = (0..TEXT_LIMIT + 4096).map(|n| b'a' + (n % 26) as u8).collect();
+        std::fs::write(dir.path().join("large.txt"), &large).expect("writes");
+        let Scan::Found(streamed) = scan(dir.path(), "large.txt", None, &blobs).expect("scans") else { panic!("found") };
+        assert_eq!((streamed.hash, streamed.size), (BlobStore::hash(&large), large.len() as u64));
+        assert!(streamed.text.is_none(), "over the limit, text is kept whole as a blob");
+        assert_eq!(blobs.read(streamed.hash).expect("stored"), large);
+
+        let empty = tempfile::tempdir().expect("temp dir");
+        let none = BlobStore::new(empty.path());
+        for (path, hash) in [("img.bin", binary.hash), ("large.txt", streamed.hash), ("a.txt", text.hash)] {
+            assert!(matches!(scan(dir.path(), path, Some(hash), &none).expect("scans"), Scan::Known), "{path} as expected");
+        }
+        assert!(std::fs::read_dir(empty.path()).map_or(true, |mut entries| entries.next().is_none()), "and nothing stored");
+        let Scan::Found(changed) = scan(dir.path(), "large.txt", Some(binary.hash), &none).expect("scans") else {
+            panic!("found")
+        };
+        assert_eq!(changed.hash, streamed.hash, "a large file not as expected is stored");
+        assert!(none.contains(changed.hash));
+
+        assert!(matches!(scan(dir.path(), "missing", None, &blobs).expect("scans"), Scan::Absent));
+        assert_eq!(hash(dir.path(), "large.txt").expect("hashes"), Some((streamed.hash, large.len() as u64)));
+        assert_eq!(hash(dir.path(), "missing").expect("hashes"), None);
+    }
+
+    #[test]
     fn binary_and_internal_files_are_recognised() {
         let dir = tempfile::tempdir().expect("temp dir");
         write(dir.path(), "img.bin", &[1, 0, 2], false).expect("writes");
-        assert!(!read(dir.path(), "img.bin").expect("reads").expect("exists").is_text());
+        assert!(!is_text(&read(dir.path(), "img.bin").expect("reads").expect("exists").bytes));
         assert!(is_internal(".git/HEAD") && is_internal(".silt/checkouts/x/a") && !is_internal("src/.gitignore"));
         assert!(is_internal("vendor/.GIT/config"));
     }
