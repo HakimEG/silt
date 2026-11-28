@@ -344,6 +344,7 @@ pub(crate) async fn sweep_blobs(
     before: SystemTime,
 ) -> Result<usize, silt_store::StoreError> {
     let blobs = store.blobs();
+    blobs.restore_set_aside().await?;
     let mut kept = shown;
     kept.extend(blobs.deferred_uploads()?.into_iter().map(|(hash, _)| hash));
     kept.extend(blobs.refused_blobs()?);
