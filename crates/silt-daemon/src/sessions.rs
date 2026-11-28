@@ -412,9 +412,15 @@ impl Core {
         let checkout = self.bind_checkout(thread, &checkout_path, isolated).await?;
         let checkout_id = checkout.id;
         self.start_checkout(checkout, BTreeMap::new())?;
-        self.list_first(checkout_id, &files).await?;
+        let listed = self.list_first(checkout_id, &files).await?;
         self.importing = !already_ran;
-        let scanned = self.rescan(checkout_id).await;
+        // A daemon starts the agent once it knows what to read; a process
+        // recording on its own has no later turn to read it in.
+        let scanned = if self.resident && !already_ran {
+            self.defer_first_capture(checkout_id, &listed).await
+        } else {
+            self.rescan(checkout_id).await
+        };
         self.importing = false;
         scanned?;
 

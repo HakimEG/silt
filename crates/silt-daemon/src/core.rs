@@ -70,6 +70,10 @@ pub enum Event {
         settled: bool,
     },
     Tick,
+    /// Time to read the next files of a new thread's checkout (#333).
+    FirstCapture {
+        checkout: CheckoutId,
+    },
     /// A push's answer, from sync epoch `epoch`.
     Pushed {
         family: FamilyId,
@@ -413,6 +417,13 @@ pub struct Core {
     /// Files a new thread's listing found to equal its import, which the
     /// scan of that listing leaves out (#333).
     listed_unchanged: Option<(CheckoutId, HashSet<String>)>,
+    /// New threads' files still to read once their agents started, a chunk
+    /// at a time (#333).
+    pub(crate) first_captures: HashMap<CheckoutId, std::collections::VecDeque<String>>,
+    /// The stat each of those was listed with (`None`: not there), for the
+    /// race rule: read as listed, it's the thread's base; changed since,
+    /// it's an edit.
+    pub(crate) as_listed: HashMap<CheckoutId, HashMap<String, Option<silt_os::FileStat>>>,
 }
 
 /// Pulled deltas whose search rows are written in one turn of the daemon.
@@ -705,6 +716,8 @@ impl Core {
             themes_watch: None,
             prelisted: None,
             listed_unchanged: None,
+            first_captures: HashMap::new(),
+            as_listed: HashMap::new(),
         };
         for thread in core.store.threads().await? {
             core.threads.insert(thread.id, thread);
@@ -1895,7 +1908,7 @@ impl Core {
     /// other than by a commit, the edits recorded as the person's since
     /// then are git's, as a `git pull` run by hand between turns makes
     /// (ADR 0069). A tool call that ran git is the tool's (`note_git`).
-    async fn note_git_since(&mut self, checkout_id: CheckoutId) -> Result<(), CoreError> {
+    pub(crate) async fn note_git_since(&mut self, checkout_id: CheckoutId) -> Result<(), CoreError> {
         let checkout = self.checkout(checkout_id)?;
         let (family_id, thread, now) = (checkout.family, checkout.record.thread, checkout.repo.git_state());
         let Some(family) = self.families.get(&family_id) else {
@@ -1925,6 +1938,13 @@ impl Core {
 
     /// Records changes under `paths` (absolute; directories are scanned).
     pub(crate) async fn ingest_paths(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
+        let planned = self.plan_ingest(checkout_id, paths).await?;
+        self.ingest_planned(checkout_id, planned).await
+    }
+
+    /// What [`Self::ingest_paths`] must read under `paths`, found without
+    /// reading any file but those moved.
+    pub(crate) async fn plan_ingest(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<Planned, CoreError> {
         let checkout = self.checkout(checkout_id)?;
         let root = checkout.record.path.clone();
         if paths.iter().any(|path| path.file_name() == Some(".gitattributes".as_ref())) {
@@ -1983,6 +2003,12 @@ impl Core {
         for path in self.ingest_renames(checkout_id, &worklist, &listed).await? {
             worklist.retain(|candidate| *candidate != path);
         }
+        Ok(Planned { worklist, ignores_changed })
+    }
+
+    /// Reads and records what [`Self::plan_ingest`] found.
+    pub(crate) async fn ingest_planned(&mut self, checkout_id: CheckoutId, planned: Planned) -> Result<(), CoreError> {
+        let Planned { mut worklist, ignores_changed } = planned;
         let mut rounds = 0;
         while !worklist.is_empty() && rounds < 8 {
             rounds += 1;
@@ -2287,7 +2313,10 @@ impl Core {
                 Some(self.disk_file(checkout_id, path, scanned).await?)
             }
         };
-        let author = self.author_for(checkout_id);
+        let author = match self.as_first_listed(checkout_id, path, found.map(|found| found.stat)) {
+            Some(author) => author,
+            None => self.author_for(checkout_id),
+        };
         let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
         let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
         let ingested = checkout.bridge.ingest(family, &mut RepoBases(&checkout.repo), path, disk_file, &author, now_ms())?;
@@ -3402,6 +3431,14 @@ fn look(root: &Path, path: &str, entry: Option<&DiskEntry>, blobs: &silt_store::
         return Ok(Scan::Known);
     }
     disk::scan(root, path, entry.and_then(|entry| entry.hash), blobs)
+}
+
+/// The files a scan of a checkout reads, in order.
+pub(crate) struct Planned {
+    pub(crate) worklist: Vec<String>,
+    /// A `.gitignore` among them changed, so the whole checkout is compared
+    /// after.
+    pub(crate) ignores_changed: bool,
 }
 
 /// Files staged at most, and text bytes, before a batch is stored.
