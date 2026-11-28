@@ -582,9 +582,13 @@ fn a_binary_both_sides_changed_is_a_conflict_the_approver_settles() {
     assert_eq!(fs::read(&fork_logo).expect("the fork has it"), b"\0base\xff");
 
     // Each side changes it, Bob first, so last-writer-wins alone would keep Alice's.
+    let fork_main = fork_checkout.join("src/main.rs");
     let both_change = |bob_bytes: &[u8], alice_bytes: &[u8]| {
         fs::write(&fork_logo, bob_bytes).expect("Bob changes it");
-        assert!(eventually(|| bob.stdout(&["diff", &fork]).contains("Binary files a/logo.bin")));
+        // A binary's diff looks alike whatever its bytes; a line written after it shows it was taken in.
+        let marker = format!("// logo {}", bob_bytes.len());
+        fs::write(&fork_main, read(&fork_main) + &marker + "\n").expect("Bob notes it");
+        assert!(eventually(|| bob.stdout(&["diff", &fork]).contains(&marker)));
         fs::write(&logo, alice_bytes).expect("Alice changes it");
         hook(alice, &alice_session, "UserPromptSubmit");
         hook(alice, &alice_session, "Stop");
@@ -592,7 +596,13 @@ fn a_binary_both_sides_changed_is_a_conflict_the_approver_settles() {
     let offer = |title: &str| {
         let opened = bob.silt(&["mr", "create", "--thread", &fork, "--title", title]);
         let mr = mr_id(&opened.stdout);
-        assert!(eventually(|| alice.stdout(&["mr", "show", &mr]).contains("logo.bin: both changed this binary file")));
+        assert!(
+            eventually(|| alice.try_stdout(&["mr", "show", &mr]).contains("logo.bin: both changed this binary file")),
+            "Alice sees the conflict: {}\n--- last turn:\n{}\n--- history:\n{}",
+            alice.try_stdout(&["mr", "show", &mr]),
+            alice.try_stdout(&["diff", &thread, "--base", "last-turn"]),
+            alice.try_stdout(&["history", &thread]),
+        );
         mr
     };
 
@@ -600,7 +610,8 @@ fn a_binary_both_sides_changed_is_a_conflict_the_approver_settles() {
     let mr = offer("Bob's logo");
     let refused = alice.run(&["mr", "approve", &mr]);
     assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("--keep logo.bin=fork"), "the approver picks a side");
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(why.contains("binary file logo.bin") && why.contains("--keep <path>=fork"), "the approver picks a side: {why}");
     alice.silt(&["mr", "approve", &mr, "--keep", "logo.bin=target"]);
     assert!(eventually(|| read(&alice.repo.join("src/main.rs")).contains("fn bob() {}")), "the rest merges");
     assert_eq!(fs::read(&logo).expect("logo"), b"\0alice\xff", "the target's bytes stay");
