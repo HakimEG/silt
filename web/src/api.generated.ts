@@ -1815,11 +1815,29 @@ files: Array<MrFile>,
 /**
  * A walk-through for reviewers, and who wrote it (ADR 0025).
  */
-guide: MrGuide | null, };
+guide: MrGuide | null, 
+/**
+ * Files stored whole that both sides changed to different content:
+ * they can't be merged, so approving keeps the side the reviewer picks.
+ */
+binary_conflicts: Array<BinaryConflict>, };
 
 export type MrFile = { path: string, seen: boolean, };
 
 export type MrGuide = { text: string, by: string, };
+
+export type MrSide = "fork" | "target";
+
+export type BinaryConflict = { path: string, 
+/**
+ * Each side's size in bytes, or none when its blob isn't on the
+ * machine that answered.
+ */
+fork_size: number | null, target_size: number | null, 
+/**
+ * The side the merge kept, once the request is merged.
+ */
+kept: MrSide | null, };
 
 export type MrSummary = { id: string, fork: string, target: string, title: string, summary: string, 
 /**
