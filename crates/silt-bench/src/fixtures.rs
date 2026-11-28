@@ -30,6 +30,16 @@ impl Fixtures {
         Ok(path)
     }
 
+    /// The committed part of the large working tree's repository: `files`
+    /// small text files and some binaries, in one commit. A run clones it
+    /// and changes the clone with [`dirty`].
+    pub fn tree_repo(&self, size: TreeSize) -> io::Result<PathBuf> {
+        let shape = size.shape();
+        let path = self.dir.join(format!("tree-repo-{}", shape.files));
+        cached(&path, |tmp| write_tree_repo(tmp, &shape))?;
+        Ok(path)
+    }
+
     /// A git repository of `REPO_FILES` small files in one commit.
     pub fn big_repo(&self) -> io::Result<PathBuf> {
         let path = self.dir.join("repo-50k");
@@ -53,6 +63,139 @@ fn cached(path: &Path, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result
     eprintln!("silt-bench: writing fixture {}", path.display());
     make(&tmp)?;
     fs::rename(&tmp, path)
+}
+
+/// How big the large working trees are: small enough for the gate to run,
+/// or as big as the design aims at (docs/research/large-working-trees.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum TreeSize {
+    Gate,
+    Large,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TreeShape {
+    /// Tracked text files in the repository.
+    pub files: usize,
+    /// Tracked binaries, unchanged.
+    pub tracked_binaries: usize,
+    /// Untracked files, small text unless counted below.
+    pub untracked: usize,
+    /// Of the untracked, binaries of `BINARY_BYTES`.
+    pub untracked_binaries: usize,
+    /// Of the untracked, text files over the text limit (5 MiB).
+    pub big_texts: usize,
+    /// Small text files in the folder without commits.
+    pub folder_files: usize,
+    /// Sparse files in that folder, and the size of each.
+    pub sparse_files: usize,
+    pub sparse_bytes: u64,
+}
+
+const TRACKED_BINARY_BYTES: usize = 256 * 1024;
+const BINARY_BYTES: usize = 1024 * 1024;
+const BIG_TEXT_BYTES: usize = 6 * 1024 * 1024;
+/// One in this many tracked files is modified: 5%.
+const MODIFIED_EVERY: usize = 20;
+
+impl TreeSize {
+    pub fn shape(self) -> TreeShape {
+        match self {
+            Self::Gate => TreeShape {
+                files: 20_000,
+                tracked_binaries: 20,
+                untracked: 2_000,
+                untracked_binaries: 10,
+                big_texts: 2,
+                folder_files: 1_000,
+                sparse_files: 4,
+                sparse_bytes: 256 << 20,
+            },
+            Self::Large => TreeShape {
+                files: 1_000_000,
+                tracked_binaries: 200,
+                untracked: 10_000,
+                untracked_binaries: 100,
+                big_texts: 10,
+                folder_files: 100_000,
+                sparse_files: 16,
+                sparse_bytes: 4 << 30,
+            },
+        }
+    }
+}
+
+fn write_tree_repo(repo: &Path, shape: &TreeShape) -> io::Result<()> {
+    let mut bytes = Words(0x9E37_79B9_7F4A_7C15);
+    for index in 0..shape.files {
+        let dir = repo.join(format!("src/d{}", index / 100));
+        if index % 100 == 0 {
+            fs::create_dir_all(&dir)?;
+        }
+        fs::write(dir.join(format!("f{index}.rs")), format!("pub fn f{index}() {{}}\n"))?;
+    }
+    fs::create_dir_all(repo.join("assets"))?;
+    for index in 0..shape.tracked_binaries {
+        fs::write(repo.join(format!("assets/a{index}.bin")), bytes.binary(TRACKED_BINARY_BYTES))?;
+    }
+    git(repo, &["init", "-q", "-b", "main"])?;
+    git(repo, &["config", "gc.auto", "0"])?;
+    git(repo, &["add", "."])?;
+    git(repo, &["-c", "user.name=bench", "-c", "user.email=bench@example.com", "commit", "-q", "-m", "files"])
+}
+
+/// Changes a clone of [`Fixtures::tree_repo`] as a working tree people
+/// work in looks: one tracked file in twenty modified, and untracked files,
+/// some binaries and some text over the text limit.
+pub fn dirty(checkout: &Path, shape: &TreeShape) -> io::Result<()> {
+    let mut bytes = Words(0xD1B5_4A32_D192_ED03);
+    for index in (0..shape.files).step_by(MODIFIED_EVERY) {
+        let path = checkout.join(format!("src/d{}/f{index}.rs", index / 100));
+        fs::write(path, format!("pub fn f{index}() {{}}\npub fn g{index}() -> u32 {{ {index} }}\n"))?;
+    }
+    let small = shape.untracked - shape.untracked_binaries - shape.big_texts;
+    for index in 0..small {
+        let dir = checkout.join(format!("scratch/d{}", index / 100));
+        if index % 100 == 0 {
+            fs::create_dir_all(&dir)?;
+        }
+        fs::write(dir.join(format!("n{index}.txt")), bytes.sentence(40))?;
+    }
+    fs::create_dir_all(checkout.join("out"))?;
+    for index in 0..shape.untracked_binaries {
+        fs::write(checkout.join(format!("out/o{index}.bin")), bytes.binary(BINARY_BYTES))?;
+    }
+    for index in 0..shape.big_texts {
+        let line = bytes.sentence(20) + "\n";
+        let text = line.repeat(BIG_TEXT_BYTES / line.len() + 1);
+        fs::write(checkout.join(format!("out/log{index}.txt")), text)?;
+    }
+    Ok(())
+}
+
+/// A folder of large files in a git repository with no commits: what a
+/// folder without git costs today. The large files are sparse, a few bytes
+/// at each end around a hole, so they take next to no disk while reading
+/// them still takes the time their size does. Cheap enough to write for
+/// each run, so it isn't cached.
+pub fn sparse_folder(folder: &Path, shape: &TreeShape) -> io::Result<()> {
+    let mut words = Words(0x2F1A_9C3B_6D4E_5F70);
+    for index in 0..shape.folder_files {
+        let dir = folder.join(format!("notes/d{}", index / 100));
+        if index % 100 == 0 {
+            fs::create_dir_all(&dir)?;
+        }
+        fs::write(dir.join(format!("n{index}.md")), words.sentence(40))?;
+    }
+    fs::create_dir_all(folder.join("data"))?;
+    for index in 0..shape.sparse_files {
+        let mut file = fs::File::create(folder.join(format!("data/level{index}.pak")))?;
+        file.write_all(b"PAK\0\x01\x02\x03\x04")?;
+        file.set_len(shape.sparse_bytes)?;
+        std::io::Seek::seek(&mut file, io::SeekFrom::End(-8))?;
+        file.write_all(b"\0END\xff\xfe\xfd\xfc")?;
+    }
+    git(folder, &["init", "-q", "-b", "main"])
 }
 
 /// A clone of `repo` at `to`, for a run to change as it likes.
@@ -329,6 +472,16 @@ impl Words {
 
     fn sentence(&mut self, words: usize) -> String {
         (0..words).map(|_| self.word()).collect::<Vec<_>>().join(" ")
+    }
+
+    /// `length` bytes that don't compress, as media and archives don't.
+    fn binary(&mut self, length: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(length + 8);
+        while out.len() < length {
+            out.extend_from_slice(&self.next().to_le_bytes());
+        }
+        out.truncate(length);
+        out
     }
 
     fn token(&mut self, length: usize) -> String {

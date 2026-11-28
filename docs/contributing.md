@@ -149,12 +149,14 @@ Built rather than kept:
 ## Performance budgets
 `silt-bench` measures Silt against the budgets of [ADR 0034](adr/0034-performance-budgets.md), on fixtures as big as real use: a 100 MB transcript, a 50,000-file repository and a family of ten forks. Build it optimized with `cargo build --profile perf -p silt-cli -p silt-bench`.
 - `target/perf/silt-bench report` measures every budget, and never fails.
-- `target/perf/silt-bench check` measures only the enforced ones, and fails naming the budget and what it measured. The gate runs it.
+- `target/perf/silt-bench check` measures the enforced ones, and fails naming the budget and what it measured. It also measures and prints the pending ones, which never fail it ([ADR 0140](adr/0140-budgets-for-large-working-trees.md)). The gate runs it.
 - The limits are the development machine's, a cloud session's ([ADR 0037](adr/0037-cloud-machine-budgets.md)) or a GitHub Actions runner's ([ADR 0126](adr/0126-budgets-for-a-github-actions-runner.md)), from `SILT_BENCH_MACHINE=dev|cloud|ci`, or else from where it runs. The dev limits stay the targets: elsewhere, a budget over its dev limit prints an `off target:` line without failing, which on a runner is a warning on the job, and the job's summary gets the table.
 - `--only <budget>` measures just that budget.
 - `--tolerance <percent>` passes a budget over its limit by at most that much, printing a `slower than budget:` line for it. The gate takes it from `SILT_BENCH_TOLERANCE`, so a busy machine can pass a local gate with `SILT_BENCH_TOLERANCE=50` ([ADR 0052](adr/0052-commits-tolerate-a-slower-machine.md)). When it prints those lines, check whether the slowdown is expected.
 
-The fixtures are cached in `target/silt-bench`.
+- `--trees large` measures the large working trees' budgets (`tree.*`) on fixtures as big as the design aims at: a repository of 1,000,000 files and a folder of 64 GiB of sparse files. Their limits are set for the gate's size, so read them as tracking. Today's capture copies what it reads into `blobs/`, so the folder run needs 64 GiB free in `/tmp`, and refuses to start without it.
+
+The fixtures are cached in `target/silt-bench`. The large repository's committed tree is cached; each run clones it into `/tmp` and changes the clone, and the folder of sparse files is written for each run, as that takes no time, and both go when the run ends.
 
 ## The docs
 `cargo run -p silt-site` builds this site into `target/site`: the landing page, the guide, self-hosting, the reference and these pages, as static HTML. It fails when a page links to a doc that isn't there.
