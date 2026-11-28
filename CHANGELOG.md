@@ -2,6 +2,8 @@
 
 User-visible changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/). A change to the sync protocol says so in bold: every machine and the server then need updating together.
 
+New entries wait in [`changes/`](changes/README.md), a file each, until a release folds them in here. `cargo run -p silt-site -- changelog` prints `[Unreleased]` with them, as the docs site's Changelog page shows it.
+
 ## [Unreleased]
 
 Silt has no releases yet; this section collects what changes until the first one. The git history has everything before this file began.
@@ -52,7 +54,7 @@ Protocol version 26.
 - Artifacts' libraries and fonts load through Silt by default, on each machine and on the server, so a viewer's browser contacts no CDN, Google Fonts included. A page naming a library without an exact version loads it only with the switch off. Turn it off in Settings › Network, or with `artifact_proxy = false` in `server.toml`. The switch moved there from Appearance.
 
 ### Fixed
-- The daemon removes the blobs in `$SILT_HOME/blobs/` that nothing names any more, such as those of purged threads, an hour after they were last stored, checking every few hours. A blob still waiting to be uploaded, or refused by a server, stays.
+- The thread list no longer waits many seconds after Windows starts. Windows ends the daemon at every shutdown and logoff without letting it keep its threads' summaries, so its next start read every thread changed since before listing them. The daemon now keeps them every few minutes while it runs, so a daemon ended any way, or one that crashed, has at most a few minutes' worth to read again.
 - In the desktop app on Linux, files pasted or dropped from a file manager attach to a prompt, as files picked with + do. A copied file pasted nothing, and a dropped one never reached the page: WebKitGTK gives a page only the files' addresses, which it can't read, and Tauri kept drops for itself. The app now hands those files over itself, only just after its own Ctrl+V or Shift+Insert or a drop on its window (ADR 0141).
 - An agent that signs in by itself and can't, as Antigravity can't open a browser on a machine without a display, no longer leaves its thread showing "signing in on its machine" forever, holding back the prompt. The card offers its sign-in again and says why it failed.
 - An agent that never starts, as Claude's adapter through `npx` doesn't on a network with no internet behind it, no longer shows as starting forever. After 3 minutes, or 10 for one signing in by itself, Silt stops it and says to check that the machine is online.
