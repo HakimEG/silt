@@ -58,7 +58,7 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0050](0050-acp-v2-and-turns-the-agent-opens.md) | ACP v2 where the agent speaks it, and turns the agent opens itself | accepted |
 | [0051](0051-subagents-and-background-tasks.md) | Subagents and background tasks | accepted; amended by 0057 |
 | [0052](0052-commits-tolerate-a-slower-machine.md) | Commits tolerate a slower machine, and say so | accepted; amended by 0091, 0131 |
-| [0053](0053-projects-without-a-remote.md) | Projects without a remote | accepted; amended by 0059 |
+| [0053](0053-projects-without-a-remote.md) | Projects without a remote | accepted; amended by 0059, 0147 |
 | [0054](0054-the-desktop-ui-review.md) | The desktop UI review | accepted; amended by 0058 |
 | [0055](0055-reviewing-a-threads-changes.md) | Reviewing a thread's changes | accepted; amended by 0066, 0077, 0068 |
 | [0056](0056-signing-an-agent-in-from-the-web-ui.md) | Signing an agent in from the web UI | accepted; amended by 0125 |
@@ -145,3 +145,4 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0137](0137-agents-memory-follows-the-person.md) | Agents' memory follows the person, across agents and machines | accepted |
 | [0138](0138-enter-steers-mid-turn.md) | ⏎ steers mid-turn | accepted |
 | [0139](0139-macos-and-windows-ci-advisory-at-first.md) | macOS and Windows CI, advisory at first | accepted |
+| [0147](0147-folders-without-git-through-a-git-directory-of-silts-own.md) | Folders without git, through a git directory of Silt's own | accepted |

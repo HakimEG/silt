@@ -454,7 +454,13 @@ impl Core {
         // Before reading anything, as loading doesn't hold up other writers:
         // catching up afterwards takes in what they stored meanwhile.
         core.positions = core.store.positions().await?;
-        core.clones = core.store.clones().await?.into_iter().filter(|(_, path)| path.join(".git").exists()).collect();
+        core.clones = core
+            .store
+            .clones()
+            .await?
+            .into_iter()
+            .filter(|(_, path)| path.join(".git").exists() || silt_git::is_recorded_folder(path))
+            .collect();
         core.homes =
             core.store.family_homes().await?.into_iter().map(|(family, home)| (family, Home::from_stored(home))).collect();
         core.project_homes =
@@ -2760,6 +2766,7 @@ impl Core {
     /// down. The head is remembered only once it is recorded, so a failure
     /// is retried next time.
     async fn check_commit(&mut self, id: CheckoutId) -> Result<(), CoreError> {
+        self.follow_git_init(id);
         let checkout = &self.checkouts[&id];
         // Taken first, so a commit made while HEAD is read changes it.
         let stamp = checkout.repo.head_stamp();
@@ -3061,7 +3068,9 @@ impl Core {
             return Ok(self.chat_folder_here(thread).unwrap_or_else(|| crate::chats::chats_dir(&self.data_dir)));
         }
         let record = &self.threads[&thread];
-        if !record.repo_root.as_os_str().is_empty() && record.repo_root.join(".git").exists() {
+        if !record.repo_root.as_os_str().is_empty()
+            && (record.repo_root.join(".git").exists() || silt_git::is_recorded_folder(&record.repo_root))
+        {
             return Ok(record.repo_root.clone());
         }
         self.clones
@@ -3107,7 +3116,7 @@ impl Core {
                     && !silt_types::is_memory(&thread.repo)
                     && !self.clones.contains_key(&thread.repo)
             })
-            .filter(|thread| thread.repo_root.join(".git").is_dir())
+            .filter(|thread| thread.repo_root.join(".git").is_dir() || silt_git::is_recorded_folder(&thread.repo_root))
             .map(|thread| (thread.created_ms, thread.repo.clone(), thread.repo_root.clone()))
             .collect();
         ran_in.sort_by_key(|(created_ms, ..)| std::cmp::Reverse(*created_ms));

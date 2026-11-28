@@ -976,6 +976,11 @@ pub struct Project {
     pub workspace: Option<String>,
     #[serde(default)]
     pub workspace_why: Option<String>,
+    /// Whether this machine's clone is a folder without git, recorded
+    /// through a git directory of Silt's own, whose threads work in it
+    /// (ADR 0147).
+    #[serde(default)]
+    pub no_git: bool,
 }
 
 /// Where a new comment goes.

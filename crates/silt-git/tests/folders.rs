@@ -68,7 +68,7 @@ fn a_folder_is_recorded_without_a_git_of_its_own() {
     let mut filters = repo.filters().expect("filters");
     assert_eq!(filters.to_git("rename.py", b"print('hi')\n").expect("clean"), b"print('hi')\n");
 
-    assert!(Repo::discover_in(&world.folder.parent().expect("parent"), &world.folders).is_err(), "only inside it");
+    assert!(Repo::discover_in(world.folder.parent().expect("parent"), &world.folders).is_err(), "only inside it");
     let again = Repo::init_folder(&world.folder, &world.folders).expect("the same one");
     assert_eq!(again.git_dir(), made.git_dir());
 }

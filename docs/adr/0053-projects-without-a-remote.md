@@ -4,6 +4,7 @@
 - Date: 2026-10-30
 - Amends: [ADR 0023](0023-projects.md) (repositories without a remote), [ADR 0044](0044-the-standard-agent-workspace.md) (the project picker)
 - Amended by: [ADR 0059](0059-chats-without-a-project.md): Chats without a project
+- Amended by: [ADR 0147](0147-folders-without-git-through-a-git-directory-of-silts-own.md): Folders without git, through a git directory of Silt's own
 
 ## Context
 A project was named by its clone's `origin`, as `silt_git::normalize_remote` reduces it. A repository without one had no project:

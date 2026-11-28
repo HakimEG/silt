@@ -161,3 +161,9 @@ impl Repo {
         }
     }
 }
+
+/// Whether `root` is a folder recorded without git, as cheaply as a look
+/// for its `.git` tells a repository's root.
+pub fn is_recorded_folder(root: &Path) -> bool {
+    folder_git_dir(&folders_dir(), root).is_dir()
+}

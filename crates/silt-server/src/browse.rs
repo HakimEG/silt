@@ -2269,6 +2269,7 @@ async fn projects(State(server): State<Server>, Extension(browser): Extension<Br
                     server: None,
                     workspace: None,
                     workspace_why: None,
+                    no_git: false,
                 }
             })
             .collect(),

@@ -31,7 +31,7 @@ An imported thread is the conversation: every message, tool call and result, sub
 
 The code comes later. The thread starts from the commit your clone was at when the session started. The first `silt resume` or `silt fork` checks that commit out and continues from there. The edits the session made show in its tool calls, not as a diff.
 
-A session that ran outside any git clone, or in one that's gone, has no project. It can be read and searched, but not continued.
+A session that ran outside any git clone, or in one that's gone, has no project. It can be read and searched, but not continued. A thread started in a folder without git, which Silt records through a git directory of its own, can be ([ADR 0147](../adr/0147-folders-without-git-through-a-git-directory-of-silts-own.md)).
 
 ## Kept here until you send it
 Imported threads stay on this machine, whatever your projects' settings. `silt log` says "this machine only", and `silt project home` leaves them where they are. Nothing of them leaves until you send them:
