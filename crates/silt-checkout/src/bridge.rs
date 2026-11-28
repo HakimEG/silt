@@ -12,8 +12,9 @@ use crate::policy::TEXT_LIMIT;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskEntry {
     pub inode: InodeId,
-    /// Hash of the bytes on disk, to recognise our own writes.
-    pub hash: BlobHash,
+    /// Hash of the bytes on disk, to recognise our own writes; `None` for a
+    /// file listed as matching `version` but not read yet (#333).
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
     /// A family version whose content of this file is what's on disk.
@@ -238,8 +239,10 @@ impl Bridge {
                 moved_from: None,
             });
         }
-        self.entries
-            .insert(path.to_owned(), DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, version });
+        self.entries.insert(
+            path.to_owned(),
+            DiskEntry { inode, hash: Some(disk.hash), size: disk.size, mtime_ns: disk.mtime_ns, version },
+        );
         Ok(Ingested { deltas, actions })
     }
 
@@ -318,7 +321,7 @@ impl Bridge {
         writer.tree_op(self.actor, Op::Move { inode, parent, name })?;
         self.entries.remove(from);
         self.entries
-            .insert(to.to_owned(), DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, ..entry });
+            .insert(to.to_owned(), DiskEntry { inode, hash: Some(disk.hash), size: disk.size, mtime_ns: disk.mtime_ns, ..entry });
         Ok(Some(Ingested { deltas: writer.deltas, actions: Vec::new() }))
     }
 

@@ -122,6 +122,31 @@ pub fn is_executable(metadata: &fs::Metadata) -> bool {
     imp::is_executable(metadata)
 }
 
+/// What a file's `stat` says beyond its size and modification time: the
+/// change time, the file's number on its volume and its mode, which git's
+/// index also compares, as a file replaced by another of the same size and
+/// time keeps neither. Zero where the platform doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileStat {
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub ctime_ns: i64,
+    pub ino: u64,
+    pub mode: u32,
+}
+
+impl FileStat {
+    pub fn of(metadata: &fs::Metadata) -> Self {
+        let mtime_ns = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |duration| i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX));
+        let (ctime_ns, ino, mode) = imp::stat_extra(metadata);
+        Self { size: metadata.len(), mtime_ns, ctime_ns, ino, mode }
+    }
+}
+
 /// Lets the owner run `path`, and everyone who can read it.
 pub fn make_executable(path: &Path) -> io::Result<()> {
     imp::make_executable(path)

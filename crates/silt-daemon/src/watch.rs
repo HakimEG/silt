@@ -292,8 +292,8 @@ mod tests {
         };
         core.changed(checkout, paths, noticed, settled).await;
         let entries = core.checkouts[&id].bridge.entries();
-        assert_eq!(entries["edited.txt"].hash, BlobStore::hash(b"after editing"));
-        assert_eq!(entries["added.txt"].hash, BlobStore::hash(b"added"));
+        assert_eq!(entries["edited.txt"].hash, Some(BlobStore::hash(b"after editing")));
+        assert_eq!(entries["added.txt"].hash, Some(BlobStore::hash(b"added")));
         assert!(!entries.contains_key("removed.txt"));
         assert!(!entries.contains_key("out/ignored.txt"));
     }
