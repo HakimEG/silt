@@ -323,12 +323,17 @@ impl Core {
         let family = &self.families[&family_id];
         let (base, offered, ours, theirs) = self.request_sides(family_id, &request);
         let conflicts = conflicts(&ours, &theirs);
+        let merged = approval_of(family, &request).map(|approved| family.graph().version_vector(&Frontier::single(approved)));
         let binary_conflicts = binary_conflicts(&ours, &theirs)
             .into_iter()
             .map(|(ours, theirs)| BinaryConflict {
                 path: theirs.path().to_owned(),
                 fork_size: self.content_size(theirs),
                 target_size: self.content_size(ours),
+                kept: merged.as_ref().and_then(|merged| {
+                    let now = family.file_at(theirs.inode?, merged);
+                    kept_side(now.as_ref(), ours, theirs)
+                }),
             })
             .collect();
         let mr = request.id.to_string();
@@ -540,6 +545,32 @@ fn target_before_merge(family: &Family, request: &MergeRequest) -> Option<Fronti
         .find(|delta| delta.thread == request.target && matches!(delta.op, Op::Merge { mr: Some(mr), .. } if mr == request.id))?;
     let before: Frontier = merge.parents.ids().iter().copied().filter(|parent| *parent != request.id).collect();
     (!before.is_empty()).then_some(before)
+}
+
+/// The target's delta approving `request`, once it's merged: the merge and
+/// the content kept for each binary conflict come before it.
+fn approval_of(family: &Family, request: &MergeRequest) -> Option<DeltaId> {
+    family.log().iter().find_map(|delta| match delta.op {
+        Op::Mr(MrOp::Approved { mr }) if mr == request.id => Some(delta.span.first()),
+        _ => None,
+    })
+}
+
+/// Which side's content a file holds as `now`, if it's either's.
+fn kept_side(now: Option<&FileView>, ours: &FileChange, theirs: &FileChange) -> Option<MrSide> {
+    let holds = |change: &FileChange| match (now, change.new_blob) {
+        (Some(FileView::Blob(hash)), Some(blob)) => *hash == blob,
+        (Some(FileView::Blob(hash)), None) => *hash == BlobHash(*blake3::hash(change.new_text.as_bytes()).as_bytes()),
+        (Some(FileView::Text(text)), None) => *text == change.new_text,
+        _ => false,
+    };
+    if holds(theirs) {
+        Some(MrSide::Fork)
+    } else if holds(ours) {
+        Some(MrSide::Target)
+    } else {
+        None
+    }
 }
 
 /// The files and the fork's last agent message, for a merge request whose
@@ -852,6 +883,15 @@ mod tests {
         assert!(picked_sides(&conflicts, &BTreeMap::from([("other.png".to_owned(), MrSide::Fork)])).is_err());
         assert_eq!(picked_sides(&conflicts, &keep(MrSide::Fork)).unwrap()[0].1, Picked::Blob(BlobHash([2; 32])));
         assert_eq!(picked_sides(&conflicts, &keep(MrSide::Target)).unwrap()[0].1, Picked::Blob(BlobHash([1; 32])));
+    }
+
+    #[test]
+    fn the_kept_side_is_the_one_whose_content_the_file_holds() {
+        let (ours, theirs) = (blob_change(1, "logo.png", Some(1)), blob_change(1, "logo.png", Some(2)));
+        let holds = |byte| kept_side(Some(&FileView::Blob(BlobHash([byte; 32]))), &ours, &theirs);
+        assert_eq!(holds(2), Some(MrSide::Fork));
+        assert_eq!(holds(1), Some(MrSide::Target));
+        assert_eq!(holds(9), None, "changed again since");
     }
 
     #[test]

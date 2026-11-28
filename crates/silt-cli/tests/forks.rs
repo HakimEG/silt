@@ -615,9 +615,11 @@ fn a_binary_both_sides_changed_is_a_conflict_the_approver_settles() {
     alice.silt(&["mr", "approve", &mr, "--keep", "logo.bin=target"]);
     assert!(eventually(|| read(&alice.repo.join("src/main.rs")).contains("fn bob() {}")), "the rest merges");
     assert_eq!(fs::read(&logo).expect("logo"), b"\0alice\xff", "the target's bytes stay");
+    assert!(alice.stdout(&["mr", "show", &mr]).contains("logo.bin: the merge kept the target's"));
 
     both_change(b"\0bob again\xff", b"\0alice again\xff");
     let mr = offer("Bob's logo, again");
     alice.silt(&["mr", "approve", &mr, "--keep", "logo.bin=fork"]);
     assert!(eventually(|| fs::read(&logo).expect("logo") == b"\0bob again\xff"), "the fork's bytes win");
+    assert!(alice.stdout(&["mr", "show", &mr]).contains("logo.bin: the merge kept the fork's"));
 }

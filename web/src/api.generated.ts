@@ -1833,7 +1833,11 @@ export type BinaryConflict = { path: string,
  * Each side's size in bytes, or none when its blob isn't on the
  * machine that answered.
  */
-fork_size: number | null, target_size: number | null, };
+fork_size: number | null, target_size: number | null, 
+/**
+ * The side the merge kept, once the request is merged.
+ */
+kept: MrSide | null, };
 
 export type MrSummary = { id: string, fork: string, target: string, title: string, summary: string, 
 /**

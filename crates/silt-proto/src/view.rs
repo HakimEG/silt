@@ -375,6 +375,9 @@ pub struct BinaryConflict {
     pub fork_size: Option<u64>,
     #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub target_size: Option<u64>,
+    /// The side the merge kept, once the request is merged.
+    #[serde(default)]
+    pub kept: Option<MrSide>,
 }
 
 /// Which side of a merge request a conflicting file keeps.

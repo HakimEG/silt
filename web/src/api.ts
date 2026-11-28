@@ -60,6 +60,7 @@ import type {
   Mine,
   ModelFiles,
   MrDetails,
+  MrSide,
   MrSummary,
   NewLink,
   OrgChange,
@@ -756,7 +757,8 @@ export const api = {
     const query = params.toString()
     return request<MrDetails>('GET', `/api/mrs/${encodeURIComponent(id)}${query ? `?${query}` : ''}`)
   },
-  approve: (id: string) => request<MrSummary>('POST', `/api/mrs/${encodeURIComponent(id)}/approve`),
+  approve: (id: string, keep: Record<string, MrSide> = {}) =>
+    request<MrSummary>('POST', `/api/mrs/${encodeURIComponent(id)}/approve`, { keep }),
   writeGuide: (id: string, text?: string) =>
     request<string>('POST', `/api/mrs/${encodeURIComponent(id)}/guide`, text === undefined ? {} : { text }),
   markSeen: (id: string, path: string, seen: boolean) =>
