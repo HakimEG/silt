@@ -143,11 +143,11 @@ pub const SHEET_EVAL: &str = "sheet.eval";
 pub const REPO_START: &str = "tree.repo.start";
 pub const REPO_MEMORY: &str = "tree.repo.memory";
 pub const REPO_DISK: &str = "tree.repo.disk";
-pub const REPO_VIEW: &str = "tree.repo.view";
+pub const REPO_VIEW: &str = "tree.repo.view_wait";
 pub const FOLDER_START: &str = "tree.folder.start";
 pub const FOLDER_MEMORY: &str = "tree.folder.memory";
 pub const FOLDER_DISK: &str = "tree.folder.disk";
-pub const FOLDER_VIEW: &str = "tree.folder.view";
+pub const FOLDER_VIEW: &str = "tree.folder.view_wait";
 
 /// What turns the large working trees' budgets enforced (ADR 0145).
 const TREES_FIXED: &str = "until the stage 1 fixes of #324 land";
@@ -332,10 +332,10 @@ pub const BUDGETS: &[Budget] = &[
     },
     Budget {
         name: REPO_VIEW,
-        measures: "the longest wait for the thread list, from `StartSession` to the end of its capture",
+        measures: "the longest a thread listing, asked every 10 ms, waits from `StartSession` to the end of its capture",
         dev: Limit::Time(Duration::from_millis(100)),
-        cloud: Limit::Time(Duration::from_millis(400)),
-        ci: Limit::Time(Duration::from_millis(260)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
         status: Status::Pending(TREES_FIXED),
     },
     Budget {
@@ -364,10 +364,10 @@ pub const BUDGETS: &[Budget] = &[
     },
     Budget {
         name: FOLDER_VIEW,
-        measures: "the longest wait for the thread list, from `StartSession` to the end of its capture",
+        measures: "the longest a thread listing, asked every 10 ms, waits from `StartSession` to the end of its capture",
         dev: Limit::Time(Duration::from_millis(100)),
-        cloud: Limit::Time(Duration::from_millis(400)),
-        ci: Limit::Time(Duration::from_millis(260)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
         status: Status::Pending(TREES_FIXED),
     },
 ];

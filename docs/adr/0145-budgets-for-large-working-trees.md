@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-11-28
 - Amends: [ADR 0034](0034-performance-budgets.md) (the gate reports pending budgets)
-- Builds on: [ADR 0037](0037-cloud-machine-budgets.md), [ADR 0126](0126-budgets-for-a-github-actions-runner.md)
+- Builds on: [ADR 0037](0037-cloud-machine-budgets.md), [ADR 0126](0126-budgets-for-a-github-actions-runner.md), [ADR 0140](0140-capture-reads-files-off-the-core.md) (`capture.view_wait`, #347)
 
 ## Context
 Opening a thread in a large folder, with git or without, is slow today, and the daemon copies what it finds (#311, #324, docs/research/large-working-trees.md). No budget measured any of it: `checkout.rescan` compares a 50,000-file checkout already recorded, of small text files only, and nothing timed a new thread, its memory, or what its capture adds to the data dir. A fix could land without showing what it gained, and a later change could undo it unseen.
@@ -21,7 +21,7 @@ Under ADR 0034 a pending budget isn't measured by the gate at all, only by `silt
 - **`start`:** the time `StartSession` takes to answer, as `silt claude` waits for it before starting the agent.
 - **`memory`:** the daemon's peak memory (`VmHWM`), from its start through the thread's capture.
 - **`disk`:** what the data dir gained (blocks allocated, logs left out), over the folder's size without `.git`, holes counted.
-- **`view`:** the longest wait for the thread list, asked for over and over from before `StartSession` until the capture ends.
+- **`view_wait`:** the longest wait for the thread list, asked for every 10 ms from before `StartSession` until the capture ends. It is `capture.view_wait`'s measure ([ADR 0140](0140-capture-reads-files-off-the-core.md), #347), one 2 GB file in a small repository, taken on a whole tree instead: that one is enforced with its fix, and these stay pending until the rest of the capture is off the way of views.
 
 The capture ends when the daemon has used under a quarter of a core, and its data dir hasn't grown, for three half-seconds in a row. So it's measured to its end whether it happens before `StartSession` answers, as today, or after.
 
@@ -34,9 +34,9 @@ The capture ends when the daemon has used under a quarter of a core, and its dat
 | `tree.repo.start`, `tree.folder.start` | < 500 ms | < 2 s | < 1.3 s |
 | `tree.repo.memory`, `tree.folder.memory` | ≤ 256 MiB | ≤ 256 MiB | ≤ 256 MiB |
 | `tree.repo.disk`, `tree.folder.disk` | ≤ 0.1× | ≤ 0.1× | ≤ 0.1× |
-| `tree.repo.view`, `tree.folder.view` | < 100 ms | < 400 ms | < 260 ms |
+| `tree.repo.view_wait`, `tree.folder.view_wait` | < 100 ms | < 300 ms | < 300 ms |
 
-The dev targets come from the design: the agent waits only for a listing, capture holds no file whole in memory, what git has or the folder has is held by reference, and views are answered during capture. The cloud and CI limits scale them as `checkout.rescan`'s are scaled (ADR 0037, ADR 0126). Sizes aren't throughput, so they're the same on every machine.
+The dev targets come from the design: the agent waits only for a listing, capture holds no file whole in memory, what git has or the folder has is held by reference, and views are answered during capture. The cloud and CI limits scale them as `checkout.rescan`'s are scaled (ADR 0037, ADR 0126), and the views' are `capture.view_wait`'s. Sizes aren't throughput, so they're the same on every machine.
 
 **How one becomes enforced.** The pull request whose fix brings a measure within its dev target:
 1. measures it on the development machine, a cloud session and a GitHub Actions runner, three runs each;
@@ -53,11 +53,11 @@ On a cloud session's machine (4 cores, ext4), 2026-11-28, at `5bff6aee` with the
 | `tree.repo.start` | 19.5–23.7 s | < 2 s |
 | `tree.repo.memory` | 210–221 MiB | ≤ 256 MiB |
 | `tree.repo.disk` | 7.27× (203 MiB added for 27.9 MiB of files) | ≤ 0.1× |
-| `tree.repo.view` | 5.2–8.3 s | < 400 ms |
+| `tree.repo.view_wait` | 5.2–8.3 s | < 300 ms |
 | `tree.folder.start` | 3.0–11.0 s | < 2 s |
 | `tree.folder.memory` | 302 MiB | ≤ 256 MiB |
 | `tree.folder.disk` | 1.04× (1.04 GiB added for 1 GiB) | ≤ 0.1× |
-| `tree.folder.view` | 0.83–2.5 s | < 400 ms |
+| `tree.folder.view_wait` | 0.83–2.5 s | < 300 ms |
 
 The repository's disk includes the store's WAL, which isn't checkpointed while it's written (ADR 0034), and its small files, which each take a block. The folder's memory is about one of its large files, read whole.
 

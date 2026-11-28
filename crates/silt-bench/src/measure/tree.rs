@@ -30,6 +30,8 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const SETTLE_WINDOW: Duration = Duration::from_millis(500);
 /// Quiet windows in a row that end a capture.
 const QUIET_WINDOWS: usize = 3;
+/// As `capture.view_wait` asks.
+const ASKED_EVERY: Duration = Duration::from_millis(10);
 /// Disk the run keeps free beyond what capture may copy.
 const SPARE_DISK: u64 = 1 << 30;
 
@@ -133,7 +135,7 @@ impl Views {
                 if client::send(&socket, &Request::Threads, Some(START_TIMEOUT)).is_ok() {
                     longest = longest.max(Some(start.elapsed()));
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(ASKED_EVERY);
             }
             longest
         });
@@ -148,7 +150,7 @@ impl Views {
 
 /// Waits until the daemon uses under a quarter of a core and writes nothing
 /// more to its data dir, for a few windows in a row. Not next to none, as
-/// it answers the thread list every few milliseconds meanwhile.
+/// it answers the thread list every 10 ms meanwhile.
 fn settle(daemon: &Daemon, data: &Path) -> Result<(), Exn<BenchError>> {
     let deadline = Instant::now() + SETTLE_TIMEOUT;
     let mut quiet = 0;
