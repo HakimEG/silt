@@ -48,6 +48,7 @@ Protocol version 26.
 - Artifacts' libraries and fonts load through Silt by default, on each machine and on the server, so a viewer's browser contacts no CDN, Google Fonts included. A page naming a library without an exact version loads it only with the switch off. Turn it off in Settings › Network, or with `artifact_proxy = false` in `server.toml`. The switch moved there from Appearance.
 
 ### Fixed
+- The daemon removes the blobs in `$SILT_HOME/blobs/` that nothing names any more, such as those of purged threads, an hour after they were last stored, checking every few hours. A blob still waiting to be uploaded, or refused by a server, stays.
 - On macOS, a managed checkout's linked paths, such as `node_modules`, are seeded from the clone again: Silt copied them with flags only GNU `cp` takes, so linking failed and the prepare script ran without them.
 - On Windows, `silt` no longer overflows its stack as it starts, which stopped debug builds' commands, the server and the desktop app's backends. Turning off shared memory also no longer fails on Windows removing Gemini CLI's linked memory folder.
 - On Windows, `silt model pull` of a GGUF file on this machine no longer says the model didn't finish downloading once it's added, and a folder an agent asks for shows as `C:\…` on its card, not `\\?\C:\…`, with grants, the workspace's rules and git all taking it. Granting a folder to the workspace for good now keeps it: it was saved with `\`s, which a workspace's folders can't have, and left out.

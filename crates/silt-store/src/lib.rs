@@ -1,5 +1,6 @@
 mod blobs;
 mod chunks;
+mod named;
 mod plugin_calls;
 mod queue;
 

@@ -40,12 +40,17 @@ impl BlobStore {
             // and a delta referring to this one may be on its way.
             let touched = path.clone();
             // Windows changes a file's times only through a handle that may write.
-            tokio::task::spawn_blocking(move || {
+            let touch = tokio::task::spawn_blocking(move || {
                 std::fs::File::options().write(true).open(touched)?.set_modified(SystemTime::now())
             })
             .await
-            .map_err(io::Error::other)??;
-            return Ok(hash);
+            .map_err(io::Error::other)?;
+            match touch {
+                Ok(()) => return Ok(hash),
+                // A sweep removed it just now: it's written again below.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         let dir = path.parent().expect("blob paths have a parent");
         fs::create_dir_all(dir).await?;
@@ -258,6 +263,37 @@ impl BlobStore {
         tokio::task::spawn_blocking(move || list_blobs(&root)).await.map_err(io::Error::other)?
     }
 
+    /// Removes blob `hash` if it was last written before `before`, looked
+    /// at again just now: a [`Self::put`] since it was listed keeps it.
+    pub async fn remove_if_older(&self, hash: BlobHash, before: SystemTime) -> io::Result<bool> {
+        let path = self.path(hash);
+        tokio::task::spawn_blocking(move || {
+            let written = match std::fs::metadata(&path).and_then(|meta| meta.modified()) {
+                Ok(written) => written,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            if written >= before {
+                return Ok(false);
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            }
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    /// The blobs a server refused, which stay: no server has them.
+    pub fn refused_blobs(&self) -> io::Result<Vec<BlobHash>> {
+        let Ok(entries) = std::fs::read_dir(self.root.join(REFUSED)) else {
+            return Ok(Vec::new());
+        };
+        Ok(entries.flatten().filter_map(|entry| entry.file_name().to_string_lossy().parse().ok()).collect())
+    }
+
     pub async fn remove(&self, hash: BlobHash) -> io::Result<()> {
         match fs::remove_file(self.path(hash)).await {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -313,11 +349,17 @@ fn put_file(root: &Path, durable: bool, source: &Path, take: bool) -> io::Result
     let dir = root.join(&hex[..2]);
     let path = dir.join(&hex[2..]);
     if path.is_file() {
-        std::fs::File::options().write(true).open(&path)?.set_modified(SystemTime::now())?;
-        if take {
-            std::fs::remove_file(source)?;
+        match std::fs::File::options().write(true).open(&path).and_then(|file| file.set_modified(SystemTime::now())) {
+            Ok(()) => {
+                if take {
+                    std::fs::remove_file(source)?;
+                }
+                return Ok((hash, size));
+            }
+            // A sweep removed it just now: it's written again below.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
-        return Ok((hash, size));
     }
     std::fs::create_dir_all(&dir)?;
     let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
