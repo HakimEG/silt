@@ -324,6 +324,9 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 match reply {
                     Some(reply) => {
+                        // Closing with the request unread resets the
+                        // connection on Windows, before the reply is read.
+                        let _ = stream.read(&mut [0; 4096]);
                         let _ = stream.write_all(reply.as_bytes());
                     }
                     None => std::thread::sleep(Duration::from_secs(5)),

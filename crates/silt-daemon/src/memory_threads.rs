@@ -65,13 +65,7 @@ impl Core {
     }
 
     async fn keep_memory_thread(&mut self, project: Option<&str>, folder: &Path) -> Result<(), CoreError> {
-        if self.checkouts.values().any(|checkout| checkout.record.path == folder) {
-            return Ok(());
-        }
         let name = silt_types::memory_project(project);
-        if !folder.join(".git").exists() {
-            silt_git::Repo::init_memory(folder, &name)?;
-        }
         // The oldest thread of the project, should two machines have made
         // one each before either heard of the other's.
         let listed = self
@@ -80,6 +74,19 @@ impl Core {
             .filter(|record| record.repo == name)
             .min_by_key(|record| (record.created_ms, record.id))
             .map(|record| record.id);
+        let held = self.checkouts.values().find(|checkout| checkout.record.path == folder).map(|checkout| checkout.record.thread);
+        match (held, listed) {
+            // The folder already holds the oldest, or no thread is listed yet.
+            (Some(held), Some(oldest)) if held == oldest => return Ok(()),
+            (Some(_), None) => return Ok(()),
+            // This machine's is the newer of two: it moves to the older one,
+            // bringing what it holds, so both machines' folders converge.
+            (Some(_), Some(oldest)) => return self.adopt_memory_thread(oldest, folder).await,
+            (None, _) => {}
+        }
+        if !folder.join(".git").exists() {
+            silt_git::Repo::init_memory(folder, &name)?;
+        }
         match listed {
             Some(thread) => self.adopt_memory_thread(thread, folder).await,
             None if self.may_make_memory_thread(project) => self.create_thread(folder, false, true, None).await.map(drop),

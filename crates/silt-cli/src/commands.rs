@@ -13,7 +13,7 @@ use silt_daemon::client;
 use silt_daemon::paths;
 use silt_daemon::protocol::{
     AgentStart, BlameLine, CommentOn, CommentView, DaemonBuild, DaemonStatus, HistoryPage, HookReply, ImportCandidate,
-    ImportedThread, InFlight, Mount, MrDetails, MrSummary, Pulled, Request, Response, Resumed, Reverted, SearchFilters,
+    ImportedThread, InFlight, Mount, MrDetails, MrSide, MrSummary, Pulled, Request, Response, Resumed, Reverted, SearchFilters,
     SearchResult, Sent, SessionStarted, ShowLine, ThreadSummary,
 };
 use silt_git::conventions::{self as project, LinkOutcome, PrepareOutcome};
@@ -1214,9 +1214,9 @@ pub fn mr_show(mr: &str, hide: Hide) -> Result<(), Exn<CliError>> {
     Ok(())
 }
 
-pub fn mr_approve(mr: &str) -> Result<(), Exn<CliError>> {
+pub fn mr_approve(mr: &str, keep: std::collections::BTreeMap<String, MrSide>) -> Result<(), Exn<CliError>> {
     ensure_daemon()?;
-    let approved: MrSummary = call(&Request::MrApprove { mr: mr.into() })?;
+    let approved: MrSummary = call(&Request::MrApprove { mr: mr.into(), keep })?;
     println!("merged {} into thread {}", approved.id, short(&approved.target));
     Ok(())
 }
