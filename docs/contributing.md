@@ -63,6 +63,8 @@ It names each step as it starts, with the time so far, and ends with how long ea
 Commit however you like, maintainers included: a pull request's CI runs the whole gate, its three parts on runners of their own (`scripts/gate.sh --part`), forks' pull requests included (ADR 0130). Running it locally first is up to you ([ADR 0131](adr/0131-the-gate-runs-on-the-pull-request.md)). Messages are Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `perf:`, `chore:`, `build:`, with an optional scope such as `feat(crdt):`), and say what changed rather than which task it was.
 
 People with write access can have Claude work on an issue or pull request from a comment (`.github/workflows/claude.yml`). It runs in GitHub Actions, and what it writes comes from `claude[bot]`. Notes after the command steer it.
+
+These commands are for human maintainers. Agents, such as Claude Code in a cloud session or any similar tool, never post them, since each one starts another Claude session in GitHub Actions. An agent asked to merge merges the pull request itself, once its CI passed on a head that includes the current base, and cancels a run through the Actions API rather than with `/claude cancel`.
 - On a pull request:
   - `/claude fix` merges the base in if it conflicts, makes the changes open reviews and comments ask for, replies and resolves them, and pushes. It never merges.
   - `/claude merge` runs the full gate on the PR merged with its base, fixes conflicts and failures (up to two rounds), waits for CI, and merges with a merge commit. It skips its own first gate when CI already passed the whole gate on the same head and base, and the PR doesn't change `.github/`. It refuses while review threads or change requests are open.

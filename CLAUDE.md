@@ -123,6 +123,7 @@ Each one fails a test while it's out of date. Never edit them by hand.
    - Put the new parts in the real screen around them: sidebar, breadcrumbs, panels and realistic data. The mockup should show exactly how the feature will look in the app.
    - Show light and dark, and phone width where the screen works there.
 4. **Finishing a task:** a task is done only after its pull request's gate passes (CI, and `/claude merge`, which merges only then). Then:
+   - `/claude` comments (`merge`, `fix`, `gate`, `review`, `cancel` and the rest) are for human maintainers. An agent, such as Claude Code in a cloud session, never posts one: each starts another Claude session in GitHub Actions. To merge when asked to, merge the pull request itself once its CI passed on a head that includes the current base; to cancel a run, use the Actions API.
    - its pull request closes the issue (`Fixes #<n>`);
    - update `CHANGELOG.md` when behaviour changed.
 5. **New work:** open an issue for newly discovered work, with the labels and milestone it fits; don't do it silently. Label what's blocked `blocked`, saying what unblocks it.
