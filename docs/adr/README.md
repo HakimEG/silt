@@ -147,4 +147,5 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0139](0139-macos-and-windows-ci-advisory-at-first.md) | macOS and Windows CI, advisory at first | accepted |
 | [0141](0141-the-desktop-app-hands-over-files-from-a-file-manager.md) | The desktop app hands over files from a file manager | accepted |
 | [0143](0143-capture-reads-files-off-the-core.md) | Capture reads files off the core, in batches | accepted |
+| [0145](0145-budgets-for-large-working-trees.md) | Budgets for large working trees, reported until they're met | accepted |
 | [0146](0146-text-bases-binaries-by-reference-and-unrecorded-files.md) | Text bases as blobs, binaries by reference, and files too large to record | accepted |
