@@ -151,8 +151,19 @@ fn emit_statusline(settings: &str, payload: &str) -> Step {
         .ok_or_else(|| Failed(5, "no statusLine.command in --settings".into()))?;
     #[cfg(unix)]
     let mut child = Command::new("sh").args(["-c", command]).stdin(Stdio::piped()).spawn().map_err(io)?;
+    // As a CLI's shell runs a command on Windows: given to cmd as it is, as
+    // quoting it as an argument hands PowerShell `\"`s that make its script
+    // a string.
     #[cfg(windows)]
-    let mut child = Command::new("cmd").args(["/C", command]).stdin(Stdio::piped()).spawn().map_err(io)?;
+    let mut child = {
+        use std::os::windows::process::CommandExt as _;
+        Command::new("cmd")
+            .args(["/d", "/s", "/c"])
+            .raw_arg(format!("\"{command}\""))
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(io)?
+    };
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(payload.as_bytes()).map_err(io)?;
     }
