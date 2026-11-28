@@ -1,0 +1,1 @@
+- The daemon removes the blobs in `$SILT_HOME/blobs/` that nothing names any more, such as those of purged threads, an hour after they were last stored, checking every few hours. A blob still waiting to be uploaded, or refused by a server, stays.

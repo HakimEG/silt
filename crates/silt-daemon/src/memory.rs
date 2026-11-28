@@ -120,6 +120,7 @@ impl Core {
         }
         if self.resident && self.kept.sweep_due(Instant::now()) {
             self.sweep_file_states().await;
+            self.start_blob_sweep();
         }
     }
 
@@ -303,6 +304,89 @@ impl Core {
     }
 }
 
+impl Core {
+    /// Sweeps the blobs nothing names off the event loop: reading every
+    /// family's deltas takes a while.
+    fn start_blob_sweep(&self) {
+        let shown: HashSet<BlobHash> = self.media_files.lock().expect("lock").iter().map(|(_, hash)| *hash).collect();
+        let (store, data_dir) = (self.store.clone(), self.data_dir.clone());
+        tokio::spawn(async move {
+            let Some(before) = SystemTime::now().checked_sub(BLOB_GRACE) else {
+                return;
+            };
+            match sweep_blobs(&store, shown, before).await {
+                Ok(0) => {}
+                Ok(removed) => {
+                    debug!(removed, "removed blobs nothing names");
+                    crate::media::prune_previews(&data_dir, store.blobs());
+                }
+                Err(error) => warn!(%error, "not sweeping blobs: what names them couldn't all be read"),
+            }
+        });
+    }
+}
+
+/// How old a blob nothing names must be before it's removed. A capture
+/// stores a blob before the delta naming it, here or in a hook's process,
+/// and storing one again makes it new (`BlobStore::put`).
+const BLOB_GRACE: Duration = Duration::from_secs(60 * 60);
+
+/// Removes the blobs written before `before` that nothing names, and says
+/// how many went. A blob is kept when any of these names it; a new kind of
+/// reference to a blob is added here, or its blobs go:
+///
+/// - a stored delta, as the blob it carries (`Delta::blob`): files' content
+///   (`Content::Blob`), conversation attachments (`ConvOp::Attachment`:
+///   uploads, artifacts' versions, files, previews, thumbnails and
+///   design-system CSS, a session's side files), translated lines
+///   (`ConvOp::SessionTranslated`), git bundles (`GitOp::Bundle`) and page
+///   assets (`PageOp::Asset`);
+/// - a stored delta, as a hash written out in its text: conversation records
+///   (a prompt's media and previews when it has no session to attach them
+///   to), artifacts' files and styles, and page data such as a thumbnail;
+/// - a note that it waits to be uploaded after its deltas (`.deferred`), so
+///   a blob no server has yet stays;
+/// - a note that a server refused it (`.refused`): no server has it either;
+/// - a file page showing it now (`shown`, held in memory).
+///
+/// Not references: snapshots and digests, projections of the deltas kept
+/// and dropped with them; checkouts' `disk_files` hashes, compared with
+/// what's on disk but never read from the store; previews under
+/// `previews/`, made again from their blob and pruned after it.
+///
+/// Blobs this machine only fetched from a server to show are named by no
+/// delta here and go, to be fetched again when next shown. If any of this
+/// can't be read, nothing goes.
+pub(crate) async fn sweep_blobs(
+    store: &silt_store::Store,
+    shown: HashSet<BlobHash>,
+    before: SystemTime,
+) -> Result<usize, silt_store::StoreError> {
+    let blobs = store.blobs();
+    blobs.restore_set_aside().await?;
+    let mut kept = shown;
+    kept.extend(blobs.deferred_uploads()?.into_iter().map(|(hash, _)| hash));
+    kept.extend(blobs.refused_blobs()?);
+    let candidates: HashSet<BlobHash> = blobs
+        .list()
+        .await?
+        .into_iter()
+        .filter(|(hash, written)| *written < before && !kept.contains(hash))
+        .map(|(hash, _)| hash)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    let named = store.named_among(candidates.clone()).await?;
+    let mut removed = 0;
+    for hash in candidates.difference(&named) {
+        if blobs.remove_if_older(*hash, before).await? {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 fn budget() -> u64 {
     let megabytes = std::env::var("SILT_FAMILY_BUDGET_MB").ok().and_then(|mb| mb.parse().ok()).unwrap_or(BUDGET_MB);
     megabytes.saturating_mul(1024 * 1024)
@@ -323,6 +407,180 @@ mod tests {
     use super::*;
     use crate::core::Event;
     use crate::protocol::Request;
+
+    /// A store whose one family's deltas do `ops`, each naming blob `named`
+    /// when told to, with `named` and an unnamed blob stored.
+    async fn store_naming(ops: impl FnOnce(BlobHash) -> Vec<Op>) -> (tempfile::TempDir, Store, BlobHash, BlobHash) {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = Store::open(data.path()).await.expect("opens");
+        let thread = ThreadRecord {
+            id: THREAD,
+            family: FAMILY,
+            repo_root: data.path().to_owned(),
+            repo: "example.com/repo".into(),
+            created_ms: 1,
+            owner: String::new(),
+        };
+        store.create_thread(&thread).await.expect("thread");
+        let named = store.blobs().put(b"named").await.expect("put");
+        let unnamed = store.blobs().put(b"named by nothing").await.expect("put");
+        let mut family = Family::new();
+        let mut log = Vec::new();
+        for op in ops(named) {
+            let delta = family.delta(ActorId(2), THREAD, Author::User, 5, family.thread_head(THREAD), op);
+            let _ = family.apply(delta.clone(), &mut HashMap::new());
+            log.push(delta);
+        }
+        store.append_deltas(FAMILY, &log).await.expect("appends");
+        (data, store, named, unnamed)
+    }
+
+    /// As though the grace had passed since every blob was stored.
+    fn after_grace() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(1)
+    }
+
+    fn session() -> silt_log::SessionRef {
+        silt_log::SessionRef { agent: "claude".into(), id: "s1".into() }
+    }
+
+    /// Sweeps once the grace has passed, and says whether `named` stayed
+    /// and the blob nothing names went.
+    async fn swept(ops: impl FnOnce(BlobHash) -> Vec<Op>) -> bool {
+        let (_data, store, named, unnamed) = store_naming(ops).await;
+        assert_eq!(sweep_blobs(&store, HashSet::new(), after_grace()).await.expect("sweeps"), 1);
+        assert!(!store.blobs().contains(unnamed), "a blob nothing names goes");
+        store.blobs().contains(named)
+    }
+
+    #[tokio::test]
+    async fn a_blob_whose_only_delta_was_purged_goes_once_the_grace_has_passed() {
+        let attach = |blob| vec![Op::Conv(ConvOp::Attachment { session: session(), name: "a.txt".into(), blob })];
+        let (_data, store, named, unnamed) = store_naming(attach).await;
+        assert_eq!(sweep_blobs(&store, HashSet::new(), SystemTime::now() - SWEEP_GRACE).await.expect("sweeps"), 0);
+        assert!(store.blobs().contains(unnamed), "not before the grace has passed");
+        store.replace_deltas(FAMILY, &[]).await.expect("purges");
+        assert_eq!(sweep_blobs(&store, HashSet::new(), after_grace()).await.expect("sweeps"), 2);
+        assert!(!store.blobs().contains(named) && !store.blobs().contains(unnamed));
+    }
+
+    #[tokio::test]
+    async fn a_files_content_stays() {
+        assert!(
+            swept(|blob| vec![Op::Create {
+                kind: silt_crdt::InodeKind::File,
+                parent: silt_crdt::Parent::Root,
+                name: "image.png".into(),
+                content: silt_log::Content::Blob(blob),
+                executable: false,
+            }])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn an_attachment_stays() {
+        assert!(
+            swept(|blob| vec![Op::Conv(ConvOp::Attachment { session: session(), name: "artifact/x/v1/files/a".into(), blob })])
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn translated_lines_stay() {
+        assert!(swept(|lines| vec![Op::Conv(ConvOp::SessionTranslated { session: session(), lines })]).await);
+    }
+
+    #[tokio::test]
+    async fn a_git_bundle_stays() {
+        assert!(swept(|blob| vec![Op::Git(GitOp::Bundle { commits: vec![COMMIT], blob })]).await);
+    }
+
+    #[tokio::test]
+    async fn a_page_asset_stays() {
+        assert!(
+            swept(|blob| vec![Op::Page(silt_log::PageOp::Asset {
+                artifact: silt_types::ArtifactId([1; 6]),
+                asset: "a1".into(),
+                blob,
+                name: "logo.png".into(),
+                media_type: "image/png".into(),
+                size: 5,
+            })])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_conversation_records_media_stays() {
+        let line = |blob: BlobHash| {
+            serde_json::json!({"type": "prompt", "media": [{"stored": {"blob": blob.to_string(), "previews": []}}]}).to_string()
+        };
+        assert!(
+            swept(|blob| vec![Op::Conv(ConvOp::Native {
+                session: session(),
+                file: silt_log::SessionFile::Main,
+                line: line(blob)
+            })])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn an_artifacts_style_and_previews_named_in_its_record_stay() {
+        let record = |blob: BlobHash| {
+            serde_json::json!({"artifact": {"files": {}, "style": blob.to_string(), "previews": [{"blob": blob.to_string()}]}})
+                .to_string()
+        };
+        assert!(
+            swept(|blob| vec![Op::Conv(ConvOp::Native {
+                session: session(),
+                file: silt_log::SessionFile::Subagent("artifacts".into()),
+                line: record(blob),
+            })])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thumbnail_named_in_page_data_stays() {
+        let value = |blob: BlobHash| serde_json::json!({"blob": blob.to_string(), "version": 1}).to_string();
+        assert!(
+            swept(|blob| vec![Op::Page(silt_log::PageOp::Set {
+                artifact: silt_types::ArtifactId([1; 6]),
+                path: "_thumbnail".into(),
+                value: value(blob),
+            })])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blob_not_yet_uploaded_or_refused_or_shown_stays() {
+        let (_data, store, deferred, unnamed) = store_naming(|_| Vec::new()).await;
+        store.blobs().defer_upload(deferred, &FAMILY.to_string()).await.expect("defers");
+        let refused = store.blobs().put(b"too large for the server").await.expect("put");
+        store.blobs().note_refused(refused, "at most 1 MiB").await.expect("notes");
+        let shown = store.blobs().put(b"on a file page").await.expect("put");
+        assert_eq!(sweep_blobs(&store, HashSet::from([shown]), after_grace()).await.expect("sweeps"), 1);
+        assert!(!store.blobs().contains(unnamed));
+        assert!(store.blobs().contains(deferred) && store.blobs().contains(refused) && store.blobs().contains(shown));
+    }
+
+    #[tokio::test]
+    async fn a_blob_stored_again_since_the_sweep_began_stays() {
+        let (_data, store, _, unnamed) = store_naming(|_| Vec::new()).await;
+        let cutoff = SystemTime::now() - Duration::from_secs(1);
+        let old = SystemTime::now() - Duration::from_secs(10);
+        std::fs::File::options()
+            .write(true)
+            .open(store.blobs().file(unnamed).expect("stored"))
+            .and_then(|file| file.set_modified(old))
+            .expect("ages");
+        store.blobs().put(b"named by nothing").await.expect("stored again");
+        assert!(!store.blobs().remove_if_older(unnamed, cutoff).await.expect("looks"));
+        assert!(store.blobs().contains(unnamed));
+    }
 
     #[test]
     fn files_are_swept_once_the_grace_has_passed_since_start_then_now_and_then() {
