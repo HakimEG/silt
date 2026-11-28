@@ -16,7 +16,7 @@ use silt_types::{ActorId, BlobHash, DeviceId, FamilyId, Frontier, GitOid, Thread
 use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
-use crate::disk::{self, Scan, Scanned};
+use crate::disk::{self, Body, Scan, Scanned};
 use crate::homes::Home;
 use crate::lifecycle::Lifecycle;
 use crate::load::{self, Loaded};
@@ -2048,7 +2048,7 @@ impl Core {
             let from = &from;
             let (scan_root, scan_path, blobs) = (root.clone(), to.clone(), self.store.blobs().clone());
             let scanned =
-                self.answering_views(tokio::task::spawn_blocking(move || disk::scan(&scan_root, &scan_path, None, &blobs)));
+                self.answering_views(tokio::task::spawn_blocking(move || disk::scan(&scan_root, &scan_path, None, None, &blobs)));
             // Changed again since it was hashed: recorded as a delete and a
             // new file instead, by `ingest_files`.
             let Ok(Ok(Scan::Found(scanned))) = scanned.await else {
@@ -2187,10 +2187,20 @@ impl Core {
             return Vec::new();
         };
         let (root, entries, blobs) = (checkout.record.path.clone(), checkout.bridge.entries(), self.store.blobs().clone());
+        // A file the thread still has as git has it is compared with git's
+        // blob, so an unchanged one that isn't text isn't stored again.
+        let view = self.families.get(&checkout.family).map(|family| (family.thread_view(checkout.record.thread), family));
+        let git_base = |path: &str| {
+            let (view, family) = view.as_ref()?;
+            match family.file(*view.paths().get(path)?)? {
+                silt_log::FileView::GitText(oid) => Some(oid),
+                _ => None,
+            }
+        };
         let looking = paths.into_iter().map(|path| {
-            let (root, blobs, entry) = (root.clone(), blobs.clone(), entries.get(&path).cloned());
+            let (root, blobs, entry, git) = (root.clone(), blobs.clone(), entries.get(&path).cloned(), git_base(&path));
             move || {
-                let scan = look(&root, &path, entry.as_ref(), &blobs);
+                let scan = look(&root, &path, entry.as_ref(), git, &blobs);
                 (path, entry, scan)
             }
         });
@@ -2253,11 +2263,20 @@ impl Core {
         let in_family =
             || self.families.get(&family_id).is_some_and(|family| family.thread_view(thread).paths().contains_key(path));
         let disk_file = match scan {
-            Scan::Known => return Ok(()),
+            Scan::Known { size, mtime_ns } => {
+                let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
+                if checkout.bridge.refresh(path, size, mtime_ns) {
+                    batch.paths.push(path.to_owned());
+                }
+                return Ok(());
+            }
             Scan::Absent if entry.is_none() && !in_family() => return Ok(()),
             Scan::Absent => None,
             Scan::Found(scanned) => {
-                batch.bytes += scanned.text.as_ref().map_or(0, Vec::len);
+                batch.bytes += match &scanned.body {
+                    Body::Text(text) => text.len(),
+                    Body::Stored | Body::Git(_) => 0,
+                };
                 Some(self.disk_file(checkout_id, path, scanned).await?)
             }
         };
@@ -2329,15 +2348,16 @@ impl Core {
     }
 
     async fn disk_file(&self, checkout: CheckoutId, path: &str, scanned: Scanned) -> Result<DiskFile, CoreError> {
-        let content = match &scanned.text {
-            Some(bytes) => {
+        let content = match &scanned.body {
+            Body::Text(bytes) => {
                 let clean = self.checkout(checkout)?.repo.filters()?.to_git(path, bytes)?;
                 match String::from_utf8(clean) {
                     Ok(text) => DiskContent::Text(text),
                     Err(error) => DiskContent::Blob(self.store.blobs().put(error.as_bytes()).await?),
                 }
             }
-            None => DiskContent::Blob(scanned.hash),
+            Body::Stored => DiskContent::Blob(scanned.hash),
+            Body::Git(oid) => DiskContent::GitBlob(*oid),
         };
         let checkout = self.checkout(checkout)?;
         let executable = if checkout.repo.tracks_file_mode() {
@@ -3359,15 +3379,21 @@ fn on_blocking_threads<T: Send + 'static>(
 /// What capture finds at `path`, on a blocking thread: a file of the same
 /// size and modification time as recorded is unchanged, without reading
 /// it, which a rescan would do for every file.
-fn look(root: &Path, path: &str, entry: Option<&DiskEntry>, blobs: &silt_store::BlobStore) -> std::io::Result<Scan> {
+fn look(
+    root: &Path,
+    path: &str,
+    entry: Option<&DiskEntry>,
+    git: Option<GitOid>,
+    blobs: &silt_store::BlobStore,
+) -> std::io::Result<Scan> {
     if let (Some(entry), Some((size, mtime_ns, _))) = (entry, disk::stat(root, path).ok().flatten())
         && entry.size == size
         && entry.mtime_ns == mtime_ns
         && settled(mtime_ns, now_ms())
     {
-        return Ok(Scan::Known);
+        return Ok(Scan::Known { size, mtime_ns });
     }
-    disk::scan(root, path, entry.map(|entry| entry.hash), blobs)
+    disk::scan(root, path, entry.map(|entry| entry.hash), git, blobs)
 }
 
 /// Files staged at most, and text bytes, before a batch is stored.
@@ -3795,6 +3821,60 @@ mod tests {
         let longest = waits.iter().max().copied().unwrap_or_default();
         assert!(waits.len() > 1, "views were answered while the file was read");
         assert!(longest < took / 2, "a view waited {longest:?} of the {took:?} capture took");
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid"])
+            .args(args)
+            .current_dir(dir)
+            .status();
+        assert!(status.expect("git").success(), "git {args:?}");
+    }
+
+    #[tokio::test]
+    async fn unchanged_files_git_has_are_neither_stored_nor_recorded_and_a_touch_is_noted() {
+        let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        let logo: Vec<u8> = (0..4096u32).map(|n| (n % 7) as u8).collect();
+        std::fs::write(repo.path().join("logo.png"), &logo).expect("writes");
+        let long = "a line of a long generated file\n".repeat(silt_checkout::TEXT_LIMIT / 32 + 1024);
+        std::fs::write(repo.path().join("schema.sql"), &long).expect("writes");
+        std::fs::write(repo.path().join("README.md"), "hello\n").expect("writes");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "assets"]);
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let created = core.create_thread(repo.path(), false, true, None).await.expect("captures");
+
+        assert!(core.store.blobs().list().await.expect("lists").is_empty(), "git's copies aren't stored again");
+        let family = core.families.get(&created.family).expect("held");
+        let changed: Vec<_> =
+            family.log().iter().filter(|delta| matches!(delta.op, Op::SetContent { .. } | Op::Text { .. })).collect();
+        assert!(changed.is_empty(), "nothing is recorded as changed: {changed:?}");
+        let view = family.thread_view(created.thread);
+        for path in ["logo.png", "schema.sql"] {
+            assert!(matches!(family.file(view.paths()[path]), Some(silt_log::FileView::GitText(_))), "{path} is git's");
+        }
+
+        // Touched, its bytes as they were: noted, so the next look doesn't read it.
+        let touched = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for path in ["logo.png", "schema.sql"] {
+            let file = std::fs::File::options().write(true).open(repo.path().join(path)).expect("opens");
+            file.set_modified(touched).expect("touches");
+        }
+        core.rescan(created.checkout_id).await.expect("rescans");
+        let checkout = core.checkout(created.checkout_id).expect("held");
+        let stored = core.store.disk_files(created.checkout_id).await.expect("reads");
+        for path in ["logo.png", "schema.sql"] {
+            let mtime_ns = silt_git::mtime_ns(&std::fs::metadata(repo.path().join(path)).expect("stats"));
+            assert_eq!(checkout.bridge.entries()[path].mtime_ns, mtime_ns, "{path}'s record has its new time");
+            assert_eq!(stored[path].mtime_ns, mtime_ns, "and so does the store's");
+        }
+        let family = core.families.get(&created.family).expect("held");
+        assert!(!family.log().iter().any(|delta| matches!(delta.op, Op::SetContent { .. } | Op::Text { .. })));
+        assert!(core.store.blobs().list().await.expect("lists").is_empty());
     }
 
     #[test]
