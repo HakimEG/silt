@@ -23,7 +23,7 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0015](0015-secret-overlay.md) | Secret redaction with a local overlay | accepted; amended by 0016, 0017, 0019, 0123 |
 | [0016](0016-untrusted-peer-content.md) | Content from other people is untrusted input | accepted; amended by 0017, 0019, 0045 |
 | [0017](0017-acp-agents-only.md) | ACP agents only, no native harness | accepted; amended by 0092, 0093 |
-| [0018](0018-daemon-optional-capture.md) | Capture works without the daemon | accepted; amended by 0034, 0036, 0089, 0128, 0140 |
+| [0018](0018-daemon-optional-capture.md) | Capture works without the daemon | accepted; amended by 0034, 0036, 0089, 0128, 0143 |
 | [0019](0019-redact-to-gits-threat-model.md) | Redact to git's threat model | accepted; amended by 0060 |
 | [0020](0020-next-generation-web-ui.md) | The next-generation web UI | accepted; amended by 0039, 0041 |
 | [0021](0021-browser-event-bus.md) | The browser event bus | accepted; amended by 0101, 0127 |
@@ -133,7 +133,7 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0125](0125-antigravity-resumes-from-its-own-store.md) | Antigravity CLI resumes from its own store, and starts primed elsewhere | accepted |
 | [0126](0126-budgets-for-a-github-actions-runner.md) | Budgets for a GitHub Actions runner | accepted |
 | [0127](0127-switching-threads-waits-for-nothing-else.md) | Switching threads waits for nothing else | accepted; amended by 0128 |
-| [0128](0128-a-pages-views-go-ahead-of-an-agents-capture.md) | A page's views go ahead of an agent's capture | accepted; amended by 0140 |
+| [0128](0128-a-pages-views-go-ahead-of-an-agents-capture.md) | A page's views go ahead of an agent's capture | accepted; amended by 0143 |
 | [0129](0129-nightly-releases-and-three-channels.md) | Nightly releases, and three channels: stable, nightly and dev | accepted |
 | [0130](0130-the-whole-gate-on-every-pull-request.md) | The whole gate on every pull request | accepted |
 | [0131](0131-the-gate-runs-on-the-pull-request.md) | The gate runs on the pull request | accepted; amended by 0139 |
@@ -145,4 +145,4 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0137](0137-agents-memory-follows-the-person.md) | Agents' memory follows the person, across agents and machines | accepted |
 | [0138](0138-enter-steers-mid-turn.md) | ⏎ steers mid-turn | accepted |
 | [0139](0139-macos-and-windows-ci-advisory-at-first.md) | macOS and Windows CI, advisory at first | accepted |
-| [0140](0140-capture-reads-files-off-the-core.md) | Capture reads files off the core, in batches | accepted |
+| [0143](0143-capture-reads-files-off-the-core.md) | Capture reads files off the core, in batches | accepted |
