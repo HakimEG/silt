@@ -301,6 +301,14 @@ pub fn merge_request(details: &MrDetails) -> String {
         for conflict in &details.conflicts {
             let _ = writeln!(out, "  ! {conflict}");
         }
+        for binary in &details.binary_conflicts {
+            let side = match binary.kept {
+                Some(silt_daemon::protocol::MrSide::Fork) => "the fork's",
+                Some(silt_daemon::protocol::MrSide::Target) => "the target's",
+                None => continue,
+            };
+            let _ = writeln!(out, "  {}: the merge kept {side}", binary.path);
+        }
     }
     out.push_str("\n── changes ──\n");
     out.push_str(&details.diff);

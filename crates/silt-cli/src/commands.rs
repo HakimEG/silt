@@ -13,7 +13,7 @@ use silt_daemon::client;
 use silt_daemon::paths;
 use silt_daemon::protocol::{
     AgentStart, BlameLine, CommentOn, CommentView, DaemonBuild, DaemonStatus, HistoryPage, HookReply, ImportCandidate,
-    ImportedThread, InFlight, Mount, MrDetails, MrSummary, Pulled, Request, Response, Resumed, Reverted, SearchFilters,
+    ImportedThread, InFlight, Mount, MrDetails, MrSide, MrSummary, Pulled, Request, Response, Resumed, Reverted, SearchFilters,
     SearchResult, Sent, SessionStarted, ShowLine, ThreadSummary,
 };
 use silt_git::conventions::{self as project, LinkOutcome, PrepareOutcome};
@@ -249,7 +249,15 @@ pub fn daemon_run() -> Result<(), Exn<CliError>> {
     std::thread::Builder::new()
         .name("silt-daemon".into())
         .stack_size(DAEMON_STACK)
-        .spawn(move || runtime.block_on(silt_daemon::run(&paths::data_dir(), &paths::socket_path())))
+        .spawn(move || {
+            let ran = runtime.block_on(silt_daemon::run(&paths::data_dir(), &paths::socket_path()));
+            // The daemon's lock is held until the process exits, and dropping
+            // the runtime would wait on every blocking task still running, such
+            // as an agent's CLI listing its sessions offline: `silt daemon stop`
+            // would wait on them too, and no daemon could start meanwhile.
+            runtime.shutdown_timeout(SHUTDOWN_GRACE);
+            ran
+        })
         .or_raise(|| CliError("cannot start the Silt daemon's thread".into()))?
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -257,6 +265,9 @@ pub fn daemon_run() -> Result<(), Exn<CliError>> {
 }
 
 const DAEMON_STACK: usize = 8 << 20;
+
+/// How long a stopping daemon waits on the blocking work it left running.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 pub fn daemon_stop() -> Result<(), Exn<CliError>> {
     if !is_running() && silt_daemon::holds_lock(&paths::data_dir()) {
@@ -1214,9 +1225,9 @@ pub fn mr_show(mr: &str, hide: Hide) -> Result<(), Exn<CliError>> {
     Ok(())
 }
 
-pub fn mr_approve(mr: &str) -> Result<(), Exn<CliError>> {
+pub fn mr_approve(mr: &str, keep: std::collections::BTreeMap<String, MrSide>) -> Result<(), Exn<CliError>> {
     ensure_daemon()?;
-    let approved: MrSummary = call(&Request::MrApprove { mr: mr.into() })?;
+    let approved: MrSummary = call(&Request::MrApprove { mr: mr.into(), keep })?;
     println!("merged {} into thread {}", approved.id, short(&approved.target));
     Ok(())
 }

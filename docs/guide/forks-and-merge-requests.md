@@ -50,6 +50,14 @@ silt mr show <mr>
 
 `silt mr show` gives the summary, the diff since the fork, the fork's conversation, and conflict hints: lines that both threads changed. Silt merges them anyway; the hints say where to look. The web UI's merge request page shows the same, with the change guide. With `--hide-git`, or **Hide git's changes** on the page, the diff leaves out what git rewrote in the fork, such as a pull of the target. With `--hide-others`, or **Hide other agents' changes**, it leaves out the edits of other agents that worked in the fork's clone at the same time.
 
+A binary file, such as an image, that both threads changed can't be merged, so it's a conflict of its own: the merge keeps one side whole. The page lists each one with both sides' sizes, and you pick **Fork's** or **Target's** before **Approve and merge**. On the command line, name the side for each with `--keep`:
+
+```sh
+silt mr approve <mr> --keep assets/logo.png=fork
+```
+
+Once merged, the request says which side it kept.
+
 In the web UI, tick each file as **Seen** once you've read it. The count shows how much is left. Your ticks follow you to your other machines, and a file that changes afterwards shows as unseen again.
 
 Then decide:

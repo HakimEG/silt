@@ -175,7 +175,7 @@ async fn fork_family(home: &Home, root: &Path) -> Result<(), Exn<BenchError>> {
                 summary: Some(format!("Adds fork{index}")),
             };
             let request: MrSummary = decode(home.request(&opened)?)?;
-            home.request(&Request::MrApprove { mr: request.id })?;
+            home.request(&Request::MrApprove { mr: request.id, keep: Default::default() })?;
         } else {
             pulling.push(forked);
         }
@@ -248,7 +248,7 @@ fn cpu_share(pid: u32, over: Duration) -> Result<f64, Exn<BenchError>> {
 /// CPU time the process's threads have run, in nanoseconds. Clock ticks of
 /// `/proc/<pid>/stat` are 10 ms, a tenth of the whole budget over its
 /// window, so each thread's `schedstat` is summed instead.
-fn cpu_ns(pid: u32) -> Result<u64, Exn<BenchError>> {
+pub(super) fn cpu_ns(pid: u32) -> Result<u64, Exn<BenchError>> {
     let failed = || BenchError("cannot read the daemon's CPU time".into());
     let mut total = 0;
     for task in fs::read_dir(format!("/proc/{pid}/task")).or_raise(failed)? {
