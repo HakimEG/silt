@@ -54,6 +54,7 @@ pub enum Content {
   ```
   `LogError::MissingBase` takes a `Base`. A refused text delta leaves a `TextBlob` file as it found it, as it does a `GitText` one.
 - **A file replaced with new text** (binary to text, or text that can't be diffed) is a `SetContent { TextBlob }` rather than `SetContent { Empty }` and an `Insert`.
+- **A pulling machine fetches a missing base before the edits on it.** On pull (`apply_remote`) and on resume, a text delta whose file is a `TextBlob` this machine doesn't hold has its base fetched from the server first. The pull doesn't stop at that delta. A text base always goes before its delta on push, so the server has it whenever it has the edit. If the fetch fails, the pull stops there and retries, as for any failed pull, rather than skipping the delta.
 - **Text bases are never evicted** (see "Local blobs"), as every replay of the log may need them.
 - `SNAPSHOT_FORMAT` goes from 6 to 7. Snapshots in format 6 still decode, since the new variants are last. The new number keeps an older build from reading a newer snapshot.
 
@@ -88,6 +89,7 @@ The server keeps every version it received (#336 adds retention). So "not kept" 
 - **A managed checkout holds what's recorded.** Text and blobs are written as today, cloned from the store or from the adopted file where the volume allows, and copied otherwise.
 - **`Unrecorded` files aren't written**, since there's no content to write. The checkout records no entry for them. A file this checkout never wrote is missing, not deleted (`reconcile` already treats it so), so its absence never becomes a `Delete`.
 - **A blob not on this machine** is fetched in the background, streamed, as PR #341 does. When the server doesn't have it (held back, refused, not kept), the file is left as it is on disk and the thread shows why.
+- **A `TextBlob` is never written without its base.** A checkout writes it only from the base text, through git's smudge filter, as it does `GitText`. Until the base arrives, the write waits, parked like a missing blob's, and the file is left as it is on disk. It is never written empty or as raw stored bytes.
 - **Writes still go through `is_writable`** (ADR 0016).
 
 ### Local blobs are a cache
