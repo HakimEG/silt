@@ -9,6 +9,7 @@ mod moves;
 mod notes;
 mod remote;
 mod untracked;
+mod watching;
 
 use std::cell::Cell;
 use std::collections::HashSet;
