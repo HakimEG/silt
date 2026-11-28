@@ -163,8 +163,6 @@ pub enum CoreError {
     Bridge(#[from] silt_checkout::BridgeError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("could not watch the checkout")]
-    Watch(#[from] notify::Error),
     #[error("could not {doing} on the server")]
     Server {
         doing: &'static str,
@@ -1762,17 +1760,25 @@ impl Core {
                 warn!(%error, session = id, "could not read the session transcript");
             }
         }
-        for checkout in self.checkouts.values().filter(|checkout| {
-            checkout._watched.as_ref().is_some_and(Watched::needs_rescan)
-                && !self.left_alone(&checkout.record)
-                && !self.recorded_elsewhere(checkout.record.thread)
-        }) {
-            let _ = self.events.send(Event::Changed {
-                checkout: checkout.record.id,
-                paths: vec![checkout.record.path.clone()],
-                noticed: Instant::now(),
-                settled: false,
-            });
+        let watched: Vec<CheckoutId> = self
+            .checkouts
+            .values()
+            .filter(|checkout| !self.left_alone(&checkout.record) && !self.recorded_elsewhere(checkout.record.thread))
+            .map(|checkout| checkout.record.id)
+            .collect();
+        let now = Instant::now();
+        for id in watched {
+            let Some(checkout) = self.checkouts.get_mut(&id) else {
+                continue;
+            };
+            if checkout._watched.as_mut().is_some_and(|watched| watched.rescan_due(now)) {
+                let _ = self.events.send(Event::Changed {
+                    checkout: id,
+                    paths: vec![checkout.record.path.clone()],
+                    noticed: now,
+                    settled: false,
+                });
+            }
         }
         self.keep_memory().await;
     }
@@ -1854,12 +1860,9 @@ impl Core {
             return;
         }
         let bus = self.bus.clone();
-        match self.watchers.watch(&dir, move |_| {
+        self.themes_watch = Some(self.watchers.watch(&dir, move |_| {
             let _ = bus.send(crate::protocol::BusEvent::Appearance);
-        }) {
-            Ok(watched) => self.themes_watch = Some(watched),
-            Err(error) => warn!("not watching {}: {error}", dir.display()),
-        }
+        }));
     }
 
     pub(crate) fn start_checkout(
@@ -1875,7 +1878,7 @@ impl Core {
         let events = self.events.clone();
         let watched = self.watchers.watch(&path, move |paths| {
             let _ = events.send(Event::Changed { checkout: id, paths, noticed: Instant::now(), settled: false });
-        })?;
+        });
         self.checkouts.get_mut(&id).expect("just held")._watched = Some(watched);
         Ok(())
     }
