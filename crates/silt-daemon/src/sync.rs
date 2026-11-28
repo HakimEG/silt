@@ -568,6 +568,11 @@ impl Core {
             if !self.families.knows(&info.family) {
                 self.families.raw_entry(info.family);
             }
+            // Another machine's memory thread, which a store here may need
+            // to move to.
+            if silt_types::is_memory(&record.repo) {
+                self.memory_threads.wake();
+            }
             self.threads.insert(info.id, record);
         }
         if before.is_some_and(|before| self.listed_state() != before) {
