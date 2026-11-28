@@ -8,6 +8,7 @@ use silt_agents::{Entry, Transcripts};
 use silt_crdt::{InodeId, VersionVector};
 use silt_log::{Author, Content, ConvOp, Delta, Family, FileView, HistorySource, MergeRequest, MrOp, MrStatus, Op, ThreadState};
 use silt_proto::Visibility;
+use silt_store::CheckoutId;
 use silt_types::{BlobHash, DeltaId, FamilyId, Frontier, ThreadId};
 use similar::{DiffTag, TextDiff};
 use tracing::warn;
@@ -207,6 +208,7 @@ impl Core {
     ) -> Result<MrSummary, CoreError> {
         let thread = self.thread_at(selector, cwd)?;
         self.ensure_writer(thread)?;
+        self.take_in_disk(thread).await?;
         let (family_id, family) = self.loaded_family(thread)?;
         let target = family.thread(thread).and_then(ThreadState::forked_from).ok_or_else(|| {
             CoreError::Invalid(format!("thread {} is not a fork; merge requests go from a fork to its source", thread.short()))
@@ -235,6 +237,19 @@ impl Core {
             .find(|request| request.id == delta.span.first())
             .expect("just opened");
         Ok(self.request_summary(family_id, &request))
+    }
+
+    /// Records what's on disk in `thread`'s checkouts here now, so a request
+    /// is opened or merged as the person sees the files, even before
+    /// capture has taken in what they just saved: a binary saved before a
+    /// text file can be taken in after it.
+    async fn take_in_disk(&mut self, thread: ThreadId) -> Result<(), CoreError> {
+        let checkouts: Vec<CheckoutId> =
+            self.checkouts.iter().filter(|(_, checkout)| checkout.record.thread == thread).map(|(id, _)| *id).collect();
+        for checkout in checkouts {
+            self.rescan(checkout).await?;
+        }
+        Ok(())
     }
 
     /// Merge requests involving `selector`'s thread, or all of them.
@@ -378,6 +393,7 @@ impl Core {
     /// target, and tells the target's agent.
     pub(crate) async fn mr_approve(&mut self, selector: &str, keep: &BTreeMap<String, MrSide>) -> Result<MrSummary, CoreError> {
         let (family_id, request) = self.open_request(selector)?;
+        self.take_in_disk(request.target).await?;
         let picks = {
             let (_, _, ours, theirs) = self.request_sides(family_id, &request);
             picked_sides(&binary_conflicts(&ours, &theirs), keep)?
