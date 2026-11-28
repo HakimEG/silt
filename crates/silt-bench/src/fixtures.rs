@@ -190,7 +190,9 @@ pub fn sparse_folder(folder: &Path, shape: &TreeShape) -> io::Result<()> {
     fs::create_dir_all(folder.join("data"))?;
     for index in 0..shape.sparse_files {
         let mut file = fs::File::create(folder.join(format!("data/level{index}.pak")))?;
-        file.write_all(b"PAK\0\x01\x02\x03\x04")?;
+        // Each its own bytes, as the store would keep one copy of the same.
+        file.write_all(b"PAK\0")?;
+        file.write_all(&(index as u64).to_le_bytes())?;
         file.set_len(shape.sparse_bytes)?;
         std::io::Seek::seek(&mut file, io::SeekFrom::End(-8))?;
         file.write_all(b"\0END\xff\xfe\xfd\xfc")?;

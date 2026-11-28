@@ -92,7 +92,9 @@ fn measure(silt: &Path, root: &Path, tree: &Path, names: &Names) -> Result<Vec<(
     };
     match client::send(&home.socket(), &request, Some(START_TIMEOUT)) {
         Ok(silt_daemon::protocol::Response::Ok { .. }) => {}
-        Ok(silt_daemon::protocol::Response::Error { message }) => return Err(fail(format!("StartSession was refused: {message}"))),
+        Ok(silt_daemon::protocol::Response::Error { message }) => {
+            return Err(fail(format!("StartSession was refused: {message}")));
+        }
         Err(error) => return Err(fail(format!("StartSession went unanswered: {error}"))),
     }
     let started = start.elapsed();
@@ -104,20 +106,12 @@ fn measure(silt: &Path, root: &Path, tree: &Path, names: &Names) -> Result<Vec<(
 
     #[expect(clippy::cast_precision_loss, reason = "a ratio of sizes")]
     let share = added as f64 / size.max(1) as f64;
-    let mut measured = vec![
-        (names.start, Measured::Time(started)),
-        (names.memory, Measured::Bytes(peak)),
-        (names.disk, Measured::Ratio(share)),
-    ];
+    let mut measured =
+        vec![(names.start, Measured::Time(started)), (names.memory, Measured::Bytes(peak)), (names.disk, Measured::Ratio(share))];
     if let Some(waited) = waited {
         measured.push((names.view, Measured::Time(waited)));
     }
-    eprintln!(
-        "silt-bench: {} of {} took {} more in the data dir",
-        tree.display(),
-        Measured::Bytes(size),
-        Measured::Bytes(added)
-    );
+    eprintln!("silt-bench: {} of {} took {} more in the data dir", tree.display(), Measured::Bytes(size), Measured::Bytes(added));
     Ok(measured)
 }
 
@@ -152,8 +146,9 @@ impl Views {
     }
 }
 
-/// Waits until the daemon uses next to no CPU and writes nothing more to
-/// its data dir, for a few windows in a row.
+/// Waits until the daemon uses under a quarter of a core and writes nothing
+/// more to its data dir, for a few windows in a row. Not next to none, as
+/// it answers the thread list every few milliseconds meanwhile.
 fn settle(daemon: &Daemon, data: &Path) -> Result<(), Exn<BenchError>> {
     let deadline = Instant::now() + SETTLE_TIMEOUT;
     let mut quiet = 0;
@@ -163,7 +158,7 @@ fn settle(daemon: &Daemon, data: &Path) -> Result<(), Exn<BenchError>> {
         std::thread::sleep(SETTLE_WINDOW);
         let busy = Duration::from_nanos(cpu_ns(daemon.pid())?.saturating_sub(ran));
         let now = allocated(data)?;
-        quiet = if busy < SETTLE_WINDOW / 20 && now == stored { quiet + 1 } else { 0 };
+        quiet = if busy < SETTLE_WINDOW / 4 && now == stored { quiet + 1 } else { 0 };
         stored = now;
         if quiet == QUIET_WINDOWS {
             return Ok(());
@@ -174,8 +169,8 @@ fn settle(daemon: &Daemon, data: &Path) -> Result<(), Exn<BenchError>> {
 
 /// The most memory the process has held at once, from its high-water mark.
 fn peak_memory(pid: u32) -> Result<u64, Exn<BenchError>> {
-    let status = fs::read_to_string(format!("/proc/{pid}/status"))
-        .or_raise(|| BenchError("cannot read the daemon's memory".into()))?;
+    let status =
+        fs::read_to_string(format!("/proc/{pid}/status")).or_raise(|| BenchError("cannot read the daemon's memory".into()))?;
     let kib = status
         .lines()
         .find_map(|line| line.strip_prefix("VmHWM:"))

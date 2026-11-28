@@ -25,7 +25,12 @@ impl Limit {
             Self::Time(limit) => Self::Time(limit.mul_f64(factor)),
             Self::Ratio(limit) => Self::Ratio(limit * factor),
             Self::CoreShare(limit) => Self::CoreShare(limit * factor),
-            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "a size raised by a percentage")]
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss,
+                reason = "a size raised by a percentage"
+            )]
             Self::Bytes(limit) => Self::Bytes((limit as f64 * factor) as u64),
             Self::Described(text) => Self::Described(text),
         }
@@ -144,7 +149,7 @@ pub const FOLDER_MEMORY: &str = "tree.folder.memory";
 pub const FOLDER_DISK: &str = "tree.folder.disk";
 pub const FOLDER_VIEW: &str = "tree.folder.view";
 
-/// What turns the large working trees' budgets enforced (ADR 0140).
+/// What turns the large working trees' budgets enforced (ADR 0145).
 const TREES_FIXED: &str = "until the stage 1 fixes of #324 land";
 const MIB: u64 = 1 << 20;
 
