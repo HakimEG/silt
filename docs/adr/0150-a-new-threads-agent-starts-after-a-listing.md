@@ -1,4 +1,4 @@
-# 0148: A new thread's agent starts after a listing
+# 0150: A new thread's agent starts after a listing
 
 - Status: accepted
 - Date: 2026-11-28
