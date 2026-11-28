@@ -27,6 +27,10 @@ impl Repo {
     /// in the source. A finished checkout of `id` is returned as it is; what
     /// an interrupted attempt left is cleared and made again.
     pub fn create_managed_checkout(&self, id: &str, base: GitOid, path: Option<PathBuf>) -> Result<ManagedCheckout, GitError> {
+        // Its files are all untracked, so a checkout would hold none of them.
+        if self.is_folder() {
+            return Err(GitError::FolderOnly { path: self.root().to_owned() });
+        }
         let common_dir = self.common_dir();
         let path = path.unwrap_or_else(|| self.managed_checkout_path(id));
         let git_dir = self.managed_git_dir(id);
