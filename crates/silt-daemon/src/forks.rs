@@ -1,19 +1,19 @@
 //! Pulls, merge requests and visibility (ADR 0010). Forking itself shares
 //! its checkout and session restore with resume, in `resume.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use silt_agents::{Entry, Transcripts};
-use silt_crdt::VersionVector;
-use silt_log::{Author, ConvOp, Delta, Family, HistorySource, MergeRequest, MrOp, MrStatus, Op, ThreadState};
+use silt_crdt::{InodeId, VersionVector};
+use silt_log::{Author, Content, ConvOp, Delta, Family, FileView, HistorySource, MergeRequest, MrOp, MrStatus, Op, ThreadState};
 use silt_proto::Visibility;
-use silt_types::{DeltaId, FamilyId, Frontier, ThreadId};
+use silt_types::{BlobHash, DeltaId, FamilyId, Frontier, ThreadId};
 use similar::{DiffTag, TextDiff};
 use tracing::warn;
 
 use crate::core::{CanonicalCwd, Core, CoreError, now_ms, touched_inode};
-use crate::protocol::{MrDetails, MrFile, MrGuide, MrSummary, Pulled};
+use crate::protocol::{BinaryConflict, MrDetails, MrFile, MrGuide, MrSide, MrSummary, Pulled};
 use crate::transcripts::native_entries;
 use crate::views::FileChange;
 
@@ -291,18 +291,46 @@ impl Core {
         }
     }
 
-    pub(crate) fn mr_show(&self, selector: &str, hide: silt_log::Hide) -> Result<MrDetails, CoreError> {
-        let (family_id, request) = self.find_mr(selector)?;
+    /// How the target and the request each changed the files since their
+    /// merge base: the base, what's offered, and both sides' changes.
+    fn request_sides(
+        &self,
+        family_id: FamilyId,
+        request: &MergeRequest,
+    ) -> (VersionVector, VersionVector, Vec<FileChange>, Vec<FileChange>) {
         let family = &self.families[&family_id];
         let graph = family.graph();
         let offered = graph.version_vector(&Frontier::single(request.id));
         // A merged request shows what it brought, against the target as it was before.
         let target =
-            graph.version_vector(&target_before_merge(family, &request).unwrap_or_else(|| family.thread_head(request.target)));
+            graph.version_vector(&target_before_merge(family, request).unwrap_or_else(|| family.thread_head(request.target)));
         let base = offered.intersection(&target);
         let ours = self.changes(family_id, &base, &target);
         let theirs = self.changes(family_id, &base, &offered);
+        (base, offered, ours, theirs)
+    }
+
+    /// A side's content's size in bytes, unless it's a blob this machine lacks.
+    fn content_size(&self, change: &FileChange) -> Option<u64> {
+        match change.new_blob {
+            Some(hash) => std::fs::metadata(self.store.blobs().file(hash)?).ok().map(|meta| meta.len()),
+            None => Some(change.new_text.len() as u64),
+        }
+    }
+
+    pub(crate) fn mr_show(&self, selector: &str, hide: silt_log::Hide) -> Result<MrDetails, CoreError> {
+        let (family_id, request) = self.find_mr(selector)?;
+        let family = &self.families[&family_id];
+        let (base, offered, ours, theirs) = self.request_sides(family_id, &request);
         let conflicts = conflicts(&ours, &theirs);
+        let binary_conflicts = binary_conflicts(&ours, &theirs)
+            .into_iter()
+            .map(|(ours, theirs)| BinaryConflict {
+                path: theirs.path().to_owned(),
+                fork_size: self.content_size(theirs),
+                target_size: self.content_size(ours),
+            })
+            .collect();
         let mr = request.id.to_string();
         // Seen marks keep to the files as they are, git's edits and all.
         let shown = if hide.any() { self.changes_hiding(family_id, &base, &offered, hide) } else { theirs.clone() };
@@ -328,6 +356,7 @@ impl Core {
             conversation,
             files,
             guide: request.guide.clone().map(|(text, by)| MrGuide { text, by }),
+            binary_conflicts,
         })
     }
 
@@ -342,14 +371,34 @@ impl Core {
 
     /// Merges a merge request into its target on the device that holds the
     /// target, and tells the target's agent.
-    pub(crate) async fn mr_approve(&mut self, selector: &str) -> Result<MrSummary, CoreError> {
+    pub(crate) async fn mr_approve(&mut self, selector: &str, keep: &BTreeMap<String, MrSide>) -> Result<MrSummary, CoreError> {
         let (family_id, request) = self.open_request(selector)?;
+        let picks = {
+            let (_, _, ours, theirs) = self.request_sides(family_id, &request);
+            picked_sides(&binary_conflicts(&ours, &theirs), keep)?
+        };
         let family = &self.families[&family_id];
         let head = family.thread_head(request.target);
         let before = family.graph().version_vector(&head);
         let parents: Frontier = head.ids().iter().copied().chain([request.id]).collect();
         let merge = Op::Merge { from: request.fork, mr: Some(request.id) };
         self.append_op(family_id, request.target, parents, merge).await?;
+        for (inode, wanted) in picks {
+            let family = &self.families[&family_id];
+            let head = family.thread_head(request.target);
+            let now = family.file_at(inode, &family.graph().version_vector(&head));
+            let content = match wanted {
+                Picked::Blob(hash) if now != Some(FileView::Blob(hash)) => Content::Blob(hash),
+                // Content can only be set whole as a blob, so text kept
+                // over a binary is stored as one.
+                Picked::Text(text) if now != Some(FileView::Text(text.clone())) => {
+                    Content::Blob(self.store.blobs().put(text.as_bytes()).await?)
+                }
+                _ => continue,
+            };
+            // Written after both sides, so it wins over either.
+            self.append_op(family_id, request.target, head, Op::SetContent { inode, content }).await?;
+        }
         let head = self.families[&family_id].thread_head(request.target);
         self.append_op(family_id, request.target, head, Op::Mr(MrOp::Approved { mr: request.id })).await?;
         let merged =
@@ -545,13 +594,20 @@ fn files_note(files: &[String]) -> String {
     }
 }
 
-/// Where both sides changed the same lines of a file since the merge base.
+/// Where both sides changed the same lines of a file since the merge base,
+/// and the files stored whole that both changed to different content.
 fn conflicts(ours: &[FileChange], theirs: &[FileChange]) -> Vec<String> {
     let mut conflicts = Vec::new();
     for change in theirs {
-        let Some(other) = ours.iter().find(|other| other.inode.is_some() && other.inode == change.inode) else {
+        let Some(other) = counterpart(ours, change) else {
             continue;
         };
+        if change.binary || other.binary {
+            if content_of(change).is_some() && content_of(other).is_some() && content_of(change) != content_of(other) {
+                conflicts.push(format!("{}: both changed this binary file; approving keeps the side you pick", change.path()));
+            }
+            continue;
+        }
         for (start, end) in overlapping_lines(&change.old_text, &other.new_text, &change.new_text) {
             conflicts.push(format!(
                 "{}: both changed lines {}-{} of the merge base",
@@ -562,6 +618,74 @@ fn conflicts(ours: &[FileChange], theirs: &[FileChange]) -> Vec<String> {
         }
     }
     conflicts
+}
+
+/// The target's change to the file `change` changes.
+fn counterpart<'a>(ours: &'a [FileChange], change: &FileChange) -> Option<&'a FileChange> {
+    ours.iter().find(|other| other.inode.is_some() && other.inode == change.inode)
+}
+
+/// What a change leaves the file holding, or none when it deletes it.
+fn content_of(change: &FileChange) -> Option<(Option<BlobHash>, &str)> {
+    change.new_path.as_ref().map(|_| (change.new_blob, change.new_text.as_str()))
+}
+
+/// Files stored whole on either side that both sides changed to different
+/// content since the merge base, each as the target's and the request's
+/// change. Such content can't be merged, so one side is kept.
+fn binary_conflicts<'a>(ours: &'a [FileChange], theirs: &'a [FileChange]) -> Vec<(&'a FileChange, &'a FileChange)> {
+    theirs
+        .iter()
+        .filter_map(|change| Some((counterpart(ours, change)?, change)))
+        .filter(|(other, change)| change.binary || other.binary)
+        .filter(|(other, change)| {
+            let (ours, theirs) = (content_of(other), content_of(change));
+            ours.is_some() && theirs.is_some() && ours != theirs
+        })
+        .collect()
+}
+
+/// What a conflicting file is set to once merged.
+#[derive(Debug, PartialEq, Eq)]
+enum Picked {
+    Blob(BlobHash),
+    Text(String),
+}
+
+/// The content each binary conflict keeps, by the side `keep` names for
+/// its path; every conflict needs one, and nothing else may have one.
+fn picked_sides(
+    conflicts: &[(&FileChange, &FileChange)],
+    keep: &BTreeMap<String, MrSide>,
+) -> Result<Vec<(InodeId, Picked)>, CoreError> {
+    let stray: Vec<&str> =
+        keep.keys().map(String::as_str).filter(|path| !conflicts.iter().any(|(_, theirs)| theirs.path() == *path)).collect();
+    if !stray.is_empty() {
+        return Err(CoreError::Invalid(format!("{} is not a binary file both sides changed", stray.join(", "))));
+    }
+    let unpicked: Vec<&str> =
+        conflicts.iter().map(|(_, theirs)| theirs.path()).filter(|path| !keep.contains_key(*path)).collect();
+    if !unpicked.is_empty() {
+        return Err(CoreError::Invalid(format!(
+            "both sides changed the binary {} {}; say which side each keeps with --keep <path>=fork or --keep <path>=target",
+            if unpicked.len() == 1 { "file" } else { "files" },
+            unpicked.join(", ")
+        )));
+    }
+    Ok(conflicts
+        .iter()
+        .filter_map(|(ours, theirs)| {
+            let kept = match keep[theirs.path()] {
+                MrSide::Fork => theirs,
+                MrSide::Target => ours,
+            };
+            let picked = match kept.new_blob {
+                Some(hash) => Picked::Blob(hash),
+                None => Picked::Text(kept.new_text.clone()),
+            };
+            Some((theirs.inode?, picked))
+        })
+        .collect())
 }
 
 /// Line ranges of `base` that both `ours` and `theirs` changed, as
@@ -604,15 +728,19 @@ fn status_text(status: &MrStatus) -> String {
     }
 }
 
-/// Each changed file's path and the BLAKE3 of its text in the change, or
-/// of nothing for one the change deletes, so a seen mark goes stale when
-/// the file differs (ADR 0024).
+/// Each changed file's path and the BLAKE3 of its content in the change
+/// (a blob's hash is that already), or of nothing for one the change
+/// deletes, so a seen mark goes stale when the file differs (ADR 0024).
 fn file_hashes(changes: &[FileChange]) -> Vec<(String, String)> {
     changes
         .iter()
         .map(|change| {
-            let text = if change.new_path.is_some() { change.new_text.as_bytes() } else { b"" };
-            (change.path().to_owned(), blake3::hash(text).to_hex().to_string())
+            let hash = match (&change.new_path, change.new_blob) {
+                (Some(_), Some(blob)) => blob.to_string(),
+                (Some(_), None) => blake3::hash(change.new_text.as_bytes()).to_hex().to_string(),
+                (None, _) => blake3::hash(b"").to_hex().to_string(),
+            };
+            (change.path().to_owned(), hash)
         })
         .collect()
 }
@@ -645,8 +773,6 @@ fn mr_summary(request: &MergeRequest, fork_moved_ms: Option<i64>) -> MrSummary {
 
 #[cfg(test)]
 mod tests {
-    use silt_crdt::InodeId;
-
     use super::*;
 
     #[test]
@@ -666,6 +792,8 @@ mod tests {
             old_text: "a\nb\nc\n".to_owned(),
             new_text: new_text.to_owned(),
             binary: false,
+            old_blob: None,
+            new_blob: None,
         };
         let ours = [change(1, "x.rs", "a\nB\nc\n"), change(2, "y.rs", "a\nB\nc\n")];
         let theirs = [change(1, "x.rs", "a\nb2\nc\n"), change(3, "z.rs", "a\nb2\nc\n")];
@@ -681,6 +809,8 @@ mod tests {
             old_text: "old\n".to_owned(),
             new_text: new_text.to_owned(),
             binary: false,
+            old_blob: None,
+            new_blob: None,
         };
         let edited = file_hashes(&[change(Some("x.rs"), "new\n")]);
         let edited_again = file_hashes(&[change(Some("x.rs"), "newer\n")]);
@@ -688,6 +818,47 @@ mod tests {
         assert_eq!(edited[0].0, "x.rs");
         assert_ne!(edited[0].1, edited_again[0].1, "a changed file is unseen again");
         assert_eq!(deleted[0], ("x.rs".to_owned(), blake3::hash(b"").to_hex().to_string()));
+    }
+
+    fn blob_change(actor: u128, path: &str, blob: Option<u8>) -> FileChange {
+        FileChange {
+            inode: Some(InodeId(DeltaId::new(silt_types::ActorId(actor), silt_types::Lamport(0)))),
+            old_path: Some(path.to_owned()),
+            new_path: blob.map(|_| path.to_owned()),
+            old_text: String::new(),
+            new_text: String::new(),
+            binary: true,
+            old_blob: Some(BlobHash([0; 32])),
+            new_blob: blob.map(|byte| BlobHash([byte; 32])),
+        }
+    }
+
+    #[test]
+    fn a_binary_both_sides_changed_differently_is_a_conflict() {
+        let ours = [blob_change(1, "logo.png", Some(1)), blob_change(2, "same.png", Some(5)), blob_change(3, "gone.png", None)];
+        let theirs =
+            [blob_change(1, "logo.png", Some(2)), blob_change(2, "same.png", Some(5)), blob_change(3, "gone.png", Some(6))];
+        let found: Vec<&str> = binary_conflicts(&ours, &theirs).iter().map(|(_, theirs)| theirs.path()).collect();
+        assert_eq!(found, ["logo.png"], "the same bytes on both sides, or a deletion, isn't one");
+        assert_eq!(conflicts(&ours, &theirs), ["logo.png: both changed this binary file; approving keeps the side you pick"]);
+    }
+
+    #[test]
+    fn approving_a_binary_conflict_needs_a_side_for_it() {
+        let (ours, theirs) = ([blob_change(1, "logo.png", Some(1))], [blob_change(1, "logo.png", Some(2))]);
+        let conflicts = binary_conflicts(&ours, &theirs);
+        let keep = |side| BTreeMap::from([("logo.png".to_owned(), side)]);
+        assert!(picked_sides(&conflicts, &BTreeMap::new()).is_err());
+        assert!(picked_sides(&conflicts, &BTreeMap::from([("other.png".to_owned(), MrSide::Fork)])).is_err());
+        assert_eq!(picked_sides(&conflicts, &keep(MrSide::Fork)).unwrap()[0].1, Picked::Blob(BlobHash([2; 32])));
+        assert_eq!(picked_sides(&conflicts, &keep(MrSide::Target)).unwrap()[0].1, Picked::Blob(BlobHash([1; 32])));
+    }
+
+    #[test]
+    fn a_binary_is_hashed_by_its_blob() {
+        let hashes = file_hashes(&[blob_change(1, "logo.png", Some(1)), blob_change(1, "logo.png", Some(2))]);
+        assert_eq!(hashes[0].1, BlobHash([1; 32]).to_string());
+        assert_ne!(hashes[0].1, hashes[1].1, "another version of a binary is unseen again");
     }
 
     #[test]

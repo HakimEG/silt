@@ -1454,7 +1454,7 @@ impl Core {
             Request::MrShow { mr, hide_git, hide_others } => {
                 to_response(self.mr_show(&mr, Hide { git: hide_git, others: hide_others }))
             }
-            Request::MrApprove { mr } => to_response(self.mr_approve(&mr).await),
+            Request::MrApprove { mr, keep } => to_response(self.mr_approve(&mr, &keep).await),
             Request::MrDecline { mr, reason } => to_response(self.mr_decline(&mr, reason).await),
             Request::MrRequestChanges { mr, reason } => to_response(self.mr_request_changes(&mr, reason).await),
             Request::MrSeen { mr, path, seen } => to_response(self.mark_seen(&mr, &path, seen).await),

@@ -2601,8 +2601,15 @@ async fn merge_request(
     }
 }
 
-async fn approve(State(web): State<Web>, Path(mr): Path<String>) -> HttpResponse {
-    ask(&web, Request::MrApprove { mr }).await
+#[derive(Deserialize, Default)]
+struct ApproveBody {
+    #[serde(default)]
+    keep: std::collections::BTreeMap<String, crate::protocol::MrSide>,
+}
+
+async fn approve(State(web): State<Web>, Path(mr): Path<String>, body: Option<Json<ApproveBody>>) -> HttpResponse {
+    let keep = body.map(|Json(body)| body).unwrap_or_default().keep;
+    ask(&web, Request::MrApprove { mr, keep }).await
 }
 
 #[derive(Deserialize, Default)]
