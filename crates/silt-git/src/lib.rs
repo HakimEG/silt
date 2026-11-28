@@ -408,7 +408,7 @@ impl Repo {
             .filter_map(|(path, metadata)| {
                 let metadata = metadata?;
                 let stat = metadata.is_file().then(|| (metadata.len(), mtime_ns(&metadata)));
-                Some(ListedFile { path, stat })
+                Some(ListedFile { path, stat, executable: silt_os::is_executable(&metadata) })
             })
             .collect();
         listed.sort_unstable_by(|one, other| one.path.cmp(&other.path));
@@ -639,6 +639,7 @@ pub struct ListedFile {
     /// A regular file's size and `mtime_ns`; `None` for anything else, such
     /// as a symlink.
     pub stat: Option<(u64, i64)>,
+    pub executable: bool,
 }
 
 /// A file's modification time in nanoseconds since the epoch, 0 if unknown.

@@ -1945,24 +1945,28 @@ impl Core {
         }
         let checkout = self.checkout(checkout_id)?;
         let whole = probes.iter().any(|probe| matches!(probe, Probe::Root(_)));
-        let view = self.families.get(&checkout.family).filter(|_| whole).map(|family| family.thread_view(checkout.record.thread));
-        let family_paths = view.as_ref().map(ThreadView::paths).unwrap_or_default();
+        let thread_view = self.families.get(&checkout.family).map(|family| family.thread_view(checkout.record.thread));
+        let mode_of = executable_in(thread_view.as_ref(), checkout.repo.tracks_file_mode());
+        let view = thread_view.as_ref().filter(|_| whole);
+        let family_paths = view.map(ThreadView::paths).unwrap_or_default();
         let is_dir = |path: &str| {
-            let kind = view.as_ref().zip(family_paths.get(path)).and_then(|(view, inode)| view.tree().kind(*inode));
+            let kind = view.zip(family_paths.get(path)).and_then(|(view, inode)| view.tree().kind(*inode));
             kind == Some(silt_crdt::InodeKind::Dir)
         };
         let (entries, now) = (checkout.bridge.entries(), now_ms());
-        // A file of the same size and modification time as recorded is
-        // unchanged, as `ingest_file` would find; left out here, by the stat
+        // A file of the same size, modification time and mode as recorded is
+        // unchanged, as `ingest_files` would find; left out here, by the stat
         // git's listing took, so comparing a whole checkout doesn't take each
         // file in turn. Only a match is trusted, to leave a file out.
         let mut recorded = Recorded::new(entries);
         let maybe_changed = |file: &ListedFile| {
             !matches!((recorded.get(&file.path), file.stat), (Some(entry), Some((size, mtime_ns)))
-                if entry.size == size && entry.mtime_ns == mtime_ns && settled(mtime_ns, now))
+                if entry.size == size && entry.mtime_ns == mtime_ns && settled(mtime_ns, now)
+                    && mode_of(&file.path).is_none_or(|executable| executable == file.executable))
         };
         let thread_paths = family_paths.keys().map(String::as_str);
         let Candidates { paths, listed } = candidates(probes, entries.keys(), thread_paths, is_dir, maybe_changed);
+        drop(mode_of);
         let Sorted { paths: mut worklist, mut ignored } = self.sorted(checkout_id, paths, &listed)?;
         // Most ignored paths, such as a build's output, were never the thread's.
         let entries = self.checkout(checkout_id)?.bridge.entries();
@@ -2200,14 +2204,17 @@ impl Core {
                 _ => None,
             }
         };
+        let mode_of = executable_in(view.as_ref().map(|(view, _)| view), checkout.repo.tracks_file_mode());
         let looking = paths.into_iter().map(|path| {
             let (root, blobs, entry, git) = (root.clone(), blobs.clone(), entries.get(&path).cloned(), git_base(&path));
+            let executable = mode_of(&path);
             move || {
-                let scan = look(&root, &path, entry.as_ref(), git, &blobs);
+                let scan = look(&root, &path, entry.as_ref(), executable, git, &blobs);
                 (path, entry, scan)
             }
         });
         let mut scans = on_blocking_threads(looking.collect::<Vec<_>>());
+        drop(mode_of);
         let (mut batch, mut again) = (Captured::default(), Vec::new());
         loop {
             let next = match scans.next().now_or_never() {
@@ -3387,17 +3394,30 @@ fn look(
     root: &Path,
     path: &str,
     entry: Option<&DiskEntry>,
+    executable: Option<bool>,
     git: Option<GitOid>,
     blobs: &silt_store::BlobStore,
 ) -> std::io::Result<Scan> {
-    if let (Some(entry), Some((size, mtime_ns, _))) = (entry, disk::stat(root, path).ok().flatten())
+    let stat = disk::stat(root, path).ok().flatten();
+    // `chmod` leaves the size, the modification time and the bytes as they
+    // were, so only the mode says the file changed.
+    let mode_changed = stat.zip(executable).is_some_and(|((_, _, on_disk), thread)| on_disk != thread);
+    if let (Some(entry), Some((size, mtime_ns, _))) = (entry, stat)
+        && !mode_changed
         && entry.size == size
         && entry.mtime_ns == mtime_ns
         && settled(mtime_ns, now_ms())
     {
         return Ok(Scan::Known { size, mtime_ns });
     }
-    disk::scan(root, path, entry.map(|entry| entry.hash), git, blobs)
+    disk::scan(root, path, entry.filter(|_| !mode_changed).map(|entry| entry.hash), git, blobs)
+}
+
+/// Whether the thread has a file executable, where the checkout's modes
+/// count: git ignores them where `core.fileMode` is off, as on Windows.
+fn executable_in<'a>(view: Option<&'a ThreadView<'_>>, modes_count: bool) -> impl Fn(&str) -> Option<bool> + 'a {
+    let found = view.filter(|_| modes_count).map(|view| (view, view.paths()));
+    move |path| found.as_ref().map(|(view, paths)| paths.get(path).is_some_and(|inode| view.is_executable(*inode)))
 }
 
 /// Files staged at most, and text bytes, before a batch is stored.
@@ -3754,7 +3774,7 @@ mod tests {
     }
 
     fn listed(paths: &[&str]) -> Vec<ListedFile> {
-        paths.iter().map(|path| ListedFile { path: (*path).to_owned(), stat: None }).collect()
+        paths.iter().map(|path| ListedFile { path: (*path).to_owned(), stat: None, executable: false }).collect()
     }
 
     /// The most memory this process held at once since `reset_peak`, where
@@ -3879,6 +3899,47 @@ mod tests {
         let family = core.families.get(&created.family).expect("held");
         assert!(!family.log().iter().any(|delta| matches!(delta.op, Op::SetContent { .. } | Op::Text { .. })));
         assert!(core.store.blobs().list().await.expect("lists").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_made_executable_with_its_bytes_unchanged_is_recorded() {
+        let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        // Long settled, so only the mode can tell the files changed.
+        let written = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for path in ["build.sh", "deploy.sh"] {
+            std::fs::write(repo.path().join(path), "echo hi\n").expect("writes");
+            let file = std::fs::File::options().write(true).open(repo.path().join(path)).expect("opens");
+            file.set_modified(written).expect("touches");
+        }
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "scripts"]);
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let created = core.create_thread(repo.path(), false, true, None).await.expect("captures");
+        let executable = |core: &Core, path: &str| {
+            let family = core.families.get(&created.family).expect("held");
+            let view = family.thread_view(created.thread);
+            view.is_executable(view.paths()[path])
+        };
+        assert!(!executable(&core, "build.sh") && !executable(&core, "deploy.sh"));
+
+        for path in ["build.sh", "deploy.sh"] {
+            silt_os::make_executable(&repo.path().join(path)).expect("chmod +x");
+            let mtime_ns = silt_git::mtime_ns(&std::fs::metadata(repo.path().join(path)).expect("stats"));
+            assert_eq!(core.checkout(created.checkout_id).expect("held").bridge.entries()[path].mtime_ns, mtime_ns);
+        }
+        // A watcher names the file; a rescan finds it in git's listing.
+        core.ingest_paths(created.checkout_id, vec![repo.path().join("build.sh")]).await.expect("ingests");
+        assert!(executable(&core, "build.sh"), "a named file's new mode is recorded");
+        core.rescan(created.checkout_id).await.expect("rescans");
+        assert!(executable(&core, "deploy.sh"), "and so is a listed one's");
+        let family = core.families.get(&created.family).expect("held");
+        let changed: Vec<_> =
+            family.log().iter().filter(|delta| matches!(delta.op, Op::SetContent { .. } | Op::Text { .. })).collect();
+        assert!(changed.is_empty(), "only the modes changed: {changed:?}");
     }
 
     #[test]
