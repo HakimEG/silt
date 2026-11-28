@@ -98,6 +98,9 @@ pub struct AgentRunRecord {
     pub mode: Option<String>,
     /// The settings it runs with, such as its model, by each one's id.
     pub settings: std::collections::BTreeMap<String, String>,
+    /// The thread's own choice of Silt's sandbox, as JSON; its workspace's
+    /// when unset (ADR 0140).
+    pub sandbox: Option<String>,
     pub updated_ms: i64,
 }
 
@@ -1490,9 +1493,10 @@ impl Store {
     }
 
     pub async fn agent_runs(&self) -> Result<HashMap<ThreadId, AgentRunRecord>, StoreError> {
-        let rows = sqlx::query!("SELECT thread_id, agent, state, error, preset, mode, settings, updated_ms FROM agent_runs")
-            .fetch_all(&self.pool)
-            .await?;
+        let rows =
+            sqlx::query!("SELECT thread_id, agent, state, error, preset, mode, settings, sandbox, updated_ms FROM agent_runs")
+                .fetch_all(&self.pool)
+                .await?;
         rows.into_iter()
             .map(|row| {
                 let record = AgentRunRecord {
@@ -1503,6 +1507,7 @@ impl Store {
                     mode: row.mode,
                     settings: serde_json::from_str(&row.settings)
                         .map_err(|_| StoreError::Corrupt { what: "an agent run's settings" })?,
+                    sandbox: row.sandbox,
                     updated_ms: row.updated_ms,
                 };
                 Ok((ThreadId(id_from(&row.thread_id)?), record))
@@ -1514,9 +1519,11 @@ impl Store {
         let thread = id_bytes(thread.0);
         let settings = serde_json::to_string(&run.settings).unwrap_or_else(|_| "{}".to_owned());
         sqlx::query!(
-            "INSERT INTO agent_runs (thread_id, agent, state, error, preset, mode, settings, updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO agent_runs (thread_id, agent, state, error, preset, mode, settings, sandbox, updated_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (thread_id) DO UPDATE SET agent = excluded.agent, state = excluded.state, error = excluded.error,
-                 preset = excluded.preset, mode = excluded.mode, settings = excluded.settings, updated_ms = excluded.updated_ms",
+                 preset = excluded.preset, mode = excluded.mode, settings = excluded.settings, sandbox = excluded.sandbox,
+                 updated_ms = excluded.updated_ms",
             thread,
             run.agent,
             run.state,
@@ -1524,6 +1531,7 @@ impl Store {
             run.preset,
             run.mode,
             settings,
+            run.sandbox,
             run.updated_ms,
         )
         .execute(&self.pool)
@@ -1727,30 +1735,37 @@ impl Store {
     }
 
     pub async fn put_disk_file(&self, checkout: CheckoutId, path: &str, file: &DiskFile) -> Result<(), StoreError> {
-        let checkout = checkout.0;
-        let (inode, hash, version) =
-            (postcard::to_allocvec(&file.inode)?, file.hash.0.as_slice(), postcard::to_allocvec(&file.version)?);
-        let size = i64::try_from(file.size).unwrap_or(i64::MAX);
-        sqlx::query!(
-            "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, version) VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode,
-                 hash = excluded.hash, size = excluded.size, mtime_ns = excluded.mtime_ns, version = excluded.version",
-            checkout,
-            path,
-            inode,
-            hash,
-            size,
-            file.mtime_ns,
-            version,
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut connection = self.pool.acquire().await?;
+        put_disk_file_in(&mut connection, checkout, path, file).await
     }
 
     pub async fn remove_disk_file(&self, checkout: CheckoutId, path: &str) -> Result<(), StoreError> {
-        let checkout = checkout.0;
-        sqlx::query!("DELETE FROM disk_files WHERE checkout_id = ? AND path = ?", checkout, path).execute(&self.pool).await?;
+        let mut connection = self.pool.acquire().await?;
+        remove_disk_file_in(&mut connection, checkout, path).await
+    }
+
+    /// Appends deltas recorded from a checkout's files with the checkout's
+    /// records of those files (`None`: no longer recorded), in one
+    /// transaction, so a batch of files costs one.
+    pub async fn append_captured(
+        &self,
+        family: FamilyId,
+        deltas: &[Delta],
+        checkout: CheckoutId,
+        files: &[(&str, Option<DiskFile>)],
+    ) -> Result<(), StoreError> {
+        if deltas.is_empty() && files.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.write_transaction().await?;
+        append_deltas_in(&mut tx, family, deltas).await?;
+        for (path, file) in files {
+            match file {
+                Some(file) => put_disk_file_in(&mut tx, checkout, path, file).await?,
+                None => remove_disk_file_in(&mut tx, checkout, path).await?,
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1960,6 +1975,43 @@ impl Store {
             })
             .collect()
     }
+}
+
+async fn put_disk_file_in(
+    connection: &mut sqlx::SqliteConnection,
+    checkout: CheckoutId,
+    path: &str,
+    file: &DiskFile,
+) -> Result<(), StoreError> {
+    let checkout = checkout.0;
+    let (inode, hash, version) =
+        (postcard::to_allocvec(&file.inode)?, file.hash.0.as_slice(), postcard::to_allocvec(&file.version)?);
+    let size = i64::try_from(file.size).unwrap_or(i64::MAX);
+    sqlx::query!(
+        "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, version) VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode,
+                 hash = excluded.hash, size = excluded.size, mtime_ns = excluded.mtime_ns, version = excluded.version",
+        checkout,
+        path,
+        inode,
+        hash,
+        size,
+        file.mtime_ns,
+        version,
+    )
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+async fn remove_disk_file_in(
+    connection: &mut sqlx::SqliteConnection,
+    checkout: CheckoutId,
+    path: &str,
+) -> Result<(), StoreError> {
+    let checkout = checkout.0;
+    sqlx::query!("DELETE FROM disk_files WHERE checkout_id = ? AND path = ?", checkout, path).execute(&mut *connection).await?;
+    Ok(())
 }
 
 /// Rows one multi-row insert carries, well within SQLite's limit on the

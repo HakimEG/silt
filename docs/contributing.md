@@ -63,6 +63,8 @@ It names each step as it starts, with the time so far, and ends with how long ea
 Commit however you like, maintainers included: a pull request's CI runs the whole gate, its three parts on runners of their own (`scripts/gate.sh --part`), forks' pull requests included (ADR 0130). Running it locally first is up to you ([ADR 0131](adr/0131-the-gate-runs-on-the-pull-request.md)). Messages are Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `perf:`, `chore:`, `build:`, with an optional scope such as `feat(crdt):`), and say what changed rather than which task it was.
 
 People with write access can have Claude work on an issue or pull request from a comment (`.github/workflows/claude.yml`). It runs in GitHub Actions, and what it writes comes from `claude[bot]`. Notes after the command steer it.
+
+These commands are for human maintainers. Agents, such as Claude Code in a cloud session or any similar tool, never post them, since each one starts another Claude session in GitHub Actions. An agent asked to merge merges the pull request itself, once its CI passed on a head that includes the current base, and cancels a run through the Actions API rather than with `/claude cancel`.
 - On a pull request:
   - `/claude fix` merges the base in if it conflicts, makes the changes open reviews and comments ask for, replies and resolves them, and pushes. It never merges.
   - `/claude merge` runs the full gate on the PR merged with its base, fixes conflicts and failures (up to two rounds), waits for CI, and merges with a merge commit. It skips its own first gate when CI already passed the whole gate on the same head and base, and the PR doesn't change `.github/`. It refuses while review threads or change requests are open.
@@ -147,14 +149,16 @@ Built rather than kept:
 **After changing a `query!`.** Run `cargo sqlx prepare --workspace -- --all-targets` from the root (without `--all-targets`, the queries only tests make are dropped from the cache), with both variables set, and `DATABASE_URL` too, which the CLI checks. Commit the `.sqlx/` it writes. Builds use that cache when the variables aren't set.
 
 ## Performance budgets
-`silt-bench` measures Silt against the budgets of [ADR 0034](adr/0034-performance-budgets.md), on fixtures as big as real use: a 100 MB transcript, a 50,000-file repository and a family of ten forks. Build it optimized with `cargo build --profile perf -p silt-cli -p silt-bench`.
+`silt-bench` measures Silt against the budgets of [ADR 0034](adr/0034-performance-budgets.md), on fixtures as big as real use: a 100 MB transcript, a 50,000-file repository, a family of ten forks, and two large working trees. Build it optimized with `cargo build --profile perf -p silt-cli -p silt-bench`.
 - `target/perf/silt-bench report` measures every budget, and never fails.
-- `target/perf/silt-bench check` measures only the enforced ones, and fails naming the budget and what it measured. The gate runs it.
+- `target/perf/silt-bench check` measures the enforced ones, and fails naming the budget and what it measured. It also measures and prints the pending ones, which never fail it ([ADR 0145](adr/0145-budgets-for-large-working-trees.md)). The gate runs it.
 - The limits are the development machine's, a cloud session's ([ADR 0037](adr/0037-cloud-machine-budgets.md)) or a GitHub Actions runner's ([ADR 0126](adr/0126-budgets-for-a-github-actions-runner.md)), from `SILT_BENCH_MACHINE=dev|cloud|ci`, or else from where it runs. The dev limits stay the targets: elsewhere, a budget over its dev limit prints an `off target:` line without failing, which on a runner is a warning on the job, and the job's summary gets the table.
 - `--only <budget>` measures just that budget.
 - `--tolerance <percent>` passes a budget over its limit by at most that much, printing a `slower than budget:` line for it. The gate takes it from `SILT_BENCH_TOLERANCE`, so a busy machine can pass a local gate with `SILT_BENCH_TOLERANCE=50` ([ADR 0052](adr/0052-commits-tolerate-a-slower-machine.md)). When it prints those lines, check whether the slowdown is expected.
 
-The fixtures are cached in `target/silt-bench`.
+- `--trees large` measures the large working trees' budgets (`tree.*`) on fixtures as big as the design aims at: a repository of 1,000,000 files and a folder of 64 GiB of sparse files. Their limits are set for the gate's size, so read them as tracking. Today's capture copies what it reads into `blobs/`, so the folder run needs 64 GiB free in `/tmp`, and refuses to start without it.
+
+The fixtures are cached in `target/silt-bench`. The large repository's committed tree is cached; each run clones it into `/tmp` and changes the clone, and the folder of sparse files is written for each run, as that takes no time, and both go when the run ends.
 
 ## The docs
 `cargo run -p silt-site` builds this site into `target/site`: the landing page, the guide, self-hosting, the reference, these pages, the changelog and the ADRs' index, as static HTML. It fails when a page links to a doc that isn't there, a changelog entry is misnamed, or two ADRs have one number.
