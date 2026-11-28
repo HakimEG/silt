@@ -502,7 +502,7 @@ fn put_reader(root: &Path, durable: bool, mut reader: impl io::Read) -> io::Resu
             let mut raw = std::fs::File::create(&temporaries[1])?;
             drop(file);
             let mut blob = Blob::open(&temporaries[0], Form::Packed)?;
-            copy_raw(&mut blob, &mut raw)?;
+            copy_raw(&mut blob, &mut raw, Sparse::default())?;
             file = raw;
             temporaries.swap(0, 1);
             form = Form::Raw;
@@ -540,10 +540,10 @@ fn copy_hashing(reader: &mut impl io::Read, file: &mut std::fs::File) -> io::Res
     let mut packer = Packer::new()?;
     let first = packer.compress(&frame[..read])?;
     if read == 0 || !saves(read as u64, first.len() as u64 + table_size(1)) {
-        let mut raw = Sparse::default();
-        raw.write(file, &frame[..read])?;
+        let mut sparse = Sparse::default();
+        sparse.write(file, &frame[..read])?;
         let mut tee = Hashing { inner: reader, hasher: &mut hasher, size: &mut size };
-        copy_raw(&mut tee, file)?;
+        copy_raw(&mut tee, file, sparse)?;
         return Ok((BlobHash(*hasher.finalize().as_bytes()), size, Form::Raw));
     }
     let mut out = io::BufWriter::new(file);
@@ -579,10 +579,10 @@ impl<R: io::Read> io::Read for Hashing<'_, R> {
     }
 }
 
-/// Copies `reader` to the end of `file` raw, a block at a time, with blocks
-/// of zeros left as holes.
-fn copy_raw(reader: &mut impl io::Read, file: &mut std::fs::File) -> io::Result<()> {
-    let (mut block, mut sparse) = (vec![0; BLOCK], Sparse::default());
+/// Copies `reader` to `file` raw after what `sparse` wrote, a block at a
+/// time, with blocks of zeros left as holes.
+fn copy_raw(reader: &mut impl io::Read, file: &mut std::fs::File, mut sparse: Sparse) -> io::Result<()> {
+    let mut block = vec![0; BLOCK];
     loop {
         let read = read_block(reader, &mut block)?;
         if read == 0 {
@@ -731,6 +731,12 @@ mod tests {
         assert_eq!(blobs.read(hash).expect("read"), bytes);
         assert_eq!(blobs.put_reader(&bytes[..]).expect("again"), (hash, size), "once stored, it's only touched");
         assert_eq!(blobs.put_reader(&[][..]).expect("empty").0, BlobStore::hash(b""));
+        // Ending in a hole, it's still as long as it was.
+        let mut ending = noise(FRAME);
+        ending.resize(FRAME + BLOCK * 2, 0);
+        let (hash, _) = blobs.put_reader(&ending[..]).expect("put");
+        assert_eq!(blobs.size(hash), Some(ending.len() as u64));
+        assert_eq!(blobs.read(hash).expect("read"), ending);
         let left: Vec<_> = std::fs::read_dir(dir.path().join("blobs"))
             .expect("lists")
             .flatten()
