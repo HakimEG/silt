@@ -506,7 +506,9 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(left.is_empty(), "no temporary file is left behind");
-        #[cfg(unix)]
+        // ext4 and tmpfs leave holes for skipped blocks; APFS allocates a
+        // file this small whole.
+        #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt as _;
             let blocks = std::fs::metadata(blobs.file(hash).expect("stored")).expect("stat").blocks();
