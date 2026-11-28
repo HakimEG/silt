@@ -1,10 +1,21 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams, useRouterState } from '@tanstack/react-router'
 import { useEffect, useMemo, useState } from 'react'
-import { api, hiddenLines, short, type CommentView, type MrFile, type MrGuide, type MrSummary, type ShowLine } from '../api'
+import {
+  api,
+  hiddenLines,
+  short,
+  type BinaryConflict,
+  type CommentView,
+  type MrFile,
+  type MrGuide,
+  type MrSide,
+  type MrSummary,
+  type ShowLine,
+} from '../api'
 import { useTopic } from '../bus'
 import { useHideGit, useHideOthers } from '../hideGit'
-import { parseFiles } from '../diffParse'
+import { bytes, parseFiles } from '../diffParse'
 import { WIDE, useMedia } from '../media'
 import { useNow } from '../now'
 import { keys, message } from '../query'
@@ -268,6 +279,111 @@ function Check({ done, label, detail }: { done: boolean | null; label: string; d
   )
 }
 
+const SIDE: Record<MrSide, string> = { fork: 'fork’s', target: 'target’s' }
+
+/** What the merge keeps, or kept, of the binary files both sides changed. */
+function Kept({ binary, keep }: { binary: BinaryConflict[]; keep: Record<string, MrSide> | undefined }) {
+  const [only] = binary
+  if (only === undefined) return null
+  const verb = keep ? 'keeps' : 'kept'
+  if (binary.length > 1)
+    return (
+      <>
+        {' '}
+        It {verb} the side picked for each of the {binary.length} binary files.
+      </>
+    )
+  const side = keep?.[only.path] ?? only.kept
+  if (!side) return null
+  return (
+    <>
+      {' '}
+      It {verb} the {SIDE[side]} <span className="font-mono text-2xs">{only.path}</span>.
+    </>
+  )
+}
+
+/** A size as the conflict note shows it, or why it can't. */
+function sizeOf(size: number | null): string {
+  return size === null ? 'not on this machine' : bytes(size)
+}
+
+/** Binary files both sides changed: they can't be merged, so the merge keeps the side picked for each. */
+function BinaryConflicts({
+  conflicts,
+  open,
+  keep,
+  onKeep,
+}: {
+  conflicts: BinaryConflict[]
+  open: boolean
+  keep: Record<string, MrSide>
+  onKeep: (path: string, side: MrSide) => void
+}) {
+  const many = conflicts.length > 1
+  const merged = conflicts.some((file) => file.kept !== null)
+  return (
+    <div
+      data-testid="binary-conflicts"
+      role="note"
+      className={cx(
+        'mx-4 mt-4 flex flex-col gap-2 rounded-md px-3 py-2.5 text-xs md:mx-6',
+        merged ? 'border border-line-subtle bg-surface-1' : 'bg-warn-tint',
+      )}
+    >
+      <span className="font-medium">
+        {merged
+          ? `Both sides had changed ${many ? 'binary files' : 'a binary file'}; the merge kept one side.`
+          : many
+            ? 'Both sides changed these binary files. They can’t be merged, so the merge keeps the side you pick for each.'
+            : 'Both sides changed a binary file. It can’t be merged, so the merge keeps the side you pick.'}
+      </span>
+      {conflicts.map((file) => (
+        <div key={file.path} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <span className="min-w-0 truncate font-mono text-2xs" title={file.path}>
+            {file.path}
+          </span>
+          <span className="text-fg-2">binary, changed on both sides</span>
+          {file.kept ? (
+            <span className="ml-auto text-fg-2">
+              kept the {SIDE[file.kept]},{' '}
+              <span className="tabular-nums">{sizeOf(file.kept === 'fork' ? file.fork_size : file.target_size)}</span>
+            </span>
+          ) : open ? (
+            <div
+              role="radiogroup"
+              aria-label={`which ${file.path} the merge keeps`}
+              className="ml-auto flex overflow-hidden rounded-sm border border-line bg-surface-1 max-md:w-full"
+            >
+              {(['fork', 'target'] as const).map((side) => (
+                <button
+                  key={side}
+                  type="button"
+                  role="radio"
+                  aria-checked={keep[file.path] === side}
+                  onClick={() => onKeep(file.path, side)}
+                  className={cx(
+                    'inline-flex h-7 flex-auto items-center justify-center gap-1.5 px-2 text-xs whitespace-nowrap max-md:min-h-11',
+                    side === 'target' && 'border-l border-line',
+                    keep[file.path] === side ? 'bg-accent-tint text-accent-fg' : 'text-fg-2 hover:bg-surface-2',
+                  )}
+                >
+                  {side === 'fork' ? 'Fork’s' : 'Target’s'}{' '}
+                  <span className="tabular-nums">{sizeOf(side === 'fork' ? file.fork_size : file.target_size)}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="ml-auto text-fg-2 tabular-nums">
+              fork’s {sizeOf(file.fork_size)}, target’s {sizeOf(file.target_size)}
+            </span>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /** Approving, asking for changes or declining, after what's left to check: the merge request's decision. */
 function Approval({
   id,
@@ -279,6 +395,8 @@ function Approval({
   seen,
   files,
   conflicts,
+  binary,
+  keep,
   guided,
   added,
   removed,
@@ -293,6 +411,9 @@ function Approval({
   seen: number
   files: number
   conflicts: number
+  /** Binary files both sides changed, and the side picked for each so far. */
+  binary: BinaryConflict[]
+  keep: Record<string, MrSide>
   guided: boolean
   added: number
   removed: number
@@ -308,7 +429,11 @@ function Approval({
   )
   const declinedFor = mr.status.startsWith('declined: ') ? mr.status.slice('declined: '.length) : undefined
   const allSeen = seen === files
-  const checks = [allSeen, conflicts === 0]
+  const unpicked = binary.filter((file) => !keep[file.path])
+  const picked = unpicked.length === 0
+  // "Merges cleanly" stays when there's nothing to pick, and text hints show beside the binary check.
+  const textCheck = conflicts > 0 || binary.length === 0
+  const checks = [allSeen, ...(textCheck ? [conflicts === 0] : []), ...(binary.length > 0 ? [picked] : [])]
   const ready = checks.filter(Boolean).length
   return (
     <section aria-label="approval" className="flex w-full flex-col gap-3">
@@ -324,17 +449,34 @@ function Approval({
           </span>
         )}
       </div>
-      {mr.status === 'approved' && <p className="text-xs text-fg-2">Its code and conversation are now part of {targetName}.</p>}
+      {mr.status === 'approved' && (
+        <p className="text-xs text-fg-2">
+          Its code and conversation are now part of {targetName}.<Kept binary={binary} keep={undefined} />
+        </p>
+      )}
       {declinedFor && <p className="text-xs text-fg-2">{declinedFor}</p>}
       {open && (
         <>
           <ul aria-label="before merging" className="flex flex-col gap-2">
             <Check done={allSeen} label={allSeen ? 'All files seen' : 'Files to see'} detail={`${seen} of ${files}`} />
-            <Check
-              done={conflicts === 0}
-              label={conflicts === 0 ? 'Merges cleanly' : 'Both sides changed the same files'}
-              detail={conflicts === 0 ? 'no conflicts' : `${conflicts} ${conflicts === 1 ? 'file' : 'files'}`}
-            />
+            {textCheck && (
+              <Check
+                done={conflicts === 0}
+                label={conflicts === 0 ? 'Merges cleanly' : 'Both sides changed the same files'}
+                detail={conflicts === 0 ? 'no conflicts' : `${conflicts} ${conflicts === 1 ? 'file' : 'files'}`}
+              />
+            )}
+            {binary.length > 0 && (
+              <Check
+                done={picked}
+                label={
+                  picked
+                    ? 'Sides picked'
+                    : `Pick a side for ${unpicked.length} binary ${unpicked.length === 1 ? 'file' : 'files'}`
+                }
+                detail={`${binary.length - unpicked.length} of ${binary.length}`}
+              />
+            )}
             <Check
               done={guided || null}
               label={guided ? 'Change guide written' : 'No change guide'}
@@ -349,12 +491,30 @@ function Approval({
           </span>
           {/* Approving stays possible before every file is seen; it's only not the obvious next step yet. */}
           <Button
-            variant={allSeen ? 'primary' : 'secondary'}
+            variant={allSeen && picked ? 'primary' : 'secondary'}
             size="lg"
             icon="check"
             className="justify-center"
-            title={allSeen ? undefined : `${files - seen} of the files aren't marked seen yet`}
-            onClick={() => void act(api.approve(id))}
+            disabled={!picked}
+            title={
+              !picked
+                ? `Pick which side ${unpicked[0]!.path} keeps first`
+                : allSeen
+                  ? undefined
+                  : `${files - seen} of the files aren't marked seen yet`
+            }
+            onClick={() =>
+              void act(
+                api.approve(id, keep).catch((failure: unknown) => {
+                  // The daemon's refusal speaks to the command line; a newly conflicting file shows on reload.
+                  throw /binary file/.test(message(failure))
+                    ? new Error(
+                        'Both sides changed a binary file since this page loaded. Pick which side it keeps, then approve again.',
+                      )
+                    : failure
+                }),
+              )
+            }
           >
             Approve and merge
           </Button>
@@ -407,6 +567,7 @@ function Approval({
           <p className="text-2xs leading-normal text-fg-2">
             Merging brings <Counts added={added} removed={removed} /> and the fork’s conversation into {targetName}. History from
             both sides stays searchable.
+            {binary.length > 0 && picked && <Kept binary={binary} keep={keep} />}
           </p>
         </>
       )}
@@ -525,6 +686,7 @@ export function MergeRequest({ id }: { id: string }) {
   const queries = useQueryClient()
   const [error, setError] = useState<string>()
   const [ticked, setTicked] = useState<Record<string, boolean>>({})
+  const [keep, setKeep] = useState<Record<string, MrSide>>({})
   const [tab, setTab] = useState<MrTab>('changes')
   const [layout, setLayout] = useState<DiffLayout>(() => preferredLayout ?? 'unified')
   const wide = useMedia(WIDE)
@@ -552,7 +714,11 @@ export function MergeRequest({ id }: { id: string }) {
         setError(undefined)
         return queries.invalidateQueries({ queryKey: keys.mrs })
       },
-      (failure: unknown) => setError(message(failure)),
+      (failure: unknown) => {
+        setError(message(failure))
+        // What made it fail, such as a file both sides changed since, shows once the request is read again.
+        return queries.invalidateQueries({ queryKey: keys.mrs })
+      },
     )
   if (details.error) return <p className="p-6 text-danger">{message(details.error)}</p>
   if (!details.data)
@@ -562,7 +728,15 @@ export function MergeRequest({ id }: { id: string }) {
         <Skeleton className="h-40" />
       </div>
     )
-  const { mr, diff, conflicts, conversation, files } = details.data
+  const { mr, diff, conversation, files } = details.data
+  const binary = details.data.binary_conflicts
+  // Binary conflicts have a note of their own; the rest are hints about text.
+  const conflicts = details.data.conflicts.filter(
+    (conflict) => !binary.some((file) => conflict.startsWith(`${file.path}: both changed this binary file`)),
+  )
+  // A side picked for a file that no longer conflicts isn't sent.
+  const kept: Record<string, MrSide> = {}
+  for (const file of binary) if (keep[file.path]) kept[file.path] = keep[file.path]!
   const forkThread = threads.data?.find((thread) => thread.id === mr.fork)
   const targetThread = threads.data?.find((thread) => thread.id === mr.target)
   const state = standing(mr)
@@ -585,6 +759,8 @@ export function MergeRequest({ id }: { id: string }) {
     seen: seenCount,
     files: files.length,
     conflicts: conflicts.length,
+    binary,
+    keep: kept,
     guided: details.data.guide !== null,
     ...total,
   }
@@ -691,6 +867,14 @@ export function MergeRequest({ id }: { id: string }) {
           <span className="font-medium">Changes requested{mr.updated_since ? '; the fork has moved on since' : ''}</span>
           <span>{mr.changes_requested}</span>
         </div>
+      )}
+      {binary.length > 0 && (
+        <BinaryConflicts
+          conflicts={binary}
+          open={open}
+          keep={kept}
+          onKeep={(path, side) => setKeep((before) => ({ ...before, [path]: side }))}
+        />
       )}
       {conflicts.length > 0 && (
         <div
