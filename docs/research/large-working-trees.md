@@ -1,6 +1,6 @@
 # Large working trees: plan
 
-Status: research and a proposed design, not built. The decisions marked **Open** are the person's to make; once made, the content model gets an ADR. #311 is the bug that started it.
+Status: research and a proposed design. Tracked in #324, with an issue per piece of work (listed under "Work, in order"). The decisions marked **Open** are the person's to make; once made, the content model gets an ADR. #311 is the bug that started it.
 
 Silt should:
 1. **Open a thread in a large folder that isn't a git repository yet**, near instantly.
@@ -152,33 +152,28 @@ In order of impact:
 ## Work, in order
 
 **1. Fixes with no design questions** (no protocol change):
-- Stream capture: hash while reading, `put_file` (and stop it hashing twice), never a whole file in memory; the same for `perform`, `disk::replace`, `ingest_renames`, `remote.put_blob` and pulls.
-- Reading, hashing and storing off the core, with the core applying the deltas in batches (#26).
-- Check a file's size by `metadata.len()` before reading it.
-- A file matching its git base is `GitBlob`, not a copied blob.
-- Refresh the entry's stat when the hash matches (`core.rs:2178`).
-- `with_compare_contents(false)`, and no watches in ignored directories.
-- Upload tree blobs over 8 MiB after their deltas.
-- Flag concurrent changes to one binary as a conflict in merge requests.
-- Collect unreferenced blobs on the daemon.
-- `notify` 9.0.0, `gix` 0.91.0.
+- Stream capture, never a whole file in memory, and take reading, hashing and storing off the core, with the core applying the deltas in batches; check a file's size before reading it (#325, #26).
+- A file matching its git base is `GitBlob`, not a copied blob; refresh the entry's stat when the hash matches (#326).
+- Watchers: `with_compare_contents(false)`, no watches in ignored directories, `notify` 9.0.0 (#327).
+- Upload tree blobs over 8 MiB after their deltas; stream uploads, downloads and checkout writes (#328).
+- Flag concurrent changes to one binary as a conflict in merge requests (#329).
+- Collect unreferenced blobs on the daemon (#330).
+- Benchmarks and budgets for large trees (#331).
+- `gix` 0.91.0 (#332).
 
-**2. A fast start** (goal 2):
+**2. A fast start** (goal 2), #333:
 - The per-folder stat cache, shared by threads.
 - The first scan from `git status`.
 - The agent starts after the listing, with background capture, PreToolUse ahead of the agent, and the race rule.
 
 **3. The content model** (goals 1 and 3; `PROTOCOL` 27 and an ADR):
-- Text bases as compressed blobs, editable as `GitText` is.
-- Adopted binaries, CoW clones, `Unrecorded`.
-- Deferred upload and Hand off; lazy materialize.
-- Local eviction.
-- Folders without git: the hidden git directory and default excludes.
+- Text bases as compressed blobs, editable as `GitText` is; adopted binaries, CoW clones, `Unrecorded`; deferred upload and Hand off; lazy materialize; local eviction (#334, with #311).
+- Folders without git: the hidden git directory and default excludes (#335, with #32 and #221).
 
 **4. Later:**
-- Server retention; chunking.
-- Persisted watcher cursors; the directory cache.
-- A lazily expanded base tree for very large repositories.
+- Server retention; chunking (#336).
+- Persisted watcher cursors; the directory cache (#337).
+- A lazily expanded base tree for very large repositories (#338).
 
 ### Measuring it
 New `silt-bench` fixtures and budgets (ADR 0034):
