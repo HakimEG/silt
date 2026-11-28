@@ -49,6 +49,7 @@ Protocol version 26.
 
 ### Fixed
 - The daemon removes the blobs in `$SILT_HOME/blobs/` that nothing names any more, such as those of purged threads, an hour after they were last stored, checking every few hours. A blob still waiting to be uploaded, or refused by a server, stays.
+- A prompt with files attached while the agent works did nothing on ⏎, and Steer now sent it without them. Queued prompts now keep their files, waiting beside the store until the prompt goes, and the queue shows how many each has. Steering takes them too: an agent that steers mid-turn, as Claude does, is told where they're saved, and the history shows the steer with its files; any other gets them with the prompt sent once its turn is stopped.
 - Two machines that started at about the same time now share a project's memory. Each could make its own memory thread before hearing of the other's, and the two never met, so neither machine's memory reached the other. The newer one now moves onto the older, bringing what it holds.
 - On macOS, a managed checkout's linked paths, such as `node_modules`, are seeded from the clone again: Silt copied them with flags only GNU `cp` takes, so linking failed and the prepare script ran without them.
 - On Windows, `silt` no longer overflows its stack as it starts, which stopped debug builds' commands, the server and the desktop app's backends. Turning off shared memory also no longer fails on Windows removing Gemini CLI's linked memory folder.
