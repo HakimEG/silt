@@ -32,13 +32,14 @@ jobs:
       tag: ${{ steps.what.outputs.tag }}
       sha: ${{ steps.what.outputs.sha }}
       skip: ${{ steps.what.outputs.skip }}
+      last: ${{ steps.what.outputs.last }}
     steps:
       - name: What to build
         id: what
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          skip=false
+          skip=false last=
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             channel=stable tag=$GITHUB_REF_NAME
           else
@@ -58,6 +59,7 @@ jobs:
             echo "tag=$tag"
             echo "sha=$GITHUB_SHA"
             echo "skip=$skip"
+            echo "last=$last"
           } | tee -a "$GITHUB_OUTPUT"
 
   # What every build embeds or carries, made once: the web UI, and the Rust
@@ -95,6 +97,25 @@ jobs:
             cargo about generate --locked --target "$target" -m crates/silt-cli/Cargo.toml about.hbs -o "notices/THIRD-PARTY-NOTICES-rust-$target.txt"
           done
 
+      # The changelog's entries added since the last nightly, for its notes
+      # (ADR 0148): the files under changes/ that weren't there at its commit.
+      - name: Changes
+        if: needs.meta.outputs.channel == 'nightly'
+        env:
+          LAST: ${{ needs.meta.outputs.last }}
+        run: |
+          mkdir -p release-notes
+          if [ -n "$LAST" ] && git fetch -q --depth=1 origin "$LAST"; then
+            added=$(git diff --name-only --diff-filter=A "$LAST" HEAD -- 'changes/*.md' | grep -v '^changes/README.md$' || true)
+          else
+            added=$(git ls-files 'changes/*.md' | grep -v '^changes/README.md$' || true)
+          fi
+          if [ -n "$added" ]; then
+            # shellcheck disable=SC2086
+            cargo run -q --locked -p silt-site -- changelog --entries $added > release-notes/changes.md
+          fi
+          touch release-notes/changes.md
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-dist
@@ -103,6 +124,11 @@ jobs:
         with:
           name: notices
           path: notices/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.meta.outputs.channel == 'nightly'
+        with:
+          name: release-notes
+          path: release-notes/
 
   # `silt` for each target, archived with its notices: static on Linux, with
   # the sandbox's bubblewrap and pasta beside it (ADR 0093).
@@ -320,6 +346,11 @@ jobs:
           pattern: silt-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.meta.outputs.channel == 'nightly'
+        with:
+          name: release-notes
+          path: release-notes
 
       # Linux's assets, and for a stable release every one, or nothing is
       # published. A nightly leaves out the others that didn't build.
@@ -369,6 +400,12 @@ jobs:
               echo
               echo "Not built tonight:"
               for asset in $MISSING; do echo "- \`$asset\`"; done
+            fi
+            if [ -s release-notes/changes.md ]; then
+              echo
+              echo "## New since the last nightly"
+              echo
+              cat release-notes/changes.md
             fi
           } > notes.md
           if ! gh api "repos/$repo/git/ref/tags/nightly" >/dev/null 2>&1; then
