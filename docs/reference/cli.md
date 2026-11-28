@@ -156,6 +156,7 @@ Show a merge request: summary, conflict hints, diff and the fork's conversation
 Merge it into its target (on the device working on the target)
 
 - `<MR>`
+- `--keep <PATH=SIDE>`: Which side a binary file both sides changed keeps, as <path>=fork or <path>=target; once for each such file
 
 ### `silt mr decline`
 
