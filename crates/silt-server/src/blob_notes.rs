@@ -22,12 +22,23 @@ pub(crate) struct BlobNote {
     /// Its last upload didn't match its hash, so it's being sent again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) damaged: bool,
+    /// The machine that held it says it changed before it was uploaded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) not_kept: bool,
 }
 
 impl BlobNote {
     /// What a blob's state says besides how much of it has arrived.
     pub(crate) fn state(self, stored: bool, received: u64, size: Option<u64>) -> silt_proto::BlobState {
-        silt_proto::BlobState { stored, received, size, refused: self.refused, damaged: self.damaged && !stored, from: self.from }
+        silt_proto::BlobState {
+            stored,
+            received,
+            size,
+            refused: self.refused,
+            damaged: self.damaged && !stored,
+            from: self.from,
+            not_kept: self.not_kept && !stored,
+        }
     }
 }
 

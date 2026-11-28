@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use silt_checkout::{Bridge, DiskAction, DiskContent, DiskEntry, DiskFile, ImportFile, TEXT_LIMIT, import};
-use silt_log::{Author, Content, Delta, Family, FileView, Op};
+use silt_log::{Author, Base, Content, Delta, Family, FileView, Op};
 use silt_types::{ActorId, BlobHash, GitOid, ThreadId};
 
 const THREAD: ThreadId = ThreadId(1);
@@ -13,8 +13,14 @@ fn oid(byte: u8) -> GitOid {
     GitOid([byte; 20])
 }
 
-fn bases() -> HashMap<GitOid, String> {
-    HashMap::from([(oid(1), "fn main() {\n    println!(\"hi\");\n}\n".to_owned()), (oid(2), "# readme\n".to_owned())])
+const TEXT_BASE: BlobHash = BlobHash([6; 32]);
+
+fn bases() -> HashMap<Base, String> {
+    HashMap::from([
+        (Base::Git(oid(1)), "fn main() {\n    println!(\"hi\");\n}\n".to_owned()),
+        (Base::Git(oid(2)), "# readme\n".to_owned()),
+        (Base::Blob(TEXT_BASE), "notes\n".to_owned()),
+    ])
 }
 
 struct Checkout {
@@ -137,7 +143,7 @@ fn family_text(family: &Family, path: &str) -> String {
     let inode = family.tree().paths()[path];
     match family.file(inode) {
         Some(FileView::Text(text)) => text,
-        Some(FileView::GitText(oid)) => bases()[&oid].clone(),
+        Some(FileView::GitText(oid)) => bases()[&Base::Git(oid)].clone(),
         other => panic!("{other:?}"),
     }
 }
@@ -147,7 +153,7 @@ fn import_materializes_and_edits_flow_to_the_other_checkout() {
     let mut family = imported_family();
     let mut a = Checkout::new(1, &family);
     let mut b = Checkout::new(2, &family);
-    assert_eq!(a.disk["src/main.rs"], bases()[&oid(1)]);
+    assert_eq!(a.disk["src/main.rs"], bases()[&Base::Git(oid(1))]);
 
     let deltas = a.edit(&mut family, "src/main.rs", Some("fn main() {\n    println!(\"hello\");\n}\n"));
     assert_eq!(deltas.len(), 2, "a one-word change is one delete and one insert");
@@ -227,7 +233,7 @@ fn edits_continue_after_many_rounds() {
     let mut family = imported_family();
     let mut a = Checkout::new(1, &family);
     let mut b = Checkout::new(2, &family);
-    let mut expected = bases()[&oid(2)].clone();
+    let mut expected = bases()[&Base::Git(oid(2))].clone();
     for round in 0..20 {
         expected.push_str(&format!("line {round}\n"));
         let (writer, reader) = if round % 2 == 0 { (&mut a, &mut b) } else { (&mut b, &mut a) };
@@ -354,7 +360,7 @@ fn a_git_file_too_long_for_text_is_replaced_rather_than_edited() {
     let generated = ImportFile { path: "generated.json".into(), oid: oid(4), executable: false };
     import(&mut family, ActorId(100), THREAD, Some((oid(9), None)), &[generated], 0).expect("imports");
     let mut bases = bases();
-    bases.insert(oid(4), "x".repeat(TEXT_LIMIT + 1));
+    bases.insert(Base::Git(oid(4)), "x".repeat(TEXT_LIMIT + 1));
     let mut bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::new());
     let ingested = bridge
         .ingest(&mut family, &mut bases, "generated.json", Some(Checkout::file("{}\n")), &Author::User, 0)
@@ -428,4 +434,58 @@ fn a_rename_is_a_move_so_concurrent_edits_follow_the_file() {
     assert_eq!(a.disk["src/bin/app.rs"], merged);
     assert_eq!(b.disk.get("src/bin/app.rs").map(String::as_str), Some(merged));
     assert!(!b.disk.contains_key("src/main.rs"));
+}
+
+/// A family with an untracked text file held by its base, and a file over
+/// the record limit (ADR 0146).
+fn family_with_references() -> (Family, silt_crdt::InodeId, silt_crdt::InodeId) {
+    let mut family = Family::new();
+    let create = |family: &mut Family, name: &str, content: Content| {
+        let op = Op::Create {
+            kind: silt_crdt::InodeKind::File,
+            parent: silt_crdt::Parent::Root,
+            name: name.into(),
+            content,
+            executable: false,
+        };
+        let delta = family.delta(ActorId(100), THREAD, Author::User, 0, family.thread_head(THREAD), op);
+        family.apply(delta.clone(), &mut bases()).expect("applies");
+        silt_crdt::InodeId(delta.span.first())
+    };
+    let notes = create(&mut family, "notes.txt", Content::TextBlob(TEXT_BASE));
+    let large = create(&mut family, "game.pak", Content::Unrecorded { size: 1 << 40 });
+    (family, notes, large)
+}
+
+#[test]
+fn a_text_blob_is_written_from_its_base_and_edited_as_text() {
+    let (mut family, notes, _) = family_with_references();
+    let mut checkout = Checkout::new(1, &family);
+    assert_eq!(checkout.disk.get("notes.txt").map(String::as_str), Some("notes\n"));
+    let edits = checkout.edit(&mut family, "notes.txt", Some("notes\nmore\n"));
+    assert!(edits.iter().all(|delta| matches!(delta.op, Op::Text { .. })), "edited, not replaced: {edits:?}");
+    assert_eq!(family_text(&family, "notes.txt"), "notes\nmore\n");
+    assert_eq!(family.file(notes), Some(FileView::Text("notes\nmore\n".into())));
+}
+
+#[test]
+fn a_text_blob_whose_base_isnt_here_is_written_as_its_blob() {
+    let (family, notes, _) = family_with_references();
+    let bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::new());
+    let actions = bridge.reconcile(&family, &mut HashMap::new(), [notes]);
+    assert!(
+        matches!(&actions[..], [DiskAction::Write { path, content: DiskContent::Blob(hash), .. }] if path == "notes.txt" && *hash == TEXT_BASE),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn an_unrecorded_file_is_never_written_and_its_absence_is_no_delete() {
+    let (mut family, _, large) = family_with_references();
+    let mut checkout = Checkout::new(1, &family);
+    assert!(!checkout.disk.contains_key("game.pak"), "nothing to write");
+    assert!(!checkout.bridge.entries().contains_key("game.pak"), "no entry for it");
+    let deltas = checkout.edit(&mut family, "game.pak", None);
+    assert!(deltas.is_empty(), "{deltas:?}");
+    assert_eq!(family.file(large), Some(FileView::Unrecorded { size: 1 << 40 }));
 }

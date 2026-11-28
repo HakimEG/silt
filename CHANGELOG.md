@@ -7,7 +7,7 @@ User-visible changes, newest first. The format follows [Keep a Changelog](https:
 Silt has no releases yet; this section collects what changes until the first one. The git history has everything before this file began.
 
 ### What Silt does so far
-Protocol version 26.
+Protocol version 27.
 - **Recording** Claude Code, Codex, Qudiks, Gemini CLI, Antigravity CLI, OpenCode and GitHub Copilot CLI sessions, run through `silt <agent>`, with or without a daemon, and importing the sessions already on disk.
 - **Handoff, forks and merge requests** between machines and people, through a server you host, or kept on one machine; several servers per machine.
 - **History and search** across compaction, the history graph, forking from and reverting to a turn, and commits linked to turns.
@@ -39,6 +39,7 @@ Protocol version 26.
 - Three channels: stable, nightly and dev. A build of your own clone is now a dev build, and `silt --version` says `dev` where it said `nightly`. A nightly build says when a newer nightly is out and links to it; a dev build updates its clone as before. The desktop window's title names the channel, as `Silt (dev)`, and plain `Silt` on stable.
 
 ### Changed
+- **The sync protocol goes to 27: update every machine and the server together.** A thread's files can now be held as a text base stored once as a blob, or recorded by path and size only when they're too large to record (ADR 0146). Every machine, the server's views and the web UI read both, so a machine on 26 can't read a family that has them. Nothing records files this way yet.
 - Steering Claude no longer stops its turn and the command it runs: Silt sends the steer as a prompt, which Claude Code takes in at its next step. A steer an agent refuses now waits in the queue for the turn to end, rather than cancelling the turn (ADR 0138).
 - A thread's header is one line: its title, a pill when the agent waits on you or stopped with an error, then Fork, Share and the panel's toggle. The meta line, This machine only, the sandbox shield and the More menu are gone, as is the bar over the composer and its Create PR on the forge (ADR 0135).
 - Right-click a thread in the sidebar or on All threads for its menu: pin, snooze and settle, Copy thread ID for `silt resume` and `silt fork`, Fork, History of this thread (the graph on its family, as Details' View graph opens too), History graph, Join live, and for a chat or a Local only thread, moving it to a project or erasing it.

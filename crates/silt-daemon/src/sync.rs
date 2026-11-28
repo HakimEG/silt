@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use silt_crdt::InodeId;
-use silt_log::{Applied, ConvOp, Delta, LogError, Op};
+use silt_log::{Applied, Base, ConvOp, Delta, LogError, Op};
 use silt_proto::{Listing, ThreadInfo};
 use silt_store::{CheckoutId, SearchRow, Store, SyncState, ThreadRecord};
 use silt_sync::{ClientSync, Effect, Outcome};
@@ -340,16 +340,26 @@ impl Core {
         let mut heads_before = HashMap::new();
         if self.families.contains_key(&family_id) {
             let repo = self.family_repo(family_id)?;
-            let family = self.families.get_mut(&family_id).expect("checked above");
             for checkout in self.checkouts.values().filter(|checkout| checkout.family == family_id) {
-                heads_before.insert(checkout.record.thread, family.thread_head(checkout.record.thread));
+                heads_before.insert(checkout.record.thread, self.families[&family_id].thread_head(checkout.record.thread));
             }
-            for (index, delta) in deltas.into_iter().enumerate() {
-                match family.apply(delta.clone(), &mut RepoBases(&repo)) {
-                    Ok(Applied::New) => fresh.push(delta),
+            let mut index = 0;
+            while let Some(delta) = deltas.get(index) {
+                let family = self.families.get_mut(&family_id).expect("checked above");
+                match family.apply(delta.clone(), &mut RepoBases::new(&repo, self.store.blobs())) {
+                    Ok(Applied::New) => fresh.push(delta.clone()),
                     Ok(Applied::AlreadyKnown) => {}
-                    Err(LogError::MissingBase(oid)) => {
-                        warn!(%oid, family = %family_id, "a delta from the server needs a git blob this clone doesn't have yet");
+                    // A text base is fetched as any blob is, then the delta is tried again (ADR 0146).
+                    Err(LogError::MissingBase(Base::Blob(hash))) if !self.store.blobs().contains(hash) => {
+                        if let Err(error) = self.blob(family_id, hash).await {
+                            warn!(%error, %hash, family = %family_id, "a delta from the server needs a text base that couldn't be fetched");
+                            stopped = Some(index);
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(LogError::MissingBase(base)) => {
+                        warn!(%base, family = %family_id, "a delta from the server needs a base this machine doesn't have yet");
                         stopped = Some(index);
                         break;
                     }
@@ -358,6 +368,7 @@ impl Core {
                         warn!(%error, id = %delta.span.first(), thread = %delta.thread, op, "skipping a delta from the server that can't apply here");
                     }
                 }
+                index += 1;
             }
         } else {
             let raw = self.families.raw_entry(family_id);
@@ -434,7 +445,11 @@ impl Core {
             } else {
                 deltas.iter().filter(|delta| !checkout.bridge.is_own(delta)).filter_map(touched_inode).collect()
             };
-            let actions = checkout.bridge.reconcile(&self.families[&family_id], &mut RepoBases(&checkout.repo), inodes);
+            let actions = checkout.bridge.reconcile(
+                &self.families[&family_id],
+                &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+                inodes,
+            );
             let again = self.perform(id, actions).await?;
             self.ingest_changed_meanwhile(id, again).await?;
         }

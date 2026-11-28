@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use silt_agents::{Entry, Transcripts};
 use silt_crdt::{InodeId, InodeKind, VersionVector};
 use silt_log::{
-    Author, BaseText, ConvOp, Delta, Family, FileView, GitOp, Hidden, Hide, HistoryItem, HistorySource, Op, TurnMark,
+    Author, Base, BaseText, ConvOp, Delta, Family, FileView, GitOp, Hidden, Hide, HistoryItem, HistorySource, Op, TurnMark,
 };
 use silt_store::ThreadRecord;
 use silt_types::{DeltaId, FamilyId, Frontier, GitOid, ThreadId};
@@ -468,7 +468,7 @@ impl Core {
         let tree = family.tree().at(|id| head.contains(id));
         let ours: BTreeMap<String, InodeId> =
             tree.paths().into_iter().filter(|(_, inode)| tree.kind(*inode) == Some(InodeKind::File)).collect();
-        let text = |oid: GitOid| repos.iter().find_map(|repo| RepoBases(repo).text(oid));
+        let text = |base: Base| repos.iter().find_map(|repo| RepoBases::new(repo, self.store.blobs()).text(base));
         let paths: BTreeSet<&String> = in_git.keys().chain(ours.keys()).filter(|path| only.has(path)).collect();
         let mut changes = Vec::new();
         for path in paths {
@@ -480,11 +480,11 @@ impl Core {
             {
                 continue;
             }
-            let old_text = theirs.map(text);
+            let old_text = theirs.map(|oid| text(Base::Git(oid)));
             let new_text = match &view {
                 Some(FileView::Text(written)) => Some(Some(written.clone())),
-                Some(FileView::GitText(oid)) => Some(text(*oid)),
-                Some(FileView::Blob(_)) => Some(None),
+                Some(view @ (FileView::GitText(_) | FileView::TextBlob(_))) => Some(view.base().and_then(text)),
+                Some(FileView::Blob(_) | FileView::Unrecorded { .. }) => Some(None),
                 None => None,
             };
             if old_text == new_text {
@@ -518,12 +518,18 @@ impl Core {
         let mut media = None;
         let text = match family.file_in_thread_at(thread, &query.path, &at).ok_or_else(missing)? {
             FileView::Text(text) => Some(text),
-            FileView::GitText(oid) => Some(
-                self.family_repos(family_id)
-                    .iter()
-                    .find_map(|repo| RepoBases(repo).text(oid))
-                    .ok_or_else(|| CoreError::Invalid(format!("this machine lacks the git blob {oid}")))?,
-            ),
+            view @ (FileView::GitText(_) | FileView::TextBlob(_)) => {
+                let base = view.base().expect("a text base");
+                let found = match base {
+                    Base::Blob(_) => RepoBases::maybe(None, self.store.blobs()).text(base),
+                    Base::Git(_) => {
+                        self.family_repos(family_id).iter().find_map(|repo| RepoBases::new(repo, self.store.blobs()).text(base))
+                    }
+                };
+                Some(found.ok_or_else(|| CoreError::Invalid(format!("this machine lacks the {base}")))?)
+            }
+            // Never read, so there's nothing to show (ADR 0146).
+            FileView::Unrecorded { .. } => None,
             FileView::Blob(hash) => {
                 // An image or a video plays on the page, by its blob (ADR 0121).
                 media = self.file_media(hash, &query.path);
@@ -581,7 +587,7 @@ impl Core {
             return Vec::new();
         };
         let repo = self.family_repo(family_id).ok();
-        let mut bases = repo.as_ref().map(RepoBases);
+        let mut bases = RepoBases::maybe(repo.as_ref(), self.store.blobs());
         let hidden = hidden.filter(|hidden| !hidden.is_empty());
         let seen = |vv: &VersionVector, id: DeltaId| vv.contains(id) && !hidden.is_some_and(|hidden| hidden.contains(id));
         let file_at = |inode: InodeId, vv: &VersionVector| match hidden {
@@ -598,15 +604,15 @@ impl Core {
         };
         let (before_files, after_files) = (files_at(before), files_at(after));
         let inodes: BTreeSet<InodeId> = before_files.keys().chain(after_files.keys()).copied().collect();
-        let mut git_texts: HashMap<GitOid, String> = HashMap::new();
+        let mut base_texts: HashMap<Base, String> = HashMap::new();
         let mut text_of = |view: &Option<FileView>| -> String {
             match view {
                 Some(FileView::Text(text)) => text.clone(),
-                Some(FileView::GitText(oid)) => git_texts
-                    .entry(*oid)
-                    .or_insert_with(|| bases.as_mut().and_then(|bases| bases.text(*oid)).unwrap_or_default())
-                    .clone(),
-                Some(FileView::Blob(_)) | None => String::new(),
+                Some(view @ (FileView::GitText(_) | FileView::TextBlob(_))) => {
+                    let base = view.base().expect("a text base");
+                    base_texts.entry(base).or_insert_with(|| bases.text(base).unwrap_or_default()).clone()
+                }
+                Some(FileView::Blob(_) | FileView::Unrecorded { .. }) | None => String::new(),
             }
         };
         let mut changed = Vec::new();
@@ -632,7 +638,7 @@ impl Core {
             .into_iter()
             .map(|(inode, old_path, new_path, old, new)| FileChange {
                 inode: Some(inode),
-                binary: matches!(old, Some(FileView::Blob(_))) || matches!(new, Some(FileView::Blob(_))),
+                binary: [&old, &new].iter().any(|view| matches!(view, Some(FileView::Blob(_) | FileView::Unrecorded { .. }))),
                 old_text: text_of(&old),
                 new_text: text_of(&new),
                 old_path,
@@ -1262,5 +1268,46 @@ mod tests {
             binary: true,
         };
         assert_eq!(render_diff(&[change]), "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n");
+    }
+
+    #[tokio::test]
+    async fn a_text_base_reads_as_text_and_an_unrecorded_file_as_a_whole_change() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = silt_store::Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = tokio::sync::mpsc::unbounded_channel();
+        let mut core = Core::load(store, silt_types::ActorId(1), data.path(), events).await.expect("loads");
+        let base = core.store.blobs().put(b"one\ntwo\n").await.expect("stores");
+        let (thread, family_id) = (ThreadId(7), FamilyId(9));
+        let mut family = Family::new();
+        for (name, content) in
+            [("notes.txt", silt_log::Content::TextBlob(base)), ("game.pak", silt_log::Content::Unrecorded { size: 1 << 40 })]
+        {
+            let op =
+                Op::Create { kind: InodeKind::File, parent: silt_crdt::Parent::Root, name: name.into(), content, executable: false };
+            let delta = family.delta(silt_types::ActorId(1), thread, Author::User, 0, family.thread_head(thread), op);
+            family.apply(delta, &mut RepoBases::maybe(None, core.store.blobs())).expect("applies");
+        }
+        let head = family.thread_head(thread);
+        let after = family.graph().version_vector(&head);
+        core.families.insert(family_id, family);
+        let record = ThreadRecord {
+            id: thread,
+            family: family_id,
+            repo_root: std::path::PathBuf::new(),
+            repo: "example.com/repo".into(),
+            created_ms: 0,
+            owner: String::new(),
+        };
+        core.threads.insert(thread, record);
+
+        let changes = core.changes(family_id, &VersionVector::default(), &after);
+        let shown: Vec<(&str, &str, bool)> =
+            changes.iter().map(|change| (change.path(), change.new_text.as_str(), change.binary)).collect();
+        assert_eq!(shown, [("game.pak", "", true), ("notes.txt", "one\ntwo\n", false)]);
+
+        let link = |path: &str| silt_proto::view::FileQuery { path: path.into(), at: Some(head.to_string()) };
+        assert_eq!(core.file_for_link(thread, &link("notes.txt")).expect("a file").text.as_deref(), Some("one\ntwo\n"));
+        let unrecorded = core.file_for_link(thread, &link("game.pak")).expect("a file");
+        assert_eq!((unrecorded.text, unrecorded.media), (None, None));
     }
 }

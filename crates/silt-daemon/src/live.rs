@@ -85,7 +85,7 @@ impl Core {
             if family.graph().contains(delta.span.first()) {
                 continue;
             }
-            family.apply(delta.clone(), &mut RepoBases(&repo))?;
+            family.apply(delta.clone(), &mut RepoBases::new(&repo, self.store.blobs()))?;
             applied.push(delta);
         }
         self.persist(family_id, &applied).await?;
