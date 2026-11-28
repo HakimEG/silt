@@ -346,7 +346,7 @@ async fn mr_details(
         }
     };
     if let Some(view) = view {
-        for field in ["diff", "conflicts", "files"] {
+        for field in ["diff", "conflicts", "files", "binary_conflicts"] {
             details[field] = view[field].clone();
         }
     }

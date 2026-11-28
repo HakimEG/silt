@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use exn::Exn;
-use silt_daemon::protocol::{Request, SearchFilters};
+use silt_daemon::protocol::{MrSide, Request, SearchFilters};
 use silt_log::Hide;
 use silt_proto::OrgChange;
 
@@ -523,7 +523,13 @@ enum MrCommand {
         hide_others: bool,
     },
     /// Merge it into its target (on the device working on the target)
-    Approve { mr: String },
+    Approve {
+        mr: String,
+        /// Which side a binary file both sides changed keeps, as
+        /// <path>=fork or <path>=target; once for each such file
+        #[arg(long, value_name = "PATH=SIDE", value_parser = parse_keep)]
+        keep: Vec<(String, MrSide)>,
+    },
     /// Decline it; both threads carry on
     Decline {
         mr: String,
@@ -1024,7 +1030,7 @@ fn run() -> Result<(), Exn<CliError>> {
             MrCommand::Create { thread, title, summary } => commands::mr_create(thread, title, summary),
             MrCommand::List { thread } => commands::mr_list(thread),
             MrCommand::Show { mr, hide_git, hide_others } => commands::mr_show(&mr, Hide { git: hide_git, others: hide_others }),
-            MrCommand::Approve { mr } => commands::mr_approve(&mr),
+            MrCommand::Approve { mr, keep } => commands::mr_approve(&mr, keep.into_iter().collect()),
             MrCommand::Decline { mr, reason } => commands::mr_decline(&mr, reason),
             MrCommand::RequestChanges { mr, reason } => commands::mr_request_changes(&mr, &reason.join(" ")),
             MrCommand::Guide { mr, text } => commands::mr_guide(&mr, (!text.is_empty()).then(|| text.join(" "))),
@@ -1233,4 +1239,10 @@ fn run() -> Result<(), Exn<CliError>> {
             Ok(())
         }
     }
+}
+
+/// `--keep`'s `<path>=<side>`, split at the last `=` as a path may hold one.
+fn parse_keep(text: &str) -> Result<(String, MrSide), String> {
+    let (path, side) = text.rsplit_once('=').ok_or_else(|| format!("{text:?} is not <path>=fork or <path>=target"))?;
+    Ok((path.to_owned(), side.parse()?))
 }

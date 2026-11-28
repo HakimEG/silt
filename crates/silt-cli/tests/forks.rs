@@ -559,3 +559,67 @@ fn the_git_mirror_shows_and_takes_only_what_each_person_may() {
     );
     assert!(thread_ref(&String::from_utf8_lossy(&mirror_git(alice, server, &["ls-remote", "URL"]).stdout)));
 }
+
+#[test]
+fn a_binary_both_sides_changed_is_a_conflict_the_approver_settles() {
+    let Team { alice, bob, .. } = &team();
+    let logo = alice.repo.join("logo.bin");
+    fs::write(&logo, b"\0base\xff").expect("Alice has a binary");
+    alice.silt(&["claude"]);
+    let thread = thread_of(alice);
+    let alice_session = first_session(alice);
+    assert!(eventually(|| bob.log_line(&thread).is_some()));
+    let forked = bob.silt_with(&["fork", &thread], &[("FAKE_SAY", "Bob here"), ("FAKE_LINE", "fn bob() {}")]);
+    let fork_checkout = checkout_from(&forked.stderr);
+    let fork = bob
+        .stdout(&["log"])
+        .lines()
+        .find(|line| line.contains(&format!("fork of {thread}")))
+        .and_then(|line| line.split_whitespace().next())
+        .expect("the fork is listed")
+        .to_owned();
+    let fork_logo = fork_checkout.join("logo.bin");
+    assert_eq!(fs::read(&fork_logo).expect("the fork has it"), b"\0base\xff");
+
+    // Each side changes it, Bob first, so last-writer-wins alone would keep Alice's.
+    let fork_main = fork_checkout.join("src/main.rs");
+    let both_change = |bob_bytes: &[u8], alice_bytes: &[u8]| {
+        fs::write(&fork_logo, bob_bytes).expect("Bob changes it");
+        // A binary's diff looks alike whatever its bytes; a line written after it shows it was taken in.
+        let marker = format!("// logo {}", bob_bytes.len());
+        fs::write(&fork_main, read(&fork_main) + &marker + "\n").expect("Bob notes it");
+        assert!(eventually(|| bob.stdout(&["diff", &fork]).contains(&marker)));
+        fs::write(&logo, alice_bytes).expect("Alice changes it");
+        hook(alice, &alice_session, "UserPromptSubmit");
+        hook(alice, &alice_session, "Stop");
+    };
+    let offer = |title: &str| {
+        let opened = bob.silt(&["mr", "create", "--thread", &fork, "--title", title]);
+        let mr = mr_id(&opened.stdout);
+        assert!(
+            eventually(|| alice.try_stdout(&["mr", "show", &mr]).contains("logo.bin: both changed this binary file")),
+            "Alice sees the conflict: {}\n--- last turn:\n{}\n--- history:\n{}",
+            alice.try_stdout(&["mr", "show", &mr]),
+            alice.try_stdout(&["diff", &thread, "--base", "last-turn"]),
+            alice.try_stdout(&["history", &thread]),
+        );
+        mr
+    };
+
+    both_change(b"\0bob\xff", b"\0alice\xff");
+    let mr = offer("Bob's logo");
+    let refused = alice.run(&["mr", "approve", &mr]);
+    assert!(!refused.status.success());
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(why.contains("binary file logo.bin") && why.contains("--keep <path>=fork"), "the approver picks a side: {why}");
+    alice.silt(&["mr", "approve", &mr, "--keep", "logo.bin=target"]);
+    assert!(eventually(|| read(&alice.repo.join("src/main.rs")).contains("fn bob() {}")), "the rest merges");
+    assert_eq!(fs::read(&logo).expect("logo"), b"\0alice\xff", "the target's bytes stay");
+    assert!(alice.stdout(&["mr", "show", &mr]).contains("logo.bin: the merge kept the target's"));
+
+    both_change(b"\0bob again\xff", b"\0alice again\xff");
+    let mr = offer("Bob's logo, again");
+    alice.silt(&["mr", "approve", &mr, "--keep", "logo.bin=fork"]);
+    assert!(eventually(|| fs::read(&logo).expect("logo") == b"\0bob again\xff"), "the fork's bytes win");
+    assert!(alice.stdout(&["mr", "show", &mr]).contains("logo.bin: the merge kept the fork's"));
+}

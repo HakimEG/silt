@@ -86,6 +86,7 @@ Each one fails a test while it's out of date. Never edit them by hand.
   - `fixture.sh`: a thread, a fork and an MR;
   - `live-fixture.sh`: a server and two people;
   - `workspaces-fixture.sh`: two servers;
+  - `binary-fixture.sh`: `fixture.sh`'s, and a merge request with a binary both sides changed;
   - `local-fixture.sh`: a Local only workspace with a local model, and `fake-hub.py` standing in for Hugging Face.
   They need `target/debug/silt`.
 - `web/e2e/probe-repo.sh`: the probe plugin as a third party's git repository, with the SDK inside it, and `bump` to tag a newer version; `crates/silt-cli/tests/git_plugins.rs` builds the same.
