@@ -195,6 +195,36 @@ impl Core {
         }
     }
 
+    /// Leaves out of `worklist` the files a new thread's first scan will
+    /// still read that are as listed, so a rescan meanwhile, as a hook or
+    /// the watcher's first look asks for, only stats them. Those changed
+    /// since are read now, and no longer wait.
+    pub(crate) fn leave_to_first_capture(&mut self, checkout_id: CheckoutId, worklist: &mut Vec<String>) {
+        let (Some(queue), Some(listed), Some(checkout)) =
+            (self.first_captures.get_mut(&checkout_id), self.as_listed.get(&checkout_id), self.checkouts.get(&checkout_id))
+        else {
+            return;
+        };
+        let root = &checkout.record.path;
+        let as_listed = |path: &str| {
+            let found = std::fs::symlink_metadata(root.join(path)).ok().filter(std::fs::Metadata::is_file);
+            listed.get(path).is_some_and(|listed| *listed == found.as_ref().map(FileStat::of))
+        };
+        let waiting: HashSet<&str> = queue.iter().map(String::as_str).collect();
+        let mut reading = HashSet::new();
+        worklist.retain(|path| {
+            if !waiting.contains(path.as_str()) {
+                return true;
+            }
+            if as_listed(path) {
+                return false;
+            }
+            reading.insert(path.clone());
+            true
+        });
+        queue.retain(|queued| !reading.contains(queued));
+    }
+
     /// Who a new thread's file still to read is by, read with `found`'s
     /// stat (`None`: not there), when the race rule decides: as listed, the
     /// import's; changed since the listing, whoever changed it, as for any
@@ -343,6 +373,11 @@ mod deferred {
         let family = core.families.get(&created.family).expect("held");
         let ahead = &family.log()[before..];
         assert!(!ahead.is_empty() && ahead.iter().all(|delta| delta.author == Author::Import), "{ahead:?}");
+        // A rescan meanwhile, as the watcher's first look or a hook asks for,
+        // reads only what changed since the listing.
+        core.rescan(checkout).await.expect("rescans");
+        let waiting: Vec<&str> = core.first_captures[&checkout].iter().map(String::as_str).collect();
+        assert_eq!(waiting, ["gone.txt", "new.txt"]);
         while let Ok(event) = inbox.try_recv() {
             if let Event::FirstCapture { checkout } = event {
                 core.capture_first(checkout).await;
@@ -363,6 +398,8 @@ mod deferred {
         assert_eq!(authors, HashSet::from(["Import".to_owned(), "User".to_owned()]), "the racing file is the person's");
 
         let folder = core.store.folder_files(&core.checkout(checkout).expect("held").record.path).await.expect("reads");
-        assert!(folder["same.txt"].oid.is_some() && folder["new.txt"].hash.is_some(), "kept for the next thread here");
+        // Written just now, so read again by the rescan: the rows stay, but
+        // don't vouch for them until they're older than the racy margin.
+        assert!(folder.contains_key("same.txt") && folder["new.txt"].hash.is_some(), "kept for the next thread here");
     }
 }

@@ -1945,7 +1945,8 @@ impl Core {
 
     /// Records changes under `paths` (absolute; directories are scanned).
     pub(crate) async fn ingest_paths(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
-        let planned = self.plan_ingest(checkout_id, paths).await?;
+        let mut planned = self.plan_ingest(checkout_id, paths).await?;
+        self.leave_to_first_capture(checkout_id, &mut planned.worklist);
         self.ingest_planned(checkout_id, planned).await
     }
 
