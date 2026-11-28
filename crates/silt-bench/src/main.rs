@@ -1,7 +1,7 @@
 //! Measures Silt against its performance budgets (ADR 0034).
 //!
 //! `silt-bench check` measures the enforced budgets and fails on any over
-//! its limit; the gate runs it. `silt-bench report` measures every budget.
+//! its limit, and reports the pending ones; the gate runs it. `silt-bench report` measures every budget.
 //! A cloud session's machine has its own limits (ADR 0037).
 //! Build both binaries with `cargo build --profile perf -p silt-cli -p
 //! silt-bench`, since debug timings say nothing about what people see.
@@ -21,7 +21,7 @@ use clap::{Parser, Subcommand};
 use exn::{Exn, ResultExt};
 
 use budgets::{BUDGETS, Budget, Env, Machine, Measured, Status, Verdict};
-use fixtures::Fixtures;
+use fixtures::{Fixtures, TreeSize};
 use measure::Scenario;
 
 #[derive(Debug, thiserror::Error)]
@@ -52,11 +52,17 @@ struct Cli {
     /// Pass a budget over its limit by at most this many percent, with a warning
     #[arg(long, global = true, default_value_t = 0)]
     tolerance: u32,
+    /// How big the large working trees are; `large` is for runs by hand,
+    /// and needs as much free disk as its folder's 64 GiB while capture
+    /// copies what it reads
+    #[arg(long, global = true, value_enum, default_value_t = TreeSize::Gate)]
+    trees: TreeSize,
 }
 
 #[derive(Subcommand, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// Measure the enforced budgets, failing on any over its limit
+    /// Measure the enforced budgets, failing on any over its limit, and
+    /// report the pending ones
     Check,
     /// Measure every budget and print them all
     Report,
@@ -104,7 +110,7 @@ async fn run(cli: &Cli) -> Result<bool, Exn<BenchError>> {
     let selected: Vec<&Budget> = BUDGETS
         .iter()
         .filter(|budget| cli.only.is_empty() || cli.only.iter().any(|name| name == budget.name))
-        .filter(|budget| cli.mode == Mode::Report || budget.status == Status::Enforced)
+        .filter(|budget| cli.mode == Mode::Report || matches!(budget.status, Status::Enforced | Status::Pending(_)))
         .collect();
     let scenarios: Vec<Scenario> = Scenario::ALL
         .into_iter()
@@ -119,7 +125,7 @@ async fn run(cli: &Cli) -> Result<bool, Exn<BenchError>> {
     let mut measured: HashMap<&str, Measured> = HashMap::new();
     for scenario in &scenarios {
         let start = Instant::now();
-        measured.extend(scenario.run(&silt, &fixtures, &wanted, cli.keep).await?);
+        measured.extend(scenario.run(&silt, &fixtures, &wanted, cli.keep, cli.trees).await?);
         eprintln!("silt-bench: {scenario:?} measured in {:.1?}", start.elapsed());
     }
     if cli.mode == Mode::Check {
@@ -129,7 +135,7 @@ async fn run(cli: &Cli) -> Result<bool, Exn<BenchError>> {
         for scenario in &scenarios {
             if scenario.budgets().iter().any(|name| over(&selected, limits, &measured, name)) {
                 eprintln!("silt-bench: over budget; measuring {scenario:?} again");
-                for (name, again) in scenario.run(&silt, &fixtures, &wanted, cli.keep).await? {
+                for (name, again) in scenario.run(&silt, &fixtures, &wanted, cli.keep, cli.trees).await? {
                     let better = measured.get(name).map_or(again, |first| budgets::better(*first, again));
                     measured.insert(name, better);
                 }
