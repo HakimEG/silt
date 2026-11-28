@@ -128,9 +128,7 @@ pub(crate) fn apply_stored(family: &mut Family, stored: Vec<Delta>, bases: &mut 
 pub(crate) async fn save_snapshot(store: &Store, family_id: FamilyId, family: &mut Family) -> Result<usize, CoreError> {
     let covers = family.log_len();
     let taken = family.snapshot().map_err(CoreError::Encode)?;
-    for file in &taken.files {
-        store.files().put(&file.data).await?;
-    }
+    store.files().put_all(taken.files.iter().map(|file| file.data.clone()).collect()).await?;
     let snapshot = Snapshot { format: SNAPSHOT_FORMAT, covers: covers as u64, data: taken.data.clone() };
     store.put_snapshot(family_id, &snapshot).await?;
     family.snapshot_stored(&taken, file_reader(store));

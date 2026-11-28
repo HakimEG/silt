@@ -2835,6 +2835,11 @@ impl Core {
         if self.sessions.iter().filter(draining).any(|session| session.family == family_id) {
             return;
         }
+        // A new thread's family is snapshotted once its files are read, not
+        // on the way to its agent's start.
+        if self.first_captures.keys().any(|checkout| self.checkouts.get(checkout).is_some_and(|held| held.family == family_id)) {
+            return;
+        }
         let Some((covered, outdated)) = self.families.snapshotted(&family_id) else {
             return;
         };

@@ -29,6 +29,40 @@ impl BlobStore {
         BlobHash(*blake3::hash(bytes).as_bytes())
     }
 
+    /// [`Self::put`] for many blobs, on one blocking thread rather than a
+    /// few round trips to one for each, as a snapshot of a family of many
+    /// files stores thousands at once.
+    pub async fn put_all(&self, blobs: Vec<Vec<u8>>) -> io::Result<()> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || blobs.iter().try_for_each(|bytes| store.put_blocking(bytes).map(drop)))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    fn put_blocking(&self, bytes: &[u8]) -> io::Result<BlobHash> {
+        let hash = Self::hash(bytes);
+        let path = self.path(hash);
+        if std::fs::exists(&path)? {
+            std::fs::File::options().write(true).open(&path)?.set_modified(SystemTime::now())?;
+            return Ok(hash);
+        }
+        let dir = path.parent().expect("blob paths have a parent");
+        std::fs::create_dir_all(dir)?;
+        let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+        let temporary = dir.join(format!(".{hash}.{}-{unique}.tmp", std::process::id()));
+        let mut file = std::fs::File::create(&temporary)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        if self.durable {
+            file.sync_all()?;
+        }
+        drop(file);
+        std::fs::rename(&temporary, &path)?;
+        if self.durable {
+            silt_os::sync_dir(dir)?;
+        }
+        Ok(hash)
+    }
+
     /// Stores `bytes` durably: written to a file of this call's own, synced,
     /// then renamed into place, so concurrent stores of one blob and crashes
     /// never leave a partial blob behind.

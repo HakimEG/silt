@@ -188,6 +188,10 @@ impl Core {
         } else {
             self.first_captures.remove(&checkout_id);
             self.as_listed.remove(&checkout_id);
+            if let Ok(checkout) = self.checkout(checkout_id) {
+                let family = checkout.family;
+                self.snapshot_if_due(family).await;
+            }
         }
     }
 

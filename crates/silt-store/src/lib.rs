@@ -1740,9 +1740,30 @@ impl Store {
 
     /// [`Self::put_disk_file`] for many files, in one transaction.
     pub async fn put_disk_files(&self, checkout: CheckoutId, files: &[(&str, DiskFile)]) -> Result<(), StoreError> {
+        let encoded = files
+            .iter()
+            .map(|(path, file)| Ok((*path, postcard::to_allocvec(&file.inode)?, file, postcard::to_allocvec(&file.version)?)))
+            .collect::<Result<Vec<_>, StoreError>>()?;
         let mut tx = self.write_transaction().await?;
-        for (path, file) in files {
-            put_disk_file_in(&mut tx, checkout, path, file).await?;
+        for batch in encoded.chunks(ROWS_PER_INSERT) {
+            // Built at runtime: sqlx's macros take a fixed number of values.
+            let mut insert =
+                sqlx::QueryBuilder::new("INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, version) ");
+            insert.push_values(batch, |mut values, (path, inode, file, version)| {
+                values
+                    .push_bind(checkout.0)
+                    .push_bind(*path)
+                    .push_bind(inode.as_slice())
+                    .push_bind(file.hash.as_ref().map_or(&[][..], |hash| hash.0.as_slice()))
+                    .push_bind(i64::try_from(file.size).unwrap_or(i64::MAX))
+                    .push_bind(file.mtime_ns)
+                    .push_bind(version.as_slice());
+            });
+            insert.push(
+                " ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode, hash = excluded.hash,
+                  size = excluded.size, mtime_ns = excluded.mtime_ns, version = excluded.version",
+            );
+            insert.build().execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(())
