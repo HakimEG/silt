@@ -506,13 +506,22 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(left.is_empty(), "no temporary file is left behind");
-        // ext4 and tmpfs leave holes for skipped blocks; APFS allocates a
-        // file this small whole.
-        #[cfg(target_os = "linux")]
+        // Only where the file system keeps holes: a file with the same one,
+        // made by seeking, says whether it does.
+        #[cfg(unix)]
         {
+            use std::io::{Seek as _, Write as _};
             use std::os::unix::fs::MetadataExt as _;
-            let blocks = std::fs::metadata(blobs.file(hash).expect("stored")).expect("stat").blocks();
-            assert!(blocks * 512 < bytes.len() as u64, "zeros take no space where the file system allows");
+            let allocated = |path: &Path| std::fs::metadata(path).expect("stat").blocks() * 512;
+            let probe = dir.path().join("blobs").join("probe");
+            let mut file = std::fs::File::create(&probe).expect("creates");
+            file.seek(io::SeekFrom::Start(BLOCK as u64)).expect("seeks");
+            file.write_all(&bytes[BLOCK..BLOCK * 2]).expect("writes");
+            file.set_len(bytes.len() as u64).expect("sizes");
+            drop(file);
+            let keeps_holes = allocated(&probe) < bytes.len() as u64;
+            let sparse = allocated(&blobs.file(hash).expect("stored")) < bytes.len() as u64;
+            assert_eq!(sparse, keeps_holes, "zeros take no space where the file system keeps holes");
         }
     }
 
