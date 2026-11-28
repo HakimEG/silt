@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use silt_checkout::{Bridge, DiskAction, DiskContent, DiskEntry, DiskFile};
 use silt_crdt::InodeId;
 use silt_git::{ListedFile, Repo};
@@ -15,7 +16,7 @@ use silt_types::{ActorId, BlobHash, DeviceId, FamilyId, Frontier, GitOid, Thread
 use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
-use crate::disk::{self, RawFile};
+use crate::disk::{self, Scan, Scanned};
 use crate::homes::Home;
 use crate::lifecycle::Lifecycle;
 use crate::load::{self, Loaded};
@@ -424,6 +425,7 @@ const RENAME_WAIT: Duration = Duration::from_millis(1000);
 struct RenameWait {
     path: String,
     hash: BlobHash,
+    size: u64,
     at: Instant,
 }
 
@@ -1975,16 +1977,7 @@ impl Core {
         let mut rounds = 0;
         while !worklist.is_empty() && rounds < 8 {
             rounds += 1;
-            let mut retry = Vec::new();
-            for path in std::mem::take(&mut worklist) {
-                // One file that can't be recorded must not keep the rest
-                // of the batch from being recorded.
-                match self.ingest_file(checkout_id, &path).await {
-                    Ok(again) => retry.extend(again),
-                    Err(error) => warn!(%error, path, "could not record a change to a file"),
-                }
-                self.answer_views().await;
-            }
+            let retry = self.ingest_files(checkout_id, std::mem::take(&mut worklist)).await;
             worklist = self.trackable(checkout_id, retry, &HashSet::new())?;
         }
         if ignores_changed {
@@ -2005,47 +1998,73 @@ impl Core {
         listed: &HashSet<String>,
     ) -> Result<Vec<String>, CoreError> {
         let root = self.checkout(checkout_id)?.record.path.clone();
-        let mut vanished: BTreeMap<BlobHash, Vec<String>> = BTreeMap::new();
+        let mut vanished: BTreeMap<(BlobHash, u64), Vec<String>> = BTreeMap::new();
         let mut unrecorded = Vec::new();
         let entries = self.checkout(checkout_id)?.bridge.entries();
         for path in paths {
-            // An unreadable file is left to `ingest_file`, which reports it.
+            // An unreadable file is left to `ingest_files`, which reports it.
             match entries.get(path) {
                 Some(entry) if !listed.contains(path) && matches!(disk::is_file(&root, path), Ok(false)) => {
-                    vanished.entry(entry.hash).or_default().push(path.clone());
+                    vanished.entry((entry.hash, entry.size)).or_default().push(path.clone());
                 }
                 Some(_) => {}
-                None => unrecorded.push(path),
+                None => unrecorded.push(path.clone()),
             }
         }
         let waiting = self.rename_waits.entry(checkout_id).or_default();
         waiting.retain(|wait| wait.at.elapsed() < RENAME_WAIT * 4);
-        // Reading every new file only pays when a file went.
+        // Reading new files only pays when a file went, and only those of a
+        // size that went.
         if vanished.is_empty() && waiting.is_empty() {
             return Ok(Vec::new());
         }
-        let appeared: Vec<_> =
-            unrecorded.into_iter().filter_map(|path| Some((path, disk::read(&root, path).ok().flatten()?))).collect();
+        let sizes: Arc<HashSet<u64>> =
+            Arc::new(vanished.keys().map(|(_, size)| *size).chain(waiting.iter().map(|wait| wait.size)).collect());
+        let hashing = unrecorded.into_iter().map(|path| {
+            let (root, sizes) = (root.clone(), sizes.clone());
+            move || {
+                let (size, ..) = disk::stat(&root, &path).ok().flatten()?;
+                let (hash, size) = disk::hash(&root, &path).ok().flatten().filter(|_| sizes.contains(&size))?;
+                Some((path, hash, size))
+            }
+        });
+        let mut hashed = on_blocking_threads(hashing);
+        let mut appeared = Vec::new();
+        while let Some(found) = self.answering_views_for(hashed.next()).await {
+            appeared.extend(found.ok().flatten());
+        }
         let mut handled = Vec::new();
-        for (to, raw) in appeared {
-            let from = match vanished.get_mut(&raw.hash).and_then(Vec::pop) {
+        for (to, hash, size) in appeared {
+            let from = match vanished.get_mut(&(hash, size)).and_then(Vec::pop) {
                 Some(from) => from,
                 None => {
                     let waiting = self.rename_waits.entry(checkout_id).or_default();
-                    let Some(index) = waiting.iter().position(|wait| wait.hash == raw.hash) else {
+                    let Some(index) = waiting.iter().position(|wait| wait.hash == hash && wait.size == size) else {
                         continue;
                     };
                     waiting.remove(index).path
                 }
             };
             let from = &from;
-            let disk_file = self.disk_file(checkout_id, to, raw).await?;
+            let (scan_root, scan_path, blobs) = (root.clone(), to.clone(), self.store.blobs().clone());
+            let scanned =
+                self.answering_views(tokio::task::spawn_blocking(move || disk::scan(&scan_root, &scan_path, None, &blobs)));
+            // Changed again since it was hashed: recorded as a delete and a
+            // new file instead, by `ingest_files`.
+            let Ok(Ok(Scan::Found(scanned))) = scanned.await else {
+                continue;
+            };
+            if scanned.hash != hash {
+                continue;
+            }
+            let to = &to;
+            let disk_file = self.disk_file(checkout_id, to, scanned).await?;
             let author = self.author_for(checkout_id);
             let family_id = self.checkout(checkout_id)?.family;
             let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
             let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
             // A move that can't be recorded is recorded as a delete and a
-            // new file instead, by `ingest_file`.
+            // new file instead, by `ingest_files`.
             let renamed = checkout.bridge.rename(family, &mut RepoBases(&checkout.repo), from, to, &disk_file, &author, now_ms());
             let ingested = match renamed {
                 Ok(Some(ingested)) => ingested,
@@ -2055,9 +2074,7 @@ impl Core {
                     continue;
                 }
             };
-            self.persist(family_id, &ingested.deltas).await?;
-            self.persist_entry(checkout_id, from).await?;
-            self.persist_entry(checkout_id, to).await?;
+            self.persist_captured(family_id, checkout_id, &ingested.deltas, &[from.clone(), to.clone()]).await?;
             self.touched(&author, to).await?;
             self.propagate(checkout_id, &ingested.deltas).await?;
             handled.extend([from.clone(), to.clone()]);
@@ -2075,11 +2092,11 @@ impl Core {
         &mut self,
         checkout_id: CheckoutId,
         root: &Path,
-        vanished: impl Iterator<Item = (BlobHash, Vec<String>)>,
+        vanished: impl Iterator<Item = ((BlobHash, u64), Vec<String>)>,
     ) -> Vec<String> {
         let waiting = self.rename_waits.entry(checkout_id).or_default();
         let mut held = Vec::new();
-        for (hash, paths) in vanished {
+        for ((hash, size), paths) in vanished {
             for path in paths {
                 match waiting.iter().position(|wait| wait.path == path) {
                     Some(index) if waiting[index].at.elapsed() >= RENAME_WAIT => {
@@ -2087,7 +2104,7 @@ impl Core {
                     }
                     Some(_) => held.push(path),
                     None => {
-                        waiting.push(RenameWait { path: path.clone(), hash, at: Instant::now() });
+                        waiting.push(RenameWait { path: path.clone(), hash, size, at: Instant::now() });
                         held.push(path);
                     }
                 }
@@ -2140,7 +2157,12 @@ impl Core {
 
     /// Waits for `work`, answering pages' views meanwhile.
     pub(crate) async fn answering_views<T>(&mut self, work: tokio::task::JoinHandle<T>) -> Result<T, tokio::task::JoinError> {
-        let mut work = work;
+        self.answering_views_for(work).await
+    }
+
+    /// [`Self::answering_views`] for any future that doesn't hold the core.
+    pub(crate) async fn answering_views_for<F: Future>(&mut self, work: F) -> F::Output {
+        let mut work = std::pin::pin!(work);
         loop {
             tokio::select! {
                 biased;
@@ -2154,47 +2176,145 @@ impl Core {
         }
     }
 
-    /// Records one file's disk state. Returns paths that changed again
-    /// meanwhile and need another pass.
-    pub(crate) async fn ingest_file(&mut self, checkout_id: CheckoutId, path: &str) -> Result<Vec<String>, CoreError> {
-        let root = self.checkout(checkout_id)?.record.path.clone();
-        let entry = self.checkout(checkout_id)?.bridge.entries().get(path).cloned();
-        // Same size and modification time as recorded: unchanged, without
-        // reading and hashing it, which a rescan would do for every file.
-        if let (Some(entry), Ok(Some((size, mtime_ns, _)))) = (&entry, disk::stat(&root, path))
-            && entry.size == size
-            && entry.mtime_ns == mtime_ns
-            && settled(mtime_ns, now_ms())
-        {
-            return Ok(Vec::new());
+    /// Records the disk state of `paths`. They are read, hashed and stored on
+    /// blocking threads, a few at a time, while the core applies what was
+    /// read in batches, each stored in one transaction, and answers pages'
+    /// views while it waits (ADR 0128). Returns paths that changed again
+    /// meanwhile and need another pass. One file that can't be recorded
+    /// doesn't keep the rest from being recorded.
+    pub(crate) async fn ingest_files(&mut self, checkout_id: CheckoutId, paths: Vec<String>) -> Vec<String> {
+        let Ok(checkout) = self.checkout(checkout_id) else {
+            return Vec::new();
+        };
+        let (root, entries, blobs) = (checkout.record.path.clone(), checkout.bridge.entries(), self.store.blobs().clone());
+        let looking = paths.into_iter().map(|path| {
+            let (root, blobs, entry) = (root.clone(), blobs.clone(), entries.get(&path).cloned());
+            move || {
+                let scan = look(&root, &path, entry.as_ref(), &blobs);
+                (path, entry, scan)
+            }
+        });
+        let mut scans = on_blocking_threads(looking.collect::<Vec<_>>());
+        let (mut batch, mut again) = (Captured::default(), Vec::new());
+        loop {
+            let next = match scans.next().now_or_never() {
+                Some(next) => next,
+                // What's read so far is stored before waiting, so a view
+                // answered meanwhile sees only what's stored.
+                None => {
+                    again.extend(self.flush(checkout_id, &mut batch).await);
+                    self.answering_views_for(scans.next()).await
+                }
+            };
+            let Some(joined) = next else {
+                break;
+            };
+            let (path, entry, scan) = match joined {
+                Ok(scanned) => scanned,
+                Err(error) => {
+                    warn!(%error, "could not read a file to record it");
+                    continue;
+                }
+            };
+            let staged = match scan {
+                Ok(scan) => self.stage(checkout_id, &path, entry, scan, &mut batch).await,
+                Err(error) => Err(error.into()),
+            };
+            if let Err(error) = staged {
+                warn!(%error, path, "could not record a change to a file");
+            }
+            if batch.is_full() {
+                again.extend(self.flush(checkout_id, &mut batch).await);
+                self.answer_views().await;
+            }
         }
-        let raw = disk::read(&root, path)?;
-        let entry_hash = entry.map(|entry| entry.hash);
-        let family_id = self.checkout(checkout_id)?.family;
-        let thread = self.checkout(checkout_id)?.record.thread;
+        again.extend(self.flush(checkout_id, &mut batch).await);
+        again
+    }
+
+    /// Applies what was read of one file to the family in memory, adding the
+    /// deltas to `batch` for [`Self::flush`] to store.
+    async fn stage(
+        &mut self,
+        checkout_id: CheckoutId,
+        path: &str,
+        entry: Option<DiskEntry>,
+        scan: Scan,
+        batch: &mut Captured,
+    ) -> Result<(), CoreError> {
+        let checkout = self.checkout(checkout_id)?;
+        // Written or recorded since it was read, by an earlier file's
+        // writes: read again rather than take what was read for current.
+        if checkout.bridge.entries().get(path) != entry.as_ref() {
+            batch.again.push(path.to_owned());
+            return Ok(());
+        }
+        let (family_id, thread) = (checkout.family, checkout.record.thread);
         let in_family =
             || self.families.get(&family_id).is_some_and(|family| family.thread_view(thread).paths().contains_key(path));
-        match (&raw, entry_hash) {
-            (Some(raw), Some(hash)) if raw.hash == hash => return Ok(Vec::new()),
-            (None, None) if !in_family() => return Ok(Vec::new()),
-            _ => {}
-        }
-        let disk_file = match raw {
-            Some(raw) => Some(self.disk_file(checkout_id, path, raw).await?),
-            None => None,
+        let disk_file = match scan {
+            Scan::Known => return Ok(()),
+            Scan::Absent if entry.is_none() && !in_family() => return Ok(()),
+            Scan::Absent => None,
+            Scan::Found(scanned) => {
+                batch.bytes += scanned.text.as_ref().map_or(0, Vec::len);
+                Some(self.disk_file(checkout_id, path, scanned).await?)
+            }
         };
         let author = self.author_for(checkout_id);
         let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
         let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
         let ingested = checkout.bridge.ingest(family, &mut RepoBases(&checkout.repo), path, disk_file, &author, now_ms())?;
-        self.persist(family_id, &ingested.deltas).await?;
-        self.persist_entry(checkout_id, path).await?;
         if !ingested.deltas.is_empty() {
-            self.touched(&author, path).await?;
+            batch.touched.push(path.to_owned());
         }
-        let again = self.perform(checkout_id, ingested.actions).await?;
-        self.propagate(checkout_id, &ingested.deltas).await?;
-        Ok(again)
+        batch.paths.push(path.to_owned());
+        batch.deltas.extend(ingested.deltas);
+        batch.actions.extend(ingested.actions);
+        Ok(())
+    }
+
+    /// Stores what `batch` staged, in one transaction, then does what follows
+    /// from it. Returns paths that changed again meanwhile.
+    async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
+        let Captured { deltas, actions, paths, touched, again, .. } = std::mem::take(batch);
+        if paths.is_empty() {
+            return again;
+        }
+        let flushed: Result<Vec<String>, CoreError> = async {
+            let family_id = self.checkout(checkout_id)?.family;
+            self.persist_captured(family_id, checkout_id, &deltas, &paths).await?;
+            let author = self.author_for(checkout_id);
+            for path in &touched {
+                self.touched(&author, path).await?;
+            }
+            let again = self.perform(checkout_id, actions).await?;
+            self.propagate(checkout_id, &deltas).await?;
+            Ok(again)
+        }
+        .await;
+        match flushed {
+            Ok(more) => again.into_iter().chain(more).collect(),
+            Err(error) => {
+                warn!(%error, files = paths.len(), "could not record changes to files");
+                again
+            }
+        }
+    }
+
+    /// Stores `deltas` recorded from the checkout's files with its records
+    /// of `paths`, in one transaction (see [`Self::persist`]).
+    async fn persist_captured(
+        &mut self,
+        family_id: FamilyId,
+        checkout_id: CheckoutId,
+        deltas: &[Delta],
+        paths: &[String],
+    ) -> Result<(), CoreError> {
+        let entries = self.checkout(checkout_id)?.bridge.entries();
+        let files: Vec<_> = paths.iter().map(|path| (path.as_str(), entries.get(path).map(stored_entry))).collect();
+        let written = self.store.append_captured(family_id, deltas, checkout_id, &files).await;
+        self.persisted(family_id, deltas, written).await
     }
 
     /// Notes a file an agent of this thread edited, for its peers to hear of
@@ -2208,19 +2328,20 @@ impl Core {
         Ok(())
     }
 
-    async fn disk_file(&self, checkout: CheckoutId, path: &str, raw: RawFile) -> Result<DiskFile, CoreError> {
-        let content = if raw.is_text() {
-            let clean = self.checkout(checkout)?.repo.filters()?.to_git(path, &raw.bytes)?;
-            match String::from_utf8(clean) {
-                Ok(text) => DiskContent::Text(text),
-                Err(error) => DiskContent::Blob(self.store.blobs().put(error.as_bytes()).await?),
+    async fn disk_file(&self, checkout: CheckoutId, path: &str, scanned: Scanned) -> Result<DiskFile, CoreError> {
+        let content = match &scanned.text {
+            Some(bytes) => {
+                let clean = self.checkout(checkout)?.repo.filters()?.to_git(path, bytes)?;
+                match String::from_utf8(clean) {
+                    Ok(text) => DiskContent::Text(text),
+                    Err(error) => DiskContent::Blob(self.store.blobs().put(error.as_bytes()).await?),
+                }
             }
-        } else {
-            DiskContent::Blob(self.store.blobs().put(&raw.bytes).await?)
+            None => DiskContent::Blob(scanned.hash),
         };
         let checkout = self.checkout(checkout)?;
         let executable = if checkout.repo.tracks_file_mode() {
-            raw.executable
+            scanned.executable
         } else {
             // The filesystem can't keep the bit, so what the thread says
             // stands.
@@ -2229,7 +2350,7 @@ impl Core {
                 view.paths().get(path).is_some_and(|inode| view.is_executable(*inode))
             })
         };
-        Ok(DiskFile { content, executable, hash: raw.hash, size: raw.size(), mtime_ns: raw.mtime_ns })
+        Ok(DiskFile { content, executable, hash: scanned.hash, size: scanned.size, mtime_ns: scanned.mtime_ns })
     }
 
     /// Brings other checkouts of the family up to date with `deltas`, taking
@@ -2405,9 +2526,8 @@ impl Core {
         checkout_id: CheckoutId,
         paths: Vec<String>,
     ) -> Result<(), CoreError> {
-        for path in self.trackable(checkout_id, paths, &HashSet::new())? {
-            Box::pin(self.ingest_file(checkout_id, &path)).await?;
-        }
+        let paths = self.trackable(checkout_id, paths, &HashSet::new())?;
+        Box::pin(self.ingest_files(checkout_id, paths)).await;
         Ok(())
     }
 
@@ -2481,16 +2601,7 @@ impl Core {
 
     async fn persist_entry(&self, checkout: CheckoutId, path: &str) -> Result<(), CoreError> {
         match self.checkout(checkout)?.bridge.entries().get(path) {
-            Some(entry) => {
-                let file = silt_store::DiskFile {
-                    inode: entry.inode.0,
-                    hash: entry.hash,
-                    size: entry.size,
-                    mtime_ns: entry.mtime_ns,
-                    version: entry.version.clone(),
-                };
-                self.store.put_disk_file(checkout, path, &file).await?;
-            }
+            Some(entry) => self.store.put_disk_file(checkout, path, &stored_entry(entry)).await?,
             None => self.store.remove_disk_file(checkout, path).await?,
         }
         Ok(())
@@ -3232,6 +3343,67 @@ pub(crate) fn touched_inode(delta: &Delta) -> Option<InodeId> {
 /// Whether a file's modification time can be trusted to change with its
 /// bytes. File times tick coarsely, so two quick writes can share one; a
 /// recent time isn't trusted, as git doesn't.
+/// Files read, hashed and stored at once, off the core.
+fn parallel_reads() -> usize {
+    std::thread::available_parallelism().map_or(4, std::num::NonZero::get).clamp(2, 8)
+}
+
+/// Runs `jobs` on blocking threads, [`parallel_reads`] at a time, giving
+/// their results in order.
+fn on_blocking_threads<T: Send + 'static>(
+    jobs: impl IntoIterator<Item = impl FnOnce() -> T + Send + 'static>,
+) -> impl Stream<Item = Result<T, tokio::task::JoinError>> + Unpin {
+    futures_util::stream::iter(jobs).map(tokio::task::spawn_blocking).buffered(parallel_reads())
+}
+
+/// What capture finds at `path`, on a blocking thread: a file of the same
+/// size and modification time as recorded is unchanged, without reading
+/// it, which a rescan would do for every file.
+fn look(root: &Path, path: &str, entry: Option<&DiskEntry>, blobs: &silt_store::BlobStore) -> std::io::Result<Scan> {
+    if let (Some(entry), Some((size, mtime_ns, _))) = (entry, disk::stat(root, path).ok().flatten())
+        && entry.size == size
+        && entry.mtime_ns == mtime_ns
+        && settled(mtime_ns, now_ms())
+    {
+        return Ok(Scan::Known);
+    }
+    disk::scan(root, path, entry.map(|entry| entry.hash), blobs)
+}
+
+/// Files staged at most, and text bytes, before a batch is stored.
+const BATCH_FILES: usize = 256;
+const BATCH_BYTES: usize = 32 << 20;
+
+/// What a batch of files read for capture changed, until it's stored.
+#[derive(Default)]
+struct Captured {
+    deltas: Vec<Delta>,
+    actions: Vec<DiskAction>,
+    /// The files whose records go with the deltas.
+    paths: Vec<String>,
+    /// Those the deltas changed.
+    touched: Vec<String>,
+    /// Those to read again.
+    again: Vec<String>,
+    bytes: usize,
+}
+
+impl Captured {
+    fn is_full(&self) -> bool {
+        self.paths.len() >= BATCH_FILES || self.bytes >= BATCH_BYTES
+    }
+}
+
+fn stored_entry(entry: &DiskEntry) -> silt_store::DiskFile {
+    silt_store::DiskFile {
+        inode: entry.inode.0,
+        hash: entry.hash,
+        size: entry.size,
+        mtime_ns: entry.mtime_ns,
+        version: entry.version.clone(),
+    }
+}
+
 fn settled(mtime_ns: i64, now_ms: i64) -> bool {
     mtime_ns != 0 && mtime_ns < (now_ms - 2_000).saturating_mul(1_000_000)
 }
@@ -3553,6 +3725,76 @@ mod tests {
 
     fn listed(paths: &[&str]) -> Vec<ListedFile> {
         paths.iter().map(|path| ListedFile { path: (*path).to_owned(), stat: None }).collect()
+    }
+
+    /// The most memory this process held at once since `reset_peak`, where
+    /// the system says.
+    fn peak_memory() -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+        Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
+    }
+
+    fn reset_peak() {
+        let _ = std::fs::write("/proc/self/clear_refs", "5");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_file_larger_than_capture_may_hold_is_streamed_while_views_are_answered() {
+        const SIZE: u64 = 1 << 30;
+        const ALLOWED: u64 = 384 << 20;
+        let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(repo.path()).status();
+        assert!(git.expect("git").success());
+        // Sparse: it takes no room on disk, nor in the blob store.
+        let image = std::fs::File::create(repo.path().join("disk.img")).expect("creates");
+        image.set_len(SIZE).expect("sizes");
+        std::io::Write::write_all(&mut &image, b"boot").expect("writes");
+        drop(image);
+        std::fs::write(repo.path().join("notes.md"), "beside it\n").expect("writes");
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+
+        // A page asks for the thread listing every 10 ms meanwhile.
+        let views = core.views.sender.clone();
+        let asking = tokio::spawn(async move {
+            let mut waits = Vec::new();
+            loop {
+                let (reply, answer) = oneshot::channel();
+                let asked = Instant::now();
+                if views.send(Event::Request(Request::Threads, reply)).is_err() || answer.await.is_err() {
+                    return waits;
+                }
+                waits.push((asked, asked.elapsed()));
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        reset_peak();
+        let started = Instant::now();
+        let created = core.create_thread(repo.path(), false, true, None).await.expect("captures");
+        let (ended, took) = (Instant::now(), started.elapsed());
+        let peak = peak_memory();
+
+        let family = core.families.get(&created.family).expect("held");
+        let view = family.thread_view(created.thread);
+        let inode = view.paths()["disk.img"];
+        let Some(silt_log::FileView::Blob(hash)) = family.file(inode) else {
+            panic!("a large file is a blob");
+        };
+        let stored = core.store.blobs().file(hash).expect("stored");
+        assert_eq!(std::fs::metadata(&stored).expect("stat").len(), SIZE);
+        assert!(view.paths().contains_key("notes.md"));
+        if let Some(peak) = peak {
+            assert!(peak < ALLOWED, "held {} MiB at most to read a {} MiB file", peak >> 20, SIZE >> 20);
+        }
+
+        drop(core);
+        let waits: Vec<Duration> =
+            asking.await.expect("asks").into_iter().filter(|(asked, _)| *asked < ended).map(|(_, wait)| wait).collect();
+        let longest = waits.iter().max().copied().unwrap_or_default();
+        assert!(waits.len() > 1, "views were answered while the file was read");
+        assert!(longest < took / 2, "a view waited {longest:?} of the {took:?} capture took");
     }
 
     #[test]
