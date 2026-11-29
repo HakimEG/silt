@@ -513,10 +513,10 @@ export function WorkspacesSettings() {
         {rulesLine(effective) && <p className="text-xs">In effect: {rulesLine(effective)}</p>}
       </section>
 
-      {(draft || error) && (
+      {(draft || error || limitInvalid) && (
         <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-line bg-bg py-3">
           {error && <p className="flex-1 text-xs text-danger">{error}</p>}
-          {draft && (
+          {(draft || limitInvalid) && (
             <>
               <span className="flex-1 text-xs text-fg-2">Unsaved changes</span>
               <Button
