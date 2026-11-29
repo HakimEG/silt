@@ -273,6 +273,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_written_to_mid_read_gives_nothing_more() {
+        let (dir, work) = (tempfile::tempdir().expect("dir"), tempfile::tempdir().expect("work"));
+        let store = Store::open(dir.path()).await.expect("opens");
+        let blobs = store.blobs();
+        let path = work.path().join("stream.bin");
+        std::fs::write(&path, bytes(1 << 20, 8)).expect("writes");
+        let hash = adopt(blobs, &path);
+        let mut blob = blobs.open(hash).expect("opens");
+        let mut first = vec![0; 4096];
+        blob.read_exact(&mut first).expect("the first part");
+        let later = std::fs::metadata(&path).and_then(|meta| meta.modified()).expect("mtime") + Duration::from_secs(5);
+        let file = std::fs::File::options().write(true).open(&path).expect("opens");
+        file.set_modified(later).expect("written to");
+        drop(file);
+        let mut next = vec![0; 4096];
+        let error = blob.read(&mut next).expect_err("no more");
+        assert_eq!(crate::not_kept(&error), Some(hash));
+        assert!(blobs.adopted(hash).expect("rows").is_empty(), "dropped");
+    }
+
+    #[tokio::test]
     async fn a_same_size_file_with_a_new_mtime_is_not_kept() {
         let (dir, work) = (tempfile::tempdir().expect("dir"), tempfile::tempdir().expect("work"));
         let store = Store::open(dir.path()).await.expect("opens");

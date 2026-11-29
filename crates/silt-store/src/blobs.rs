@@ -866,6 +866,11 @@ impl io::Read for Blob {
                 if most == 0 {
                     return Ok(0);
                 }
+                // Before each read, so a file written to meanwhile gives
+                // nothing more, not only fails once it's read whole.
+                if !adopting.adopted.matches(&silt_os::FileStat::of(&adopting.file.metadata()?)) {
+                    return Err(adopting.not_kept());
+                }
                 let read = adopting.file.read(&mut out[..most])?;
                 if read == 0 {
                     return Err(adopting.not_kept());
