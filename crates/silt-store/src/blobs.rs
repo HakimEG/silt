@@ -36,6 +36,26 @@ impl BlobStore {
         BlobHash(*blake3::hash(bytes).as_bytes())
     }
 
+    /// [`Self::put`] for many blobs, on one blocking thread rather than a
+    /// few round trips to one for each, as a snapshot of a family of many
+    /// files stores thousands at once.
+    pub async fn put_all(&self, blobs: Vec<Vec<u8>>) -> io::Result<()> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || blobs.iter().try_for_each(|bytes| store.put_blocking(bytes).map(drop)))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    fn put_blocking(&self, bytes: &[u8]) -> io::Result<BlobHash> {
+        let hash = Self::hash(bytes);
+        if fresh(&self.root, hash)? {
+            return Ok(hash);
+        }
+        let (stored, _) = put_reader(&self.root, self.durable, bytes)?;
+        debug_assert_eq!(stored, hash);
+        Ok(hash)
+    }
+
     /// Stores `bytes` durably: written to a file of this call's own, synced,
     /// then renamed into place, so concurrent stores of one blob and crashes
     /// never leave a partial blob behind.
