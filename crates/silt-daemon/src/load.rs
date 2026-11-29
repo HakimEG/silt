@@ -37,8 +37,8 @@ pub(crate) async fn family(store: &Store, family_id: FamilyId, repo: Option<&Rep
 
 /// Reads families' files' states from the store as they're first used.
 pub(crate) fn file_reader(store: &Store) -> ReadFile {
-    let files = store.files().clone();
-    Arc::new(move |hash| files.read(hash).ok())
+    let states = store.file_states().clone();
+    Arc::new(move |hash| states.read(hash).ok())
 }
 
 /// The snapshot, if it can be read: in a format this build reads, with
@@ -46,7 +46,7 @@ pub(crate) fn file_reader(store: &Store) -> ReadFile {
 fn usable(store: &Store, snapshot: Option<Snapshot>) -> Option<Snapshot> {
     let snapshot = snapshot.filter(|snapshot| is_readable_format(snapshot.format))?;
     match snapshot_files(&snapshot.data, snapshot.format) {
-        Ok(hashes) if hashes.iter().all(|hash| store.files().contains(*hash)) => Some(snapshot),
+        Ok(hashes) if hashes.iter().all(|hash| store.file_states().contains(*hash)) => Some(snapshot),
         Ok(_) => {
             warn!("replaying the family instead of reading its snapshot, whose files aren't all stored");
             None
@@ -132,11 +132,9 @@ pub(crate) fn apply_stored(family: &mut Family, stored: Vec<Delta>, bases: &mut 
 pub(crate) async fn save_snapshot(store: &Store, family_id: FamilyId, family: &mut Family) -> Result<usize, CoreError> {
     let covers = family.log_len();
     let taken = family.snapshot().map_err(CoreError::Encode)?;
-    for file in &taken.files {
-        store.files().put(&file.data).await?;
-    }
     let snapshot = Snapshot { format: SNAPSHOT_FORMAT, covers: covers as u64, data: taken.data.clone() };
-    store.put_snapshot(family_id, &snapshot).await?;
+    let states: Vec<&[u8]> = taken.files.iter().map(|file| file.data.as_slice()).collect();
+    store.put_snapshot_with_states(family_id, &snapshot, &states).await?;
     family.snapshot_stored(&taken, file_reader(store));
     Ok(covers)
 }
@@ -266,7 +264,13 @@ mod tests {
 
         let hash = snapshot_files(&store.snapshot(family_id).await.expect("reads").expect("saved").data, SNAPSHOT_FORMAT)
             .expect("reads its index")[0];
-        store.files().remove(hash).await.expect("removes");
+        assert_eq!(
+            store
+                .remove_file_states(&[hash], std::time::SystemTime::now() + std::time::Duration::from_secs(1))
+                .await
+                .expect("removes"),
+            1
+        );
         let Loaded::Projected { family, covered, .. } = family_unread(&store, family_id, Some(&repo)).await.expect("loads")
         else {
             panic!("a family with a clone is projected");
