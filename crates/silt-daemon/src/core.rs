@@ -1577,6 +1577,7 @@ impl Core {
                 to_response(self.find_thread(&thread).map(|thread| self.kept_turns(thread).as_ref().clone()))
             }
             Request::Unwritten { thread } => to_response(self.find_thread(&thread).map(|thread| self.unwritten(thread))),
+            Request::Waiting { thread } => to_response(self.find_thread(&thread).map(|thread| self.waiting_files(thread))),
             Request::Commits { thread } => to_response(self.find_thread(&thread).map(|thread| self.commits(thread))),
             Request::FindCommit { commit } => to_response(self.find_commit(&commit)),
             Request::Graph { query } => Response::ok(self.graph(&query)),

@@ -22,6 +22,7 @@ impl Request {
                 | Request::Turns { .. }
                 | Request::Commits { .. }
                 | Request::Unwritten { .. }
+                | Request::Waiting { .. }
                 | Request::Comments { .. }
                 | Request::Queue { .. }
                 | Request::Diff { .. }
@@ -389,6 +390,11 @@ pub enum Request {
     /// The thread's files a checkout on this machine doesn't write: names
     /// its file system can't hold, or that differ only in case.
     Unwritten {
+        thread: String,
+    },
+    /// The thread's files its checkouts here leave as they are on disk until
+    /// their content arrives, and why (ADR 0146).
+    Waiting {
         thread: String,
     },
     /// The commits the thread made, with their turns (ADR 0030).
@@ -3194,6 +3200,8 @@ mod tests {
             silt_proto::view::ArtifactView::decl(&config),
             silt_proto::view::AutoView::decl(&config),
             silt_proto::view::RecordLimitView::decl(&config),
+            silt_proto::view::WaitingFile::decl(&config),
+            silt_proto::view::Waiting::decl(&config),
             silt_proto::view::SetRecordLimit::decl(&config),
             silt_proto::artifact::ArtifactFile::decl(&config),
             silt_proto::view::ArtifactListed::decl(&config),

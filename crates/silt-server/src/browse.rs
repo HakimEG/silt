@@ -59,6 +59,7 @@ pub(crate) fn routes() -> Router<Server> {
         .route("/app/api/threads/{id}/artifacts/{artifact}/archive", axum::routing::put(archive_artifact))
         .route("/app/api/threads/{id}/turns", get(turns))
         .route("/app/api/threads/{id}/commits", get(commits))
+        .route("/app/api/threads/{id}/waiting", get(waiting))
         .route("/app/api/graph", get(graph))
         .route("/app/api/threads/{id}/comments", get(comments))
         .route("/app/api/threads/{id}/state", patch(change_state))
@@ -1807,6 +1808,50 @@ async fn commits(
         });
     }
     Ok(Json(views))
+}
+
+/// The thread's files whose content this server doesn't hold whole, and
+/// why, as its blob notes have it (ADR 0146). A machine's checkout leaves
+/// such a file as it is on disk until the content arrives.
+async fn waiting(
+    State(server): State<Server>,
+    Extension(browser): Extension<Browser>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<silt_proto::view::WaitingFile>>, ApiError> {
+    use silt_log::FileView;
+    use silt_proto::view::{Waiting, WaitingFile};
+    let readable = Readable::load(&server, browser.user).await?;
+    let row = readable.row(&id)?;
+    let (thread, family_id) = (row.id, row.family);
+    let log = readable.of(row).to_vec();
+    let git_dir = server.git_root().join(format!("{family_id}.git"));
+    let blobs = server.blobs().clone();
+    let missing = tokio::task::spawn_blocking(move || {
+        let mut bases = MirrorBases { git_dir, blobs: blobs.clone() };
+        let mut family = silt_log::Family::new();
+        for delta in log {
+            let _ = family.apply(delta, &mut bases);
+        }
+        let view = family.thread_view(thread);
+        view.paths()
+            .iter()
+            .filter_map(|(path, inode)| match view.file(*inode)? {
+                FileView::Blob(hash) => Some((path.clone(), hash, false)),
+                FileView::TextBlob(hash) => Some((path.clone(), hash, true)),
+                _ => None,
+            })
+            .filter(|(_, hash, _)| !blobs.contains(*hash))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| bad_request("the thread's files couldn't be read"))?;
+    let mut files = Vec::with_capacity(missing.len());
+    for (path, hash, text) in missing {
+        let received = server.blobs().received_any(hash).await.unwrap_or(0);
+        let state = server.blob_note(hash).await.state(false, received, None);
+        files.push(WaitingFile { path, text, size: state.size, received, why: Waiting::from_state(&state) });
+    }
+    Ok(Json(silt_proto::view::waiting_listing(files)))
 }
 
 async fn mirror_subject(mirror: &std::path::Path, commit: &str) -> Option<String> {

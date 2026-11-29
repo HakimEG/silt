@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Machine, Server, checkout_from, eventually, git, origin, thread_of};
+use common::{HostedBrowser, Machine, Server, checkout_from, eventually, git, origin, thread_of};
 
 /// Fields drop in order: the machines stop their daemons before the
 /// directories holding their sockets go away.
@@ -170,6 +170,19 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
         "the other files are written"
     );
     assert!(!checkout.join("assets.bin").exists(), "the file isn't there before its upload");
+    // Both serving modes say why it waits (ADR 0146): the home machine's
+    // checkout parked it, and the server doesn't have it.
+    let waiting_here = || home.web("GET", &format!("/api/threads/{thread}/waiting"), None);
+    let only_on_laptop = |files: &serde_json::Value| {
+        files.as_array().is_some_and(|files| files.len() == 1)
+            && files[0]["path"] == "assets.bin"
+            && !files[0]["text"].as_bool().expect("text")
+            && files[0]["why"] == serde_json::json!({"state": "not_uploaded", "from": "laptop"})
+    };
+    assert!(eventually(|| only_on_laptop(&waiting_here())), "the thread says why the file waits: {}", waiting_here());
+    let browser = HostedBrowser::sign_in(&world.server, "owner", world.root.path().join("cookies"));
+    let on_server = browser.call("GET", &format!("/threads/{thread}/waiting"), None);
+    assert!(only_on_laptop(&on_server), "the hosted app says so too: {on_server}");
 
     fs::remove_file(&hold).expect("release");
     assert!(
@@ -178,6 +191,9 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
         home.daemon_log()
     );
     assert_eq!(kept_compressed(home, large), compressed, "kept on the other machine as it was here");
+    assert_eq!(waiting_here(), serde_json::json!([]), "nothing waits once it's written");
+    let on_server = browser.call("GET", &format!("/threads/{thread}/waiting"), None);
+    assert_eq!(on_server, serde_json::json!([]), "the server has it");
 }
 
 #[test]

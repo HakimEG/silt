@@ -1236,6 +1236,23 @@ project_mib: number | null,
  */
 effective_mib: number, default_mib: number, };
 
+export type WaitingFile = { path: string, 
+/**
+ * What's missing is its text base, not a binary's content.
+ */
+text: boolean, 
+/**
+ * Its size, once known.
+ */
+size: number | null, 
+/**
+ * How much of it has arrived: here while it's `arriving`, on the server
+ * while it's `uploading`.
+ */
+received: number, why: Waiting, };
+
+export type Waiting = { "state": "asking" } | { "state": "arriving" } | { "state": "uploading", from: string | null, } | { "state": "not_uploaded", from: string | null, } | { "state": "refused", reason: string, } | { "state": "not_kept", from: string | null, } | { "state": "unreachable", error: string, };
+
 export type SetRecordLimit = { repo: string | null, workspace: string | null, mib: number | null, };
 
 export type ArtifactFile = { blob: string, size: number, media_type: string, };

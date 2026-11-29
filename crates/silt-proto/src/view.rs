@@ -1572,3 +1572,98 @@ pub struct SetRecordLimit {
     pub workspace: Option<String>,
     pub mib: Option<u32>,
 }
+
+/// A file of the thread whose content isn't here yet: a checkout leaves it
+/// as it is on disk until it arrives (ADR 0146). On a server, a file whose
+/// content it doesn't hold whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WaitingFile {
+    pub path: String,
+    /// What's missing is its text base, not a binary's content.
+    pub text: bool,
+    /// Its size, once known.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub size: Option<u64>,
+    /// How much of it has arrived: here while it's `arriving`, on the server
+    /// while it's `uploading`.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub received: u64,
+    pub why: Waiting,
+}
+
+/// Why a file's content isn't here yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Waiting {
+    /// The server hasn't been asked yet.
+    Asking,
+    /// The server has it whole, and it's being fetched.
+    Arriving,
+    /// `from` is uploading it.
+    Uploading { from: Option<String> },
+    /// Not on the server at all: held back on `from` until it hands off, or
+    /// not sent yet.
+    NotUploaded { from: Option<String> },
+    /// The server won't keep it.
+    Refused { reason: String },
+    /// It changed on `from` before anything uploaded it, so no one has it.
+    NotKept { from: Option<String> },
+    /// The server couldn't be asked.
+    Unreachable { error: String },
+}
+
+impl Waiting {
+    /// Why, from what the server says of the blob.
+    pub fn from_state(state: &crate::BlobState) -> Self {
+        let from = state.from.clone();
+        if let Some(reason) = &state.refused {
+            Waiting::Refused { reason: reason.clone() }
+        } else if state.not_kept {
+            Waiting::NotKept { from }
+        } else if state.stored {
+            Waiting::Arriving
+        } else if state.received > 0 || state.damaged {
+            Waiting::Uploading { from }
+        } else {
+            Waiting::NotUploaded { from }
+        }
+    }
+}
+
+/// Lists waiting files in path order.
+pub fn waiting_listing(mut files: Vec<WaitingFile>) -> Vec<WaitingFile> {
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    files
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::*;
+    use crate::BlobState;
+
+    #[test]
+    fn why_a_file_waits_follows_what_the_server_says() {
+        let from = Some("desktop".to_owned());
+        let state = |change: fn(&mut BlobState)| {
+            let mut state = BlobState { from: from.clone(), ..BlobState::default() };
+            change(&mut state);
+            Waiting::from_state(&state)
+        };
+        assert_eq!(state(|_| {}), Waiting::NotUploaded { from: from.clone() });
+        assert_eq!(state(|s| s.received = 10), Waiting::Uploading { from: from.clone() });
+        assert_eq!(state(|s| s.damaged = true), Waiting::Uploading { from: from.clone() });
+        assert_eq!(state(|s| s.stored = true), Waiting::Arriving);
+        assert_eq!(state(|s| s.not_kept = true), Waiting::NotKept { from: from.clone() });
+        // Refused wins: the server won't keep it whatever else it knows.
+        assert_eq!(
+            state(|s| {
+                s.refused = Some("over 2 GiB".into());
+                s.received = 10;
+            }),
+            Waiting::Refused { reason: "over 2 GiB".into() }
+        );
+    }
+}
