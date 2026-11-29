@@ -46,7 +46,9 @@ impl BlobStore {
             .map_err(io::Error::other)?
     }
 
-    fn put_blocking(&self, bytes: &[u8]) -> io::Result<BlobHash> {
+    /// Stores `bytes` as [`Self::put`] does, for a caller already on a
+    /// blocking thread: a blob already stored is only made fresh again.
+    pub fn put_blocking(&self, bytes: &[u8]) -> io::Result<BlobHash> {
         let hash = Self::hash(bytes);
         if fresh(&self.root, hash)? {
             return Ok(hash);

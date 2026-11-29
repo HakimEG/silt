@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use silt_crdt::InodeId;
-use silt_log::{Applied, Base, ConvOp, Delta, FileView, LogError, Op};
+use silt_log::{Applied, Base, Content, ConvOp, Delta, FileView, LogError, Op};
 use silt_proto::{Listing, ThreadInfo};
 use silt_store::{CheckoutId, SearchRow, Store, SyncState, ThreadRecord};
 use silt_sync::{ClientSync, Effect, Outcome};
@@ -967,7 +967,14 @@ fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<Blo
         let Some(hash) = delta.blob() else {
             continue;
         };
-        let deferrable = matches!(delta.op, Op::Create { .. } | Op::SetContent { .. } | Op::Conv(ConvOp::Attachment { .. }));
+        // A text base always goes first, so every machine can apply the
+        // edits on it and the server's views can read it (ADR 0146).
+        let deferrable = matches!(
+            delta.op,
+            Op::Create { content: Content::Blob(_), .. }
+                | Op::SetContent { content: Content::Blob(_), .. }
+                | Op::Conv(ConvOp::Attachment { .. })
+        );
         let large = || blobs.size(hash).is_some_and(|size| size > silt_proto::BLOB_CHUNK);
         if deferrable && large() { after.push(hash) } else { before.push(hash) }
     }

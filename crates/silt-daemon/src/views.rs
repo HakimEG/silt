@@ -9,7 +9,7 @@ use silt_store::ThreadRecord;
 use silt_types::{DeltaId, FamilyId, Frontier, GitOid, ThreadId};
 use similar::TextDiff;
 
-use crate::core::{Core, CoreError, RepoBases, touched_inode};
+use crate::core::{Core, CoreError, RepoBases, based_chars, touched_inode};
 use silt_proto::view::{DiffStat, FileAt, SharedEdits};
 
 use crate::homes::Home;
@@ -318,7 +318,8 @@ impl Core {
     }
 
     fn show_lines(&self, family: Option<&Family>, thread: ThreadId, items: Vec<HistoryItem<'_>>) -> Vec<ShowLine> {
-        let edits = family.map(|family| edits_by_tool(family, thread)).unwrap_or_default();
+        let mut bases = RepoBases::maybe(None, self.store.blobs());
+        let edits = family.map(|family| edits_by_tool(family, &mut bases, thread)).unwrap_or_default();
         let mut lines = Vec::new();
         let mut transcripts = Transcripts::default();
         let mut segment = (HistorySource::Own, thread);
@@ -939,7 +940,7 @@ type EditsBy = (Option<String>, Option<SharedEdits>);
 
 /// Files each tool call changed (`None`: changes made outside tool calls),
 /// and apart from them those not this thread's agent's alone (ADR 0089).
-fn edits_by_tool(family: &Family, thread: ThreadId) -> BTreeMap<EditsBy, Vec<FileEdit>> {
+fn edits_by_tool(family: &Family, bases: &mut dyn BaseText, thread: ThreadId) -> BTreeMap<EditsBy, Vec<FileEdit>> {
     let shared = |others, sessions: &[silt_log::SessionRef]| {
         let agents = sessions.iter().map(|session| format!("{} {:.8}", session.agent, session.id)).collect();
         Some(SharedEdits { others, agents })
@@ -957,11 +958,10 @@ fn edits_by_tool(family: &Family, thread: ThreadId) -> BTreeMap<EditsBy, Vec<Fil
             continue;
         };
         let counter = counts.entry(tool).or_default().entry(inode).or_default();
-        if let Op::Text { op, .. } = &delta.op {
-            match op {
-                silt_crdt::TextOp::Insert { content, .. } => counter.0 += content.chars().count(),
-                silt_crdt::TextOp::Delete { len, .. } => counter.1 += len,
-            }
+        match &delta.op {
+            Op::Text { op: silt_crdt::TextOp::Insert { content, .. }, .. } => counter.0 += content.chars().count(),
+            Op::Text { op: silt_crdt::TextOp::Delete { len, .. }, .. } => counter.1 += len,
+            op => counter.0 += based_chars(bases, op),
         }
     }
     let paths: HashMap<InodeId, String> = family.tree().paths().into_iter().map(|(path, inode)| (inode, path)).collect();
