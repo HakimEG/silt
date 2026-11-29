@@ -581,14 +581,10 @@ fn a_binary_both_sides_changed_is_a_conflict_the_approver_settles() {
     let fork_logo = fork_checkout.join("logo.bin");
     assert_eq!(fs::read(&fork_logo).expect("the fork has it"), b"\0base\xff");
 
-    // Each side changes it, Bob first, so last-writer-wins alone would keep Alice's.
-    let fork_main = fork_checkout.join("src/main.rs");
+    // Each side changes it. The request is made right after Bob saves, so
+    // it takes in what's on disk rather than wait for capture to.
     let both_change = |bob_bytes: &[u8], alice_bytes: &[u8]| {
         fs::write(&fork_logo, bob_bytes).expect("Bob changes it");
-        // A binary's diff looks alike whatever its bytes; a line written after it shows it was taken in.
-        let marker = format!("// logo {}", bob_bytes.len());
-        fs::write(&fork_main, read(&fork_main) + &marker + "\n").expect("Bob notes it");
-        assert!(eventually(|| bob.stdout(&["diff", &fork]).contains(&marker)));
         fs::write(&logo, alice_bytes).expect("Alice changes it");
         hook(alice, &alice_session, "UserPromptSubmit");
         hook(alice, &alice_session, "Stop");

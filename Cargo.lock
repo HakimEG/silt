@@ -6474,6 +6474,7 @@ name = "silt-git"
 version = "0.0.1"
 dependencies = [
  "gix",
+ "sha2 0.11.1",
  "silt-os",
  "silt-types",
  "tempfile",
