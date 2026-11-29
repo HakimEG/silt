@@ -468,7 +468,8 @@ impl BaseText for RepoBases<'_> {
 /// read as it's written.
 enum WriteSource {
     Bytes(Vec<u8>),
-    Stored(BlobHash, PathBuf),
+    /// A blob of the store, read raw however it's kept.
+    Stored(BlobHash, silt_store::BlobStore),
 }
 
 impl WriteSource {
@@ -488,7 +489,7 @@ impl WriteSource {
     ) -> std::io::Result<Option<disk::Hashed>> {
         match self {
             Self::Bytes(bytes) => disk::replace(root, path, &mut bytes.as_slice(), executable, unchanged),
-            Self::Stored(_, stored) => disk::replace(root, path, &mut std::fs::File::open(stored)?, executable, unchanged),
+            Self::Stored(hash, blobs) => disk::replace(root, path, &mut blobs.open(*hash)?, executable, unchanged),
         }
     }
 }
@@ -2573,14 +2574,12 @@ impl Core {
                     }
                     DiskContent::Blob(hash) => {
                         let family = self.checkout(checkout_id)?.family;
-                        match self.local_blob(family, hash).await? {
-                            Some(stored) => WriteSource::Stored(hash, stored),
+                        if !self.local_blob(family, hash).await? {
                             // Left as it is on disk until the blob arrives.
-                            None => {
-                                self.wait_for_blob(family, hash, checkout_id, inode, force);
-                                return Ok(None);
-                            }
+                            self.wait_for_blob(family, hash, checkout_id, inode, force);
+                            return Ok(None);
                         }
+                        WriteSource::Stored(hash, self.store.blobs().clone())
                     }
                     DiskContent::GitBlob(oid) => {
                         let repo = &self.checkout(checkout_id)?.repo;
@@ -3931,8 +3930,7 @@ mod tests {
         let Some(silt_log::FileView::Blob(hash)) = family.file(inode) else {
             panic!("a large file is a blob");
         };
-        let stored = core.store.blobs().file(hash).expect("stored");
-        assert_eq!(std::fs::metadata(&stored).expect("stat").len(), SIZE);
+        assert_eq!(core.store.blobs().size(hash), Some(SIZE));
         assert!(view.paths().contains_key("notes.md"));
         if let Some(peak) = peak {
             assert!(peak < ALLOWED, "held {} MiB at most to read a {} MiB file", peak >> 20, SIZE >> 20);
