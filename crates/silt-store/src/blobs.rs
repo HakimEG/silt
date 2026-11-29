@@ -870,19 +870,18 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(left.is_empty(), "no temporary file is left behind");
-        // Only where the file system keeps holes: a file with the same one,
-        // made by seeking, says whether it does.
+        // Only where the file system keeps holes: the same bytes, written the
+        // same way into a plain file and synced as the store syncs, say
+        // whether it does. Measured unsynced, a file system that allocates
+        // late, as APFS does, reports fewer blocks than it will keep.
         #[cfg(unix)]
         {
-            use std::io::{Seek as _, Write as _};
             use std::os::unix::fs::MetadataExt as _;
             let allocated = |path: &Path| std::fs::metadata(path).expect("stat").blocks() * 512;
             let probe = dir.path().join("blobs").join("probe");
             let mut file = std::fs::File::create(&probe).expect("creates");
-            file.write_all(&bytes[..FRAME]).expect("writes");
-            file.seek(io::SeekFrom::Start((FRAME + BLOCK) as u64)).expect("seeks");
-            file.write_all(&bytes[FRAME + BLOCK..FRAME + BLOCK * 2]).expect("writes");
-            file.set_len(bytes.len() as u64).expect("sizes");
+            copy_raw(&mut &bytes[..], &mut file, Sparse::default()).expect("writes");
+            file.sync_all().expect("syncs");
             drop(file);
             let keeps_holes = allocated(&probe) < bytes.len() as u64;
             let sparse = allocated(&Form::Raw.path(&dir.path().join("blobs"), hash)) < bytes.len() as u64;
