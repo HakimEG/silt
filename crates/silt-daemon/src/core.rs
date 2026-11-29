@@ -2073,7 +2073,7 @@ impl Core {
                 entries
                     .iter()
                     .filter(|(_, entry)| entry.hash.is_none() && !limit.exceeded_by(entry.size))
-                    .filter(|(_, entry)| matches!(family.file(entry.inode), Some(silt_log::FileView::Unrecorded { .. })))
+                    .filter(|(_, entry)| family.is_unrecorded(entry.inode))
                     .map(|(path, _)| path.as_str())
                     .collect()
             })

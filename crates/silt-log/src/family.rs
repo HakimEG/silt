@@ -1041,6 +1041,12 @@ impl Family {
         self.threads.get(&thread).into_iter().flat_map(|state| state.conversation.iter().map(|index| &self.log.all()[*index]))
     }
 
+    /// Whether `inode` is a file over the record limit (ADR 0146), without
+    /// building its view: a text file's would be its whole text.
+    pub fn is_unrecorded(&self, inode: InodeId) -> bool {
+        self.files.get(&inode).is_some_and(|state| matches!(state.content, FileContent::Unrecorded { .. }))
+    }
+
     pub fn file(&self, inode: InodeId) -> Option<FileView> {
         let state = self.files.get(&inode)?;
         Some(match &state.content {
