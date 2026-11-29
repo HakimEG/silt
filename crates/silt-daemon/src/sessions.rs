@@ -428,10 +428,10 @@ impl Core {
         self.importing = !already_ran;
         // A daemon starts the agent once it knows what to read; a process
         // recording on its own has no later turn to read it in.
-        let scanned = if self.resident && !already_ran {
-            self.defer_first_capture(checkout_id, &listed).await
-        } else {
-            self.rescan(checkout_id).await
+        let scanned = match (already_ran, self.resident) {
+            (true, _) => self.rescan(checkout_id).await,
+            (false, true) => self.defer_first_capture(checkout_id, &listed).await,
+            (false, false) => self.capture_first_here(checkout_id, &listed).await,
         };
         self.importing = false;
         scanned?;

@@ -1,0 +1,1 @@
+- With none of your devices online, the hosted app lists a thread's files made after an edit whose git base the server's mirror lacks. The server's fold used to drop that edit and everything after it; it now keeps the file as its base and folds the rest (#392).

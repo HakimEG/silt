@@ -262,10 +262,12 @@ impl ConnectTo<Agent> for V2 {
                         }
                         Command::Steer(text) => {
                             let request = crate::steering::request(&session.to_string(), &text)?;
-                            let (told, sent) = (events.clone(), connection.send_request(request));
-                            connection.spawn(async move {
-                                let outcome = crate::steering::outcome(sent.block_task().await);
-                                let _ = told.send(Event::Steered { text, outcome });
+                            let told = events.clone();
+                            // Ordered: the dispatch loop holds what the agent says
+                            // after its answer until the outcome is sent, so the
+                            // steer is recorded before the reply to it.
+                            connection.send_request(request).on_receiving_result(async move |answer| {
+                                let _ = told.send(Event::Steered { text, outcome: crate::steering::outcome(answer) });
                                 Ok(())
                             })?;
                         }

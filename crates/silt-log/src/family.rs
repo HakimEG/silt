@@ -332,6 +332,12 @@ pub enum Applied {
     AlreadyKnown,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MissingBase {
+    Refuse,
+    Admit,
+}
+
 /// One thread's view of its family: the files as of the thread's head,
 /// leaving out what other threads (forks) changed.
 #[derive(Debug, Clone)]
@@ -1169,6 +1175,18 @@ impl Family {
     /// Applies a delta. Known deltas are a no-op, and an invalid delta is
     /// rejected without changing anything.
     pub fn apply(&mut self, delta: Delta, bases: &mut dyn BaseText) -> Result<Applied, LogError> {
+        self.apply_with(delta, bases, MissingBase::Refuse)
+    }
+
+    /// Applies a delta as [`Family::apply`] does, except that a text edit
+    /// whose base `bases` lacks still joins the history, its file left as its
+    /// base, so the deltas after it apply. Only for a fold that never writes
+    /// files, such as the server's (ADR 0078): every other check still holds.
+    pub fn apply_admitting_missing_bases(&mut self, delta: Delta, bases: &mut dyn BaseText) -> Result<Applied, LogError> {
+        self.apply_with(delta, bases, MissingBase::Admit)
+    }
+
+    fn apply_with(&mut self, delta: Delta, bases: &mut dyn BaseText, missing: MissingBase) -> Result<Applied, LogError> {
         if self.graph.contains(delta.span.first()) {
             return Ok(Applied::AlreadyKnown);
         }
@@ -1182,7 +1200,7 @@ impl Family {
         let fits = self.graph.add(delta.span, &delta.parents);
         self.graph.roll_back();
         fits?;
-        let applies_text = self.check(&delta, bases)?;
+        let applies_text = self.check(&delta, bases, missing)?;
         // Kept as a guard: the first id was new, so the span can't be known.
         if let Added::AlreadyKnown = self.graph.add(delta.span, &delta.parents)? {
             return Ok(Applied::AlreadyKnown);
@@ -1216,7 +1234,7 @@ impl Family {
 
     /// Validates `delta` against the current state. Returns whether a text
     /// edit applies to the file's current content.
-    fn check(&mut self, delta: &Delta, bases: &mut dyn BaseText) -> Result<bool, LogError> {
+    fn check(&mut self, delta: &Delta, bases: &mut dyn BaseText, missing: MissingBase) -> Result<bool, LogError> {
         let id = delta.span.first();
         match &delta.op {
             Op::Create { .. } | Op::Move { .. } | Op::Delete { .. } => {
@@ -1238,7 +1256,11 @@ impl Family {
                     return Ok(false);
                 }
                 let base = self.files.get(inode).and_then(|state| state.content.base());
-                let doc = materialize(&mut self.files, *inode, bases)?;
+                let doc = match materialize(&mut self.files, *inode, bases) {
+                    // `materialize` changed nothing, so the file is still its base.
+                    Err(LogError::MissingBase(_)) if missing == MissingBase::Admit => return Ok(false),
+                    doc => doc?,
+                };
                 let checked =
                     doc.check(&self.graph, &TextEvent { span: delta.span, parents: delta.parents.clone(), op: op.clone() });
                 if let (Err(_), Some(base)) = (&checked, base) {

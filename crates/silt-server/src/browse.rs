@@ -2281,10 +2281,17 @@ async fn projects(State(server): State<Server>, Extension(browser): Extension<Br
 struct MirrorBases {
     git_dir: std::path::PathBuf,
     blobs: silt_store::BlobStore,
+    // A base found missing stays missing for the fold, even if a push brings it meanwhile:
+    // edits admitted without it would otherwise be checked against it.
+    missing: HashSet<silt_log::Base>,
 }
 
-impl silt_log::BaseText for MirrorBases {
-    fn text(&mut self, base: silt_log::Base) -> Option<String> {
+impl MirrorBases {
+    fn new(git_dir: std::path::PathBuf, blobs: silt_store::BlobStore) -> Self {
+        Self { git_dir, blobs, missing: HashSet::new() }
+    }
+
+    fn read(&self, base: silt_log::Base) -> Option<String> {
         let oid = match base {
             silt_log::Base::Git(oid) => oid,
             silt_log::Base::Blob(hash) => return String::from_utf8(self.blobs.read(hash).ok()?).ok(),
@@ -2300,6 +2307,31 @@ impl silt_log::BaseText for MirrorBases {
         }
         String::from_utf8(out.stdout).ok()
     }
+}
+
+impl silt_log::BaseText for MirrorBases {
+    fn text(&mut self, base: silt_log::Base) -> Option<String> {
+        if self.missing.contains(&base) {
+            return None;
+        }
+        let text = self.read(base);
+        if text.is_none() {
+            self.missing.insert(base);
+        }
+        text
+    }
+}
+
+/// The server's fold of a family's log. An edit whose base the server lacks
+/// still joins the history, its file left as that base, so what came after
+/// it shows; a device fetches the base or stops instead (ADR 0146).
+fn fold(log: Vec<Delta>, bases: &mut dyn silt_log::BaseText) -> silt_log::Family {
+    let mut family = silt_log::Family::new();
+    for delta in log {
+        // A delta that fails a check is left out, as a device leaves out one it can't apply.
+        let _ = family.apply_admitting_missing_bases(delta, bases);
+    }
+    family
 }
 
 /// A thread's files as the server folds them from the family's deltas, with
@@ -2322,12 +2354,8 @@ pub(crate) async fn projected_files(
     let git_dir = server.git_root().join(format!("{family_id}.git"));
     let blobs = server.blobs().clone();
     tokio::task::spawn_blocking(move || {
-        let mut bases = MirrorBases { git_dir, blobs };
-        let mut family = silt_log::Family::new();
-        // A delta whose git text the mirror lacks is left out, as a device leaves out one it can't apply.
-        for delta in log {
-            let _ = family.apply(delta, &mut bases);
-        }
+        let mut bases = MirrorBases::new(git_dir, blobs);
+        let family = fold(log, &mut bases);
         let view = family.thread_view(thread);
         let paths = view.paths();
         match asked {
@@ -2376,6 +2404,42 @@ pub(crate) async fn projected_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fold_keeps_what_follows_an_edit_whose_base_the_server_lacks() {
+        use silt_crdt::{InodeId, InodeKind, Parent, TextOp};
+        use silt_log::{Author, Content, FileView};
+        let thread = ThreadId(1);
+        let base = silt_types::GitOid([1; 20]);
+        let mut device = silt_log::Family::new();
+        let device_bases = HashMap::from([(silt_log::Base::Git(base), "fn main() {}\n".to_owned())]);
+        let mut log = Vec::new();
+        let mut add = |family: &mut silt_log::Family, op: Op| {
+            let delta = family.delta(silt_types::ActorId(1), thread, Author::User, 0, family.thread_head(thread), op);
+            family.apply(delta.clone(), &mut device_bases.clone()).expect("applies on the device");
+            log.push(delta.clone());
+            delta
+        };
+        let create = |name: &str, content| Op::Create {
+            kind: InodeKind::File,
+            parent: Parent::Root,
+            name: name.into(),
+            content,
+            executable: false,
+        };
+        let main = InodeId(add(&mut device, create("main.rs", Content::GitText(base))).span.first());
+        add(&mut device, Op::Text { inode: main, op: TextOp::Insert { pos: 0, content: "// edited\n".into() } });
+        let notes = InodeId(add(&mut device, create("notes.md", Content::Empty)).span.first());
+        add(&mut device, Op::Text { inode: notes, op: TextOp::Insert { pos: 0, content: "later".into() } });
+
+        let family = fold(log, &mut HashMap::new());
+        let view = family.thread_view(thread);
+        let paths = view.paths();
+        assert_eq!(paths.get("notes.md"), Some(&notes));
+        assert_eq!(view.file(notes), Some(FileView::Text("later".into())));
+        assert_eq!(view.file(main).and_then(|file| file.base()), Some(silt_log::Base::Git(base)));
+        assert_eq!(family.thread_head(thread), device.thread_head(thread));
+    }
 
     #[test]
     fn the_index_keeps_a_threads_history_and_turns_as_reading_its_log_finds_them() {

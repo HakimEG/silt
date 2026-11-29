@@ -8,7 +8,6 @@ use std::path::PathBuf;
 
 use silt_checkout::{DiskEntry, ImportFile};
 use silt_git::{ListedFile, Repo};
-use silt_log::Author;
 use silt_os::FileStat;
 use silt_store::{CheckoutId, FolderFile};
 use silt_types::{BlobHash, GitOid};
@@ -161,17 +160,42 @@ impl Core {
         checkout_id: CheckoutId,
         listed: &HashMap<String, FileStat>,
     ) -> Result<(), CoreError> {
+        let worklist = self.plan_first(checkout_id, listed).await?;
+        if worklist.is_empty() {
+            self.as_listed.remove(&checkout_id);
+            return Ok(());
+        }
+        self.first_captures.insert(checkout_id, worklist.into());
+        let _ = self.events.send(Event::FirstCapture { checkout: checkout_id });
+        Ok(())
+    }
+
+    /// Reads a new thread's files now, as a process recording on its own
+    /// does, by the same race rule as a daemon's later turns (ADR 0018).
+    pub(crate) async fn capture_first_here(
+        &mut self,
+        checkout_id: CheckoutId,
+        listed: &HashMap<String, FileStat>,
+    ) -> Result<(), CoreError> {
+        let worklist = self.plan_first(checkout_id, listed).await?;
+        let read = self.ingest_planned(checkout_id, Planned { worklist, ignores_changed: false }).await;
+        self.as_listed.remove(&checkout_id);
+        read
+    }
+
+    /// The files a new thread's first scan reads, each kept with the stat
+    /// it was listed with for the race rule.
+    async fn plan_first(
+        &mut self,
+        checkout_id: CheckoutId,
+        listed: &HashMap<String, FileStat>,
+    ) -> Result<Vec<String>, CoreError> {
         let root = self.checkout(checkout_id)?.record.path.clone();
         let planned = self.plan_ingest(checkout_id, vec![root]).await?;
         self.note_git_since(checkout_id).await?;
-        if planned.worklist.is_empty() {
-            return Ok(());
-        }
         let as_listed = planned.worklist.iter().map(|path| (path.clone(), listed.get(path).copied())).collect();
         self.as_listed.insert(checkout_id, as_listed);
-        self.first_captures.insert(checkout_id, planned.worklist.into());
-        let _ = self.events.send(Event::FirstCapture { checkout: checkout_id });
-        Ok(())
+        Ok(planned.worklist)
     }
 
     /// Reads the next chunk of a new thread's files; another turn reads the
@@ -228,13 +252,22 @@ impl Core {
         queue.retain(|queued| !reading.contains(queued));
     }
 
-    /// Who a new thread's file still to read is by, read with `found`'s
-    /// stat (`None`: not there), when the race rule decides: as listed, the
-    /// import's; changed since the listing, whoever changed it, as for any
-    /// other change.
-    pub(crate) fn as_first_listed(&mut self, checkout_id: CheckoutId, path: &str, found: Option<FileStat>) -> Option<Author> {
-        let listed = self.as_listed.get_mut(&checkout_id)?.remove(path)?;
-        (listed == found).then_some(Author::Import)
+    /// How the race rule takes a new thread's file still to read, read with
+    /// `found`'s stat (`None`: not there). It's asked once per file.
+    pub(crate) fn race(&mut self, checkout_id: CheckoutId, path: &str, found: Option<FileStat>) -> Race {
+        let Some(listed) = self.as_listed.get_mut(&checkout_id).and_then(|listed| listed.remove(path)) else {
+            return Race::Not;
+        };
+        match listed {
+            listed if listed == found => Race::AsListed,
+            Some(listed) => Race::Changed(listed),
+            None => Race::Not,
+        }
+    }
+
+    /// Whether a new thread's listing found `path`, still to read.
+    pub(crate) fn listed_present(&self, checkout_id: CheckoutId, path: &str) -> bool {
+        self.as_listed.get(&checkout_id).is_some_and(|listed| matches!(listed.get(path), Some(Some(_))))
     }
 
     /// Reads the files a tool is about to edit, ahead of the rest of a new
@@ -266,6 +299,19 @@ impl Core {
         }
         Ok(())
     }
+}
+
+/// How a file of a new thread's first scan stands against its listing
+/// (ADR 0146).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Race {
+    /// Not one still to read: a change like any other.
+    Not,
+    /// As listed: the thread's base, the import's.
+    AsListed,
+    /// Changed since the listing found it with this stat: there, unread, as
+    /// the import found it, then changed by whoever changed it.
+    Changed(FileStat),
 }
 
 /// Files a turn of a new thread's first scan reads.
@@ -323,7 +369,7 @@ mod tests {
 mod deferred {
     use std::path::Path;
 
-    use silt_log::FileView;
+    use silt_log::{Author, FileView};
     use silt_store::Store;
     use silt_types::ActorId;
     use tokio::sync::mpsc;
@@ -400,11 +446,98 @@ mod deferred {
         assert_eq!(text("new.txt"), "new\n");
         assert_eq!(text("racing.txt"), "changed meanwhile, longer\n");
         let authors: HashSet<String> = family.log()[before..].iter().map(|delta| format!("{:?}", delta.author)).collect();
-        assert_eq!(authors, HashSet::from(["Import".to_owned(), "User".to_owned()]), "the racing file is the person's");
+        assert_eq!(authors, HashSet::from(["Import".to_owned(), "User".to_owned()]), "the racing file's change is the person's");
 
         let folder = core.store.folder_files(&core.checkout(checkout).expect("held").record.path).await.expect("reads");
         // Written just now, so read again by the rescan: the rows stay, but
         // don't vouch for them until they're older than the racy margin.
         assert!(folder.contains_key("same.txt") && folder["new.txt"].hash.is_some(), "kept for the next thread here");
+    }
+
+    /// What one delta of a first capture did: the file's path, who by,
+    /// and what.
+    type Did = (String, String, String);
+
+    /// Creates a thread whose checkout changes after its listing, before
+    /// the files are read, and returns what reading them recorded: in a
+    /// daemon's later turns, or `here`, at once, as a process recording on
+    /// its own does.
+    async fn first_capture(here: bool) -> Vec<Did> {
+        let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        let root = repo.path();
+        git(root, &["init", "-q"]);
+        for (path, text) in [("same.txt", "same\n"), ("edited.txt", "before\n")] {
+            std::fs::write(root.join(path), text).expect("writes");
+        }
+        git(root, &["add", "."]);
+        git(root, &["commit", "-q", "-m", "init"]);
+        std::fs::write(root.join("edited.txt"), "edited by hand\n").expect("writes");
+        std::fs::write(root.join("new.txt"), "new\n").expect("writes");
+        std::fs::write(root.join("racing.txt"), "as listed\n").expect("writes");
+
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, mut inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let created = core.create_thread(root, false, false, None).await.expect("lists");
+        let checkout = created.checkout_id;
+        let before = core.families.get(&created.family).expect("held").log().len();
+
+        std::fs::write(root.join("racing.txt"), "changed meanwhile, longer\n").expect("writes");
+        std::fs::write(root.join("edited.txt"), "edited again, after the listing\n").expect("writes");
+        if here {
+            core.first_captures.remove(&checkout);
+            let listed = core.as_listed.remove(&checkout).expect("waiting");
+            let listed = listed.into_iter().filter_map(|(path, stat)| Some((path, stat?))).collect();
+            core.capture_first_here(checkout, &listed).await.expect("reads");
+        } else {
+            while let Ok(event) = inbox.try_recv() {
+                if let Event::FirstCapture { checkout } = event {
+                    core.capture_first(checkout).await;
+                }
+            }
+        }
+        assert!(core.first_captures.is_empty() && core.as_listed.is_empty());
+
+        let family = core.families.get(&created.family).expect("held");
+        let names: HashMap<silt_crdt::InodeId, String> =
+            family.thread_view(created.thread).paths().iter().map(|(path, inode)| (*inode, path.clone())).collect();
+        family.log()[before..]
+            .iter()
+            .map(|delta| {
+                let (path, what) = match &delta.op {
+                    silt_log::Op::Create { name, content, .. } => (name.clone(), format!("create {content:?}")),
+                    silt_log::Op::SetContent { inode, content } => (names[inode].clone(), format!("set {content:?}")),
+                    silt_log::Op::Text { inode, .. } => (names[inode].clone(), "text".to_owned()),
+                    op => (String::new(), format!("{op:?}")),
+                };
+                (path, format!("{:?}", delta.author), what)
+            })
+            .collect()
+    }
+
+    fn of<'a>(did: &'a [Did], path: &str) -> Vec<(&'a str, &'a str)> {
+        did.iter().filter(|(of, ..)| of == path).map(|(_, author, what)| (author.as_str(), what.as_str())).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_changed_after_the_listing_was_there_unrecorded_then_changed() {
+        let did = first_capture(false).await;
+        let racing = of(&did, "racing.txt");
+        assert_eq!(racing.len(), 2, "{did:?}");
+        assert_eq!(racing[0], ("Import", "create Unrecorded { size: 10 }"), "found as listed, unread");
+        assert!(racing[1].0 == "User" && racing[1].1.starts_with("set TextBlob("), "then changed: {racing:?}");
+        let edited = of(&did, "edited.txt");
+        assert_eq!(edited.len(), 2, "{did:?}");
+        assert_eq!(edited[0], ("Import", "set Unrecorded { size: 15 }"), "not git's any more when listed");
+        assert!(edited[1].0 == "User" && edited[1].1.starts_with("set TextBlob("), "then changed: {edited:?}");
+        // Read as listed: what the thread started from, as before.
+        let new = of(&did, "new.txt");
+        assert!(matches!(new[..], [("Import", what)] if what.starts_with("create TextBlob(")), "{new:?}");
+        assert!(of(&did, "same.txt").is_empty(), "git's, recorded unread at the listing");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_capture_without_a_daemon_records_the_same() {
+        assert_eq!(first_capture(true).await, first_capture(false).await);
     }
 }
