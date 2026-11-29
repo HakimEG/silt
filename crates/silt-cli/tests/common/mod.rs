@@ -482,10 +482,11 @@ pub fn text_base(text: &str) -> silt_types::BlobHash {
     silt_types::BlobHash(*blake3::hash(text.as_bytes()).as_bytes())
 }
 
-/// Whether the blob store in `silt_home` holds `hash`.
+/// Whether the blob store in `silt_home` holds `hash`, raw or compressed.
 pub fn holds_blob(silt_home: &Path, hash: silt_types::BlobHash) -> bool {
     let hex = hash.to_string();
-    silt_home.join("blobs").join(&hex[..2]).join(&hex[2..]).is_file()
+    let raw = silt_home.join("blobs").join(&hex[..2]).join(&hex[2..]);
+    raw.is_file() || raw.with_extension("zst").is_file()
 }
 
 /// How many blobs the blob store in `silt_home` holds.
