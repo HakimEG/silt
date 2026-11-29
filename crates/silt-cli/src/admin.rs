@@ -395,21 +395,25 @@ pub fn org_change(change: OrgChange) -> Result<(), Exn<CliError>> {
     Ok(())
 }
 
+fn repo_here() -> Result<silt_git::Repo, Exn<CliError>> {
+    let cwd = env::current_dir().or_raise(|| CliError("cannot read the current directory".into()))?;
+    silt_git::Repo::discover(&cwd).map_err(|_| {
+        fail("not in a git repository or a folder Silt records; start a thread here first, such as with `silt claude`")
+    })
+}
+
 /// The project at `cwd`, named as the daemon names it (ADR 0053): its
 /// origin remote, else its folder.
 pub fn project_here() -> Result<String, Exn<CliError>> {
-    let cwd = env::current_dir().or_raise(|| CliError("cannot read the current directory".into()))?;
-    let repo = silt_git::Repo::discover(&cwd).map_err(|_| {
-        fail("not in a git repository or a folder Silt records; start a thread here first, such as with `silt claude`")
-    })?;
-    repo.project().or_raise(|| CliError("cannot tell this folder's project".into()))
+    repo_here()?.project().or_raise(|| CliError("cannot tell this folder's project".into()))
 }
 
 /// The project at `cwd`, for a change the server makes: a project without
 /// a remote is known to a server only once its threads sync there.
 pub fn server_project_here() -> Result<String, Exn<CliError>> {
-    let project = project_here()?;
-    if silt_git::is_folder_project(&project) {
+    let repo = repo_here()?;
+    let project = repo.project().or_raise(|| CliError("cannot tell this folder's project".into()))?;
+    if repo.remote_url("origin").ok().flatten().is_none() {
         crate::commands::ensure_daemon()?;
         let projects: Vec<silt_proto::view::Project> = call(&silt_daemon::protocol::Request::Projects)?;
         let home = projects.into_iter().find(|listed| listed.repo == project).and_then(|listed| listed.home);
