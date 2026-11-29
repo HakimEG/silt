@@ -181,7 +181,7 @@ impl Core {
             return;
         };
         let chunk: Vec<String> = queue.drain(..queue.len().min(FIRST_CHUNK)).collect();
-        let planned = Planned { worklist: chunk, ignores_changed: false };
+        let planned = Planned { worklist: chunk, ignores_changed: false, unsettled: HashSet::new() };
         if let Err(error) = self.ingest_planned(checkout_id, planned).await {
             warn!(%error, "could not record a new thread's files");
         }
