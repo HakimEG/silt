@@ -3,6 +3,8 @@
 //! the hooks and edits a file inside a tool call: its `short` script, or
 //! `tools` for a session with tools of every kind.
 
+mod common;
+
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -412,10 +414,14 @@ fn projection(env: &Env, envs: &[(&str, &str)]) -> String {
 
 #[test]
 fn a_session_recorded_without_the_daemon_projects_as_one_recorded_by_it() {
+    // Untracked, and long enough to be a text base (ADR 0146).
+    let draft = common::long_text("a draft");
     let with_daemon = Env::with_claude("tools");
+    fs::write(with_daemon.repo.join("DRAFT.md"), &draft).expect("write");
     with_daemon.silt(&["daemon", "start"]);
     let recorded_by_daemon = projection(&with_daemon, &[]);
     let without = Env::with_claude("tools");
+    fs::write(without.repo.join("DRAFT.md"), &draft).expect("write");
     let recorded_alone = projection(&without, &[("SILT_DAEMONLESS_CAPTURE", "1")]);
 
     assert_eq!(recorded_alone, recorded_by_daemon);
@@ -423,6 +429,26 @@ fn a_session_recorded_without_the_daemon_projects_as_one_recorded_by_it() {
         assert!(recorded_alone.contains(&format!("✎ {file}")), "{tool}'s edit of {file} is credited to it:\n{recorded_alone}");
     }
     assert!(recorded_alone.contains("outside tool calls: src/helper.rs +1"), "the edit by hand:\n{recorded_alone}");
+
+    // Long new text is a base held once in the blob store, and short new text an insert, until #396; the same with
+    // the daemon and without (ADR 0146).
+    let recorded = |env: &Env| {
+        let api = Api::open(env);
+        let id = api.ok("GET", "/api/threads", None)[0]["id"].as_str().expect("a thread").to_owned();
+        let deltas = common::replica_deltas(|path| api.ok("GET", path, None), &id);
+        let thread: silt_types::ThreadId = id.parse().expect("an id");
+        ["DRAFT.md", "NOTES.md", "src/helper.rs"].map(|path| common::file_ops(&deltas, thread, path))
+    };
+    let [draft_ops, notes, helper] = recorded(&with_daemon);
+    let based = format!("{:?}", silt_log::Content::TextBlob(common::text_base(&draft)));
+    assert_eq!(draft_ops, [based], "one base, no insert");
+    let empty = format!("{:?}", silt_log::Content::Empty);
+    assert_eq!(notes, [empty.clone(), "text".to_owned()], "short, so inserted");
+    assert_eq!(helper, [empty, "text".to_owned(), "text".to_owned()], "and the edit by hand is text");
+    assert_eq!(recorded(&without), [draft_ops, notes, helper], "the same deltas without the daemon");
+    for env in [&with_daemon, &without] {
+        assert!(common::holds_blob(&env.silt_home, common::text_base(&draft)), "the base is stored");
+    }
 }
 
 #[test]

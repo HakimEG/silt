@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
-use silt_checkout::{Bridge, DiskAction, DiskContent, DiskEntry, DiskFile};
+use silt_checkout::{Bridge, DiskAction, DiskContent, DiskEntry, DiskFile, TextBase};
 use silt_crdt::InodeId;
 use silt_git::{ListedFile, Repo};
 use silt_log::{Author, Base, BaseText, ConvOp, Delta, GitOp, Hide, Op, ThreadState, ThreadView};
@@ -15,7 +15,7 @@ use silt_sync::{ClientSync, Outcome};
 use silt_types::{ActorId, BlobHash, DeviceId, FamilyId, Frontier, GitOid, ThreadId};
 use silt_workspace::RecordLimit;
 use tokio::sync::{mpsc, oneshot};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::disk::{self, Body, Scan, Scanned};
 use crate::homes::Home;
@@ -528,6 +528,14 @@ impl Core {
         events: mpsc::UnboundedSender<Event>,
     ) -> Result<Self, CoreError> {
         let mut core = Self::open(store, actor, data_dir, events, true).await?;
+        let moving = core.store.clone();
+        tokio::spawn(async move {
+            match moving.move_in_file_states().await {
+                Ok(0) => {}
+                Ok(moved) => info!(moved, "moved files' states into the store"),
+                Err(error) => warn!(%error, "could not move files' states into the store; trying again at the next start"),
+            }
+        });
         // Before reading anything, as loading doesn't hold up other writers:
         // catching up afterwards takes in what they stored meanwhile.
         core.positions = core.store.positions().await?;
@@ -2395,7 +2403,7 @@ impl Core {
                 }
             };
             let staged = match scan {
-                Ok(scan) => self.stage(checkout_id, &path, entry, scan, &mut batch).await,
+                Ok((scan, stored)) => self.stage(checkout_id, &path, entry, scan, stored, &mut batch).await,
                 Err(error) => Err(error.into()),
             };
             if let Err(error) = staged {
@@ -2411,13 +2419,15 @@ impl Core {
     }
 
     /// Applies what was read of one file to the family in memory, adding the
-    /// deltas to `batch` for [`Self::flush`] to store.
+    /// deltas to `batch` for [`Self::flush`] to store. `stored` is the text
+    /// base already stored as the file was read.
     async fn stage(
         &mut self,
         checkout_id: CheckoutId,
         path: &str,
         entry: Option<DiskEntry>,
         scan: Scan,
+        stored: Option<BlobHash>,
         batch: &mut Captured,
     ) -> Result<(), CoreError> {
         let checkout = self.checkout(checkout_id)?;
@@ -2482,18 +2492,20 @@ impl Core {
         batch.found.extend(found.map(|found| (path.to_owned(), found)));
         batch.deltas.extend(ingested.deltas);
         batch.actions.extend(ingested.actions);
+        batch.bases.extend(ingested.bases.into_iter().filter(|base| Some(base.hash) != stored));
         Ok(())
     }
 
     /// Stores what `batch` staged, in one transaction, then does what follows
     /// from it. Returns paths that changed again meanwhile.
     async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
-        let Captured { deltas, actions, paths, touched, again, found, .. } = std::mem::take(batch);
+        let Captured { deltas, actions, paths, touched, again, found, bases, .. } = std::mem::take(batch);
         if paths.is_empty() {
             return again;
         }
         let flushed: Result<Vec<String>, CoreError> = async {
             let family_id = self.checkout(checkout_id)?.family;
+            self.store_bases(bases).await?;
             self.persist_captured(family_id, checkout_id, &deltas, &paths).await?;
             let folder = &self.checkout(checkout_id)?.record.path;
             let found: Vec<_> = found.iter().map(|(path, file)| (path.as_str(), *file)).collect();
@@ -2516,6 +2528,16 @@ impl Core {
                 again
             }
         }
+    }
+
+    /// Stores the text bases a batch's deltas name, before the deltas, so
+    /// no stored delta names a base this machine lacks. Most were stored as
+    /// their files were read; those, and a base found again, as by a second
+    /// thread in the same folder, are only kept fresh, so a sweep running
+    /// meanwhile leaves them.
+    async fn store_bases(&self, bases: Vec<TextBase>) -> Result<(), CoreError> {
+        let texts = bases.into_iter().map(|base| base.text.into_bytes()).collect();
+        Ok(self.store.blobs().put_all(texts).await?)
     }
 
     /// Stores `deltas` recorded from the checkout's files with its records
@@ -3612,6 +3634,19 @@ impl Core {
     }
 }
 
+/// The characters a delta's text base brings to its file, counted as the
+/// delta's insert: a new text file is a base rather than an insert of its
+/// text (ADR 0146).
+pub(crate) fn based_chars(bases: &mut dyn BaseText, op: &Op) -> usize {
+    match op {
+        Op::Create { content: silt_log::Content::TextBlob(hash), .. }
+        | Op::SetContent { content: silt_log::Content::TextBlob(hash), .. } => {
+            bases.text(Base::Blob(*hash)).map_or(0, |text| text.chars().count())
+        }
+        _ => 0,
+    }
+}
+
 pub(crate) fn touched_inode(delta: &Delta) -> Option<InodeId> {
     match &delta.op {
         Op::Create { .. } => Some(InodeId(delta.span.first())),
@@ -3647,9 +3682,6 @@ fn on_blocking_threads<T: Send + 'static>(
     futures_util::stream::iter(jobs).map(tokio::task::spawn_blocking).buffered(parallel_reads())
 }
 
-/// What capture finds at `path`, on a blocking thread: a file of the same
-/// size and modification time as recorded is unchanged, without reading
-/// it, which a rescan would do for every file.
 /// What the thread has of a file [`look`] looks at.
 #[derive(Clone, Copy)]
 struct Looking {
@@ -3662,13 +3694,17 @@ struct Looking {
     limit: RecordLimit,
 }
 
+/// What capture finds at `path`, on a blocking thread: a file of the same
+/// size and modification time as recorded is unchanged, without reading
+/// it, which a rescan would do for every file. With it, the text base it
+/// stored, if it stored one.
 fn look(
     root: &Path,
     path: &str,
     entry: Option<&DiskEntry>,
     looking: Looking,
     blobs: &silt_store::BlobStore,
-) -> std::io::Result<Scan> {
+) -> std::io::Result<(Scan, Option<BlobHash>)> {
     let stat = disk::stat(root, path).ok().flatten();
     // `chmod` leaves the size, the modification time and the bytes as they
     // were, so only the mode says the file changed.
@@ -3684,10 +3720,23 @@ fn look(
         let over = looking.unread && looking.limit.exceeded_by(size);
         let newly_under = looking.unread && !over;
         if (over || settled(mtime_ns, now_ms())) && !newly_under {
-            return Ok(Scan::Known { size, mtime_ns });
+            return Ok((Scan::Known { size, mtime_ns }, None));
         }
     }
-    disk::scan(root, path, entry.filter(|_| !mode_changed).and_then(|entry| entry.hash), looking.git, looking.limit, blobs)
+    let scan =
+        disk::scan(root, path, entry.filter(|_| !mode_changed).and_then(|entry| entry.hash), looking.git, looking.limit, blobs)?;
+    // Text git doesn't track, new to this checkout, becomes a text base: it's
+    // stored here, off the core, as a binary is, rather than when its batch
+    // is stored (ADR 0146). One a clean filter changes is left to the batch.
+    if entry.is_none()
+        && looking.git.is_none()
+        && let Scan::Found(Scanned { body: Body::Text(text), .. }) = &scan
+        && text.len() >= silt_checkout::TEXT_BASE_MIN
+    {
+        let stored = blobs.put_blocking(text)?;
+        return Ok((scan, Some(stored)));
+    }
+    Ok((scan, None))
 }
 
 /// The files a scan of a checkout reads, in order.
@@ -3715,6 +3764,8 @@ struct Captured {
     again: Vec<String>,
     /// What was read, for the folder's records (#333).
     found: Vec<(String, silt_store::FolderFile)>,
+    /// The text bases the deltas name.
+    bases: Vec<TextBase>,
     bytes: usize,
 }
 

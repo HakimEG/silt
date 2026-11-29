@@ -547,7 +547,8 @@ impl Core {
             .copied()
             .ok_or_else(|| CoreError::Invalid(format!("{path} is not a file of this thread")))?;
         let head = family.graph().version_vector(view.version());
-        Ok(file_touches(family, inode, |delta| head.contains(delta.span.first())))
+        let mut bases = crate::core::RepoBases::maybe(None, self.store.blobs());
+        Ok(file_touches(family, &mut bases, inode, |delta| head.contains(delta.span.first())))
     }
 
     /// Who else is changing `path` (relative to `cwd`): the server's view
@@ -967,7 +968,12 @@ fn entry_texts(reader: &mut HistoryReader, delta: &Delta) -> Vec<Shown> {
 
 /// Edits to `inode` grouped by turn: the prompt that started the turn and
 /// the tool calls that made them.
-fn file_touches(family: &Family, inode: InodeId, include: impl Fn(&Delta) -> bool) -> Vec<FileTouch> {
+fn file_touches(
+    family: &Family,
+    bases: &mut dyn silt_log::BaseText,
+    inode: InodeId,
+    include: impl Fn(&Delta) -> bool,
+) -> Vec<FileTouch> {
     let mut touches: Vec<FileTouch> = Vec::new();
     let mut prompts: HashMap<ThreadId, String> = HashMap::new();
     let mut pending_prompt: HashMap<ThreadId, String> = HashMap::new();
@@ -999,7 +1005,7 @@ fn file_touches(family: &Family, inode: InodeId, include: impl Fn(&Delta) -> boo
         let (inserted, deleted) = match &delta.op {
             Op::Text { op: silt_crdt::TextOp::Insert { content, .. }, .. } => (content.chars().count(), 0),
             Op::Text { op: silt_crdt::TextOp::Delete { len, .. }, .. } => (0, *len),
-            _ => (0, 0),
+            op => (crate::core::based_chars(bases, op), 0),
         };
         match touches.last_mut() {
             Some(last) if last.thread == delta.thread.to_string() && last.prompt == prompt && last.tool_use_id == tool => {

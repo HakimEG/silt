@@ -281,23 +281,28 @@ impl Core {
                 }
             }
         }
-        let stored = match self.store.files().list().await {
+        let stored = match self.store.stored_file_states().await {
             Ok(stored) => stored,
             Err(error) => {
                 warn!(%error, "could not list files' states");
                 return;
             }
         };
-        let now = SystemTime::now();
-        let mut removed = 0;
-        for (hash, written) in stored {
-            if !named.contains(&hash)
-                && now.duration_since(written).is_ok_and(|age| age > SWEEP_GRACE)
-                && self.store.files().remove(hash).await.is_ok()
-            {
-                removed += 1;
+        let Some(before) = SystemTime::now().checked_sub(SWEEP_GRACE) else {
+            return;
+        };
+        let unnamed: Vec<BlobHash> = stored
+            .into_iter()
+            .filter(|(hash, written)| !named.contains(hash) && *written < before)
+            .map(|(hash, _)| hash)
+            .collect();
+        let removed = match self.store.remove_file_states(&unnamed, before).await {
+            Ok(removed) => removed,
+            Err(error) => {
+                warn!(%error, "could not remove files' states");
+                return;
             }
-        }
+        };
         if removed > 0 {
             debug!(removed, "removed files' states no snapshot names");
         }
