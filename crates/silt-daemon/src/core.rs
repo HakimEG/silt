@@ -4354,7 +4354,6 @@ mod tests {
         assert!(core.store.blobs().list().await.expect("lists").is_empty());
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_watchers_rescan_leaves_recent_files_as_recorded_for_one_look_once_settled() {
         let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
@@ -4390,6 +4389,7 @@ mod tests {
         assert!(!core.settling.contains(&id));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_file_made_executable_with_its_bytes_unchanged_is_recorded() {
         let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
