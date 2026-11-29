@@ -1,3 +1,4 @@
+mod adopted;
 mod blobs;
 mod chunks;
 mod file_states;
@@ -18,6 +19,7 @@ use silt_types::{ActorId, BlobHash, DeltaId, FamilyId, Frontier, Lamport, Thread
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
 
+pub use adopted::{Adopted, NotKept, not_kept};
 pub use blobs::{Blob, BlobStore, ChunkError, Chunked, hash_file};
 pub use file_states::FileStates;
 pub use folder_files::FolderFile;

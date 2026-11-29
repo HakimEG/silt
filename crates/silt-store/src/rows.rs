@@ -32,7 +32,7 @@ impl Lazy {
         Self { database, writes: false, connection: Arc::default() }
     }
 
-    fn writing(database: PathBuf) -> Self {
+    pub(crate) fn writing(database: PathBuf) -> Self {
         Self { database, writes: true, connection: Arc::default() }
     }
 
@@ -206,7 +206,7 @@ pub(crate) fn millis(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
-fn time(millis: i64) -> SystemTime {
+pub(crate) fn time(millis: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(millis).unwrap_or_default())
 }
 
