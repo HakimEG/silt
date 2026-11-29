@@ -379,6 +379,19 @@ fn replica_family(machine: &Machine, thread: &str) -> silt_log::Family {
 
 #[test]
 fn an_edit_pulled_without_its_text_base_fetches_it_and_writes_the_file_as_text() {
+    edit_on_a_fetched_text_base(b"base line\n".to_vec(), false);
+}
+
+#[test]
+fn a_large_text_base_is_kept_compressed_and_read_back_as_its_text() {
+    let base: String = (0..20_000).map(|line| format!("base line {line}\n")).collect();
+    edit_on_a_fetched_text_base(base.into_bytes(), true);
+}
+
+/// An edit on a text base only the laptop holds, raw as a store kept every
+/// blob before compression: the home machine fetches the base, kept
+/// compressed there when that saves space (ADR 0149), and writes the file.
+fn edit_on_a_fetched_text_base(base: Vec<u8>, compressed: bool) {
     use base64::Engine as _;
     use silt_log::{Author, Content, Op};
 
@@ -391,7 +404,7 @@ fn an_edit_pulled_without_its_text_base_fetches_it_and_writes_the_file_as_text()
 
     // Nothing records a text base yet (ADR 0146), so the laptop's browser
     // adds one, kept in the laptop's blob store as capture would.
-    let base = b"base line\n";
+    let base = &base[..];
     let hash = silt_types::BlobHash(*blake3::hash(base).as_bytes());
     let hex = hash.to_string();
     let stored = laptop.silt_home.join("blobs").join(&hex[..2]).join(&hex[2..]);
@@ -424,10 +437,12 @@ fn an_edit_pulled_without_its_text_base_fetches_it_and_writes_the_file_as_text()
     laptop.web("POST", &format!("/api/threads/{id}/replica"), Some(serde_json::json!({ "deltas": encoded })));
 
     let notes = checkout.join("notes.txt");
+    let expected = format!("edited\n{}", String::from_utf8_lossy(base));
     assert!(
-        eventually(|| fs::read_to_string(&notes).is_ok_and(|text| text == "edited\nbase line\n")),
+        eventually(|| fs::read_to_string(&notes).is_ok_and(|text| text == expected)),
         "the home machine fetched the base and wrote the file as text: {:?}\n{}",
-        fs::read_to_string(&notes),
+        fs::read_to_string(&notes).map(|text| text.len()),
         home.daemon_log()
     );
+    assert_eq!(kept_compressed(home, base), compressed, "the base is kept compressed only when that saves space");
 }
