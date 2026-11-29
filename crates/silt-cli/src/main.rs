@@ -184,7 +184,7 @@ enum Command {
         #[command(subcommand)]
         command: TeamCommand,
     },
-    /// The project (repository) this clone belongs to
+    /// The project (repository, or folder without git) here
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
@@ -768,9 +768,10 @@ enum TeamCommand {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
-    /// Move this clone's project into an org
+    /// Move the project here into an org; one without a remote needs a
+    /// server home first
     Move { org: String },
-    /// Name this clone's project and say what its new threads start with;
+    /// Name the project here and say what its new threads start with;
     /// an empty value clears a setting
     Set {
         #[arg(long)]
@@ -788,7 +789,7 @@ enum ProjectCommand {
         #[arg(long, value_parser = admin::parse_on_off)]
         forge_comments: Option<bool>,
     },
-    /// Choose where this clone's project's new threads sync: a server this
+    /// Choose where the project here syncs its new threads: a server this
     /// machine is signed in to, or `local` to keep them on this machine.
     /// Threads kept here move to the server chosen.
     Home { home: String },
@@ -1141,21 +1142,24 @@ fn run() -> Result<(), Exn<CliError>> {
             TeamCommand::Remove { org, team, user } => OrgChange::RemoveFromTeam { org, team, user },
         }),
         Command::Project { command: ProjectCommand::Move { org } } => {
-            admin::project_here().and_then(|repo| admin::org_change(OrgChange::MoveProject { repo, org }))
+            admin::server_project_here().and_then(|repo| admin::org_change(OrgChange::MoveProject { repo, org }))
         }
         Command::Project { command: ProjectCommand::Home { home } } => {
             admin::project_here().and_then(|repo| commands::project_home(repo, home))
         }
         Command::Project { command: ProjectCommand::Set { name, agent, preset, git_notes, forge_comments } } => {
-            admin::project_here().and_then(|repo| {
-                admin::org_change(OrgChange::ProjectSettings {
-                    repo,
-                    name,
-                    default_agent: agent,
-                    default_preset: preset,
-                    git_notes,
-                    forge_comments,
-                })
+            admin::server_project_here().and_then(|repo| {
+                admin::project_settings(
+                    &repo,
+                    OrgChange::ProjectSettings {
+                        repo: repo.clone(),
+                        name,
+                        default_agent: agent,
+                        default_preset: preset,
+                        git_notes,
+                        forge_comments,
+                    },
+                )
             })
         }
         Command::Log { commit: None } => commands::log(),
