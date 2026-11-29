@@ -10,12 +10,6 @@ use silt_crdt::is_git_dir_name;
 /// whoever applies one, so every replica projects the same.
 pub const TEXT_LIMIT: usize = 5 * 1024 * 1024;
 
-/// New text at least this long is a text base, a blob of its own (ADR
-/// 0146); shorter text is an insert, as a file of its own would take a
-/// block or more of disk for a few bytes. Goes once small blobs are kept
-/// as rows (#396).
-pub const TEXT_BASE_MIN: usize = 4096;
-
 /// Whether `path`, relative to the checkout, may be written or removed. On
 /// Windows it must also be a path Windows can hold as named (ADR 0045).
 pub fn is_writable(path: &str) -> bool {

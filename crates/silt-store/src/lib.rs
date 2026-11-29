@@ -6,6 +6,7 @@ mod named;
 mod packed;
 mod plugin_calls;
 mod queue;
+mod rows;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ pub use file_states::FileStates;
 pub use folder_files::FolderFile;
 pub use plugin_calls::{GrantRecord, PluginCallRecord};
 pub use queue::{QueuedFile, QueuedPrompt};
+pub use rows::ROW_MAX;
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
@@ -533,7 +535,7 @@ impl Store {
         let watch = Watch { connection: sqlx::ConnectOptions::connect(&options).await?, seen: None };
         Ok(Self {
             pool,
-            blobs: BlobStore::new(dir.join("blobs")),
+            blobs: BlobStore::with_rows(dir.join("blobs"), dir.join("silt.sqlite")),
             file_states: FileStates::new(dir.join("silt.sqlite"), dir.join("files")),
             watch: Arc::new(tokio::sync::Mutex::new(watch)),
         })
@@ -1804,19 +1806,24 @@ impl Store {
     }
 
     /// Appends deltas recorded from a checkout's files with the checkout's
-    /// records of those files (`None`: no longer recorded), in one
-    /// transaction, so a batch of files costs one.
+    /// records of those files (`None`: no longer recorded) and the small
+    /// blobs they name (`blobs`, each up to [`ROW_MAX`]), in one
+    /// transaction, so a batch of files costs one and no delta is stored
+    /// without its blobs.
     pub async fn append_captured(
         &self,
         family: FamilyId,
         deltas: &[Delta],
         checkout: CheckoutId,
         files: &[(&str, Option<DiskFile>)],
+        blobs: &[&[u8]],
     ) -> Result<(), StoreError> {
-        if deltas.is_empty() && files.is_empty() {
+        if deltas.is_empty() && files.is_empty() && blobs.is_empty() {
             return Ok(());
         }
+        debug_assert!(blobs.iter().all(|blob| blob.len() <= ROW_MAX));
         let mut tx = self.write_transaction().await?;
+        rows::insert_in(&mut tx, blobs).await?;
         append_deltas_in(&mut tx, family, deltas).await?;
         for (path, file) in files {
             match file {

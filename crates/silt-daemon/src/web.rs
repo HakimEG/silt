@@ -1047,8 +1047,7 @@ async fn thread_blob(
         Err(failed) => return failed.into_response(),
     };
     let range = request.headers().get(header::RANGE).and_then(|value| value.to_str().ok()).map(str::to_owned);
-    if let (Some(store), Ok(hash)) = (source.store, blob.parse()) {
-        let blobs = silt_store::BlobStore::new(store);
+    if let (Some(blobs), Ok(hash)) = (source.blobs(), blob.parse()) {
         let download = query.download.as_deref();
         match query.preview {
             Some(edge) if silt_media::PREVIEW_EDGES.contains(&edge) => {
@@ -1119,8 +1118,8 @@ async fn thread_blob_state(State(web): State<Web>, Path((thread, blob)): Path<(S
         Ok(source) => source,
         Err(failed) => return failed.into_response(),
     };
-    if let (Some(store), Ok(hash)) = (source.store, blob.parse()) {
-        let size = silt_store::BlobStore::new(store).size(hash);
+    if let (Some(blobs), Ok(hash)) = (source.blobs(), blob.parse()) {
+        let size = blobs.size(hash);
         let state = silt_proto::BlobState {
             stored: true,
             received: size.unwrap_or_default(),

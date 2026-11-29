@@ -6,25 +6,53 @@ use silt_types::BlobHash;
 use tokio::fs;
 
 use crate::packed::{FRAME, Packer, saves, table_size};
+use crate::rows::{ROW_MAX, Rows};
 
-/// Content-addressed blobs on disk, named by their BLAKE3 hash.
+/// Content-addressed blobs, named by their BLAKE3 hash: those up to
+/// [`ROW_MAX`] as rows of a database where it has one (ADR 0152), the rest
+/// as files on disk.
 #[derive(Debug, Clone)]
 pub struct BlobStore {
     root: PathBuf,
     /// Whether a blob is synced before it's renamed into place.
     durable: bool,
+    rows: Option<Rows>,
 }
 
 impl BlobStore {
+    /// Blobs as files only.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), durable: true }
+        Self { root: root.into(), durable: true, rows: None }
+    }
+
+    /// Blobs under `root`, small ones as rows of `database`'s `small_blobs`,
+    /// which its migrations made. Files of small blobs stored before are
+    /// still read until [`Self::move_in_rows`] moves them in.
+    pub fn with_rows(root: impl Into<PathBuf>, database: impl Into<PathBuf>) -> Self {
+        Self { root: root.into(), durable: true, rows: Some(Rows::new(database.into())) }
+    }
+
+    /// The database its small blobs are rows of, for another holder of the
+    /// same store.
+    pub fn database(&self) -> Option<&Path> {
+        self.rows.as_ref().map(Rows::database)
+    }
+
+    /// Whether a blob of `len` bytes is kept as a row, for a caller storing
+    /// it in a transaction of its own ([`crate::Store::append_captured`]).
+    pub fn keeps_as_row(&self, len: usize) -> bool {
+        self.rows.is_some() && len <= ROW_MAX
+    }
+
+    fn row_for(&self, len: usize) -> Option<&Rows> {
+        self.rows.as_ref().filter(|_| len <= ROW_MAX)
     }
 
     /// Blobs whose loss a reader recovers from, kept without syncing each:
     /// a family's files' states, whose family is replayed when one is
     /// missing or damaged (ADR 0116). A snapshot writes thousands at once.
     pub fn recoverable(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), durable: false }
+        Self { root: root.into(), durable: false, rows: None }
     }
 
     /// Where its blobs are, for another holder of the same store.
@@ -41,15 +69,26 @@ impl BlobStore {
     /// files stores thousands at once.
     pub async fn put_all(&self, blobs: Vec<Vec<u8>>) -> io::Result<()> {
         let store = self.clone();
-        tokio::task::spawn_blocking(move || blobs.iter().try_for_each(|bytes| store.put_blocking(bytes).map(drop)))
-            .await
-            .map_err(io::Error::other)?
+        tokio::task::spawn_blocking(move || {
+            let (small, large): (Vec<&Vec<u8>>, Vec<&Vec<u8>>) = blobs.iter().partition(|bytes| store.keeps_as_row(bytes.len()));
+            if let Some(rows) = &store.rows {
+                let small: Vec<(BlobHash, &[u8])> = small.iter().map(|bytes| (Self::hash(bytes), bytes.as_slice())).collect();
+                rows.put(&small)?;
+            }
+            large.iter().try_for_each(|bytes| store.put_blocking(bytes).map(drop))
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     /// Stores `bytes` as [`Self::put`] does, for a caller already on a
     /// blocking thread: a blob already stored is only made fresh again.
     pub fn put_blocking(&self, bytes: &[u8]) -> io::Result<BlobHash> {
         let hash = Self::hash(bytes);
+        if let Some(rows) = self.row_for(bytes.len()) {
+            rows.put(&[(hash, bytes)])?;
+            return Ok(hash);
+        }
         if fresh(&self.root, hash)? {
             return Ok(hash);
         }
@@ -62,6 +101,10 @@ impl BlobStore {
     /// then renamed into place, so concurrent stores of one blob and crashes
     /// never leave a partial blob behind.
     pub async fn put(&self, bytes: &[u8]) -> io::Result<BlobHash> {
+        if self.keeps_as_row(bytes.len()) {
+            let (store, bytes) = (self.clone(), bytes.to_vec());
+            return tokio::task::spawn_blocking(move || store.put_blocking(&bytes)).await.map_err(io::Error::other)?;
+        }
         let hash = Self::hash(bytes);
         // Fresh again: garbage collection spares recently stored blobs, and a
         // delta referring to this one may be on its way.
@@ -95,19 +138,31 @@ impl BlobStore {
             Ok(bytes) if Self::hash(&bytes) == hash => Ok(bytes),
             Err(error) if error.kind() != io::ErrorKind::InvalidData => Err(error),
             _ => {
-                self.remove_blocking(hash);
+                self.remove_files(hash);
+                if let Some(rows) = &self.rows {
+                    let _ = rows.remove(hash);
+                }
                 Err(io::Error::new(io::ErrorKind::NotFound, format!("blob {hash} was damaged")))
             }
         }
     }
 
     pub fn contains(&self, hash: BlobHash) -> bool {
-        stored(&self.root, hash).is_some()
+        self.row_len(hash).is_some() || stored(&self.root, hash).is_some()
+    }
+
+    fn row_len(&self, hash: BlobHash) -> Option<u64> {
+        self.rows.as_ref().and_then(|rows| rows.len(hash).ok().flatten())
     }
 
     /// The blob's raw bytes, to stream or read a range of rather than hold
-    /// whole, however it's kept on disk.
+    /// whole, however it's kept.
     pub fn open(&self, hash: BlobHash) -> io::Result<Blob> {
+        if let Some(rows) = &self.rows
+            && let Some(bytes) = rows.get(hash)?
+        {
+            return Ok(Blob::row(bytes));
+        }
         let Some((path, form)) = stored(&self.root, hash) else {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("blob {hash} isn't stored")));
         };
@@ -116,27 +171,50 @@ impl BlobStore {
 
     /// The blob's size in raw bytes, when it's stored.
     pub fn size(&self, hash: BlobHash) -> Option<u64> {
-        self.open(hash).ok().map(|blob| blob.len())
+        self.row_len(hash).or_else(|| self.open(hash).ok().map(|blob| blob.len()))
     }
 
-    /// The blob's size on disk, compressed or not, when it's stored.
+    /// The blob's size on disk, compressed or not, when it's stored: a
+    /// row's is its bytes.
     pub fn size_on_disk(&self, hash: BlobHash) -> Option<u64> {
-        stored(&self.root, hash).and_then(|(path, _)| std::fs::metadata(path).ok()).map(|meta| meta.len())
+        self.row_len(hash)
+            .or_else(|| stored(&self.root, hash).and_then(|(path, _)| std::fs::metadata(path).ok()).map(|meta| meta.len()))
     }
 
     /// Stores the file at `source` without holding it in memory, hashing it
     /// as it's read. `take` moves the file in where it can, as for an upload
     /// already written to a file of its own.
     pub async fn put_file(&self, source: &Path, take: bool) -> io::Result<(BlobHash, u64)> {
-        let (source, root, durable) = (source.to_owned(), self.root.clone(), self.durable);
-        tokio::task::spawn_blocking(move || put_file(&root, durable, &source, take)).await.map_err(io::Error::other)?
+        let (source, store) = (source.to_owned(), self.clone());
+        tokio::task::spawn_blocking(move || {
+            if store.rows.is_some() && std::fs::metadata(&source)?.len() <= ROW_MAX as u64 {
+                let stored = store.put_reader(std::fs::File::open(&source)?)?;
+                if take {
+                    std::fs::remove_file(&source)?;
+                }
+                return Ok(stored);
+            }
+            put_file(&store.root, store.durable, &source, take)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     /// Stores what `reader` gives without holding it in memory, hashing it
     /// once as it's copied. It blocks, for a caller already on a blocking
     /// thread, such as capture reading a checkout's files.
-    pub fn put_reader(&self, reader: impl io::Read) -> io::Result<(BlobHash, u64)> {
-        put_reader(&self.root, self.durable, reader)
+    pub fn put_reader(&self, mut reader: impl io::Read) -> io::Result<(BlobHash, u64)> {
+        let Some(rows) = &self.rows else {
+            return put_reader(&self.root, self.durable, reader);
+        };
+        let mut head = Vec::new();
+        io::Read::read_to_end(&mut io::Read::take(io::Read::by_ref(&mut reader), ROW_MAX as u64 + 1), &mut head)?;
+        if head.len() > ROW_MAX {
+            return put_reader(&self.root, self.durable, io::Read::chain(&head[..], reader));
+        }
+        let hash = Self::hash(&head);
+        rows.put(&[(hash, &head)])?;
+        Ok((hash, head.len() as u64))
     }
 
     /// Stores the open file `source`, found at `path`, as a copy-on-write
@@ -151,6 +229,10 @@ impl BlobStore {
         path: &Path,
         expect: Option<BlobHash>,
     ) -> io::Result<Option<(BlobHash, u64)>> {
+        // A row shares no blocks with the file, and costs less than a clone.
+        if self.rows.is_some() && source.metadata()?.len() <= ROW_MAX as u64 {
+            return Ok(None);
+        }
         put_clone(&self.root, self.durable, source, path, expect)
     }
 
@@ -323,8 +405,17 @@ impl BlobStore {
     /// Every stored blob and when it was written, listed on one blocking
     /// thread rather than one for each blob.
     pub async fn list(&self) -> io::Result<Vec<(BlobHash, SystemTime)>> {
-        let root = self.root.clone();
-        tokio::task::spawn_blocking(move || list_blobs(&root)).await.map_err(io::Error::other)?
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut found = match &store.rows {
+                Some(rows) => rows.list()?,
+                None => Vec::new(),
+            };
+            found.extend(list_blobs(&store.root)?);
+            Ok(found)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     /// Removes blob `hash` if it was last written before `before`. It's set
@@ -332,10 +423,17 @@ impl BlobStore {
     /// process or another, either touched it in time to keep it or finds it
     /// gone and writes it again ([`touch`]).
     pub async fn remove_if_older(&self, hash: BlobHash, before: SystemTime) -> io::Result<bool> {
-        let root = self.root.clone();
-        tokio::task::spawn_blocking(move || match set_aside(&root, hash)? {
-            Some((aside, form)) => finish_sweep(&root, hash, (&aside, form), before),
-            None => Ok(false),
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let row = match &store.rows {
+                Some(rows) => rows.remove_if_older(hash, before)?,
+                None => false,
+            };
+            let file = match set_aside(&store.root, hash)? {
+                Some((aside, form)) => finish_sweep(&store.root, hash, (&aside, form), before)?,
+                None => false,
+            };
+            Ok(row || file)
         })
         .await
         .map_err(io::Error::other)?
@@ -357,6 +455,9 @@ impl BlobStore {
     }
 
     pub async fn remove(&self, hash: BlobHash) -> io::Result<()> {
+        if let Some(rows) = self.rows.clone() {
+            tokio::task::spawn_blocking(move || rows.remove(hash)).await.map_err(io::Error::other)??;
+        }
         for form in [Form::Raw, Form::Packed] {
             match fs::remove_file(form.path(&self.root, hash)).await {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -366,16 +467,46 @@ impl BlobStore {
         Ok(())
     }
 
-    fn remove_blocking(&self, hash: BlobHash) {
+    pub(crate) fn remove_files(&self, hash: BlobHash) {
         for form in [Form::Raw, Form::Packed] {
             let _ = std::fs::remove_file(form.path(&self.root, hash));
         }
+    }
+
+    /// The bytes of blob `hash`'s file, when it's small enough to be a row
+    /// and they match its hash.
+    pub(crate) fn read_small_file(&self, hash: BlobHash) -> Option<Vec<u8>> {
+        let (path, form) = stored(&self.root, hash)?;
+        let mut blob = Blob::open(&path, form).ok()?;
+        if blob.len() > ROW_MAX as u64 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut blob, &mut bytes).ok()?;
+        (Self::hash(&bytes) == hash).then_some(bytes)
+    }
+
+    /// Moves the files of blobs small enough to be rows, as earlier builds
+    /// stored them, into rows, and says how many moved (ADR 0152). Until
+    /// then they're read where they are. Cut short, it starts again where
+    /// it was; the daemon runs it in the background once it starts.
+    pub async fn move_in_rows(&self) -> io::Result<usize> {
+        let Some(rows) = self.rows.clone() else {
+            return Ok(0);
+        };
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let files = list_blobs(&store.root)?;
+            rows.move_in(&store, files)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 }
 
 /// How a blob is kept on disk, which its file's name says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Form {
+pub(crate) enum Form {
     /// The bytes as they are, as every blob was before compression.
     Raw,
     /// Compressed frames and their seek table (`packed`).
@@ -408,6 +539,11 @@ fn stored(root: &Path, hash: BlobHash) -> Option<(PathBuf, Form)> {
         return Some((raw, Form::Raw));
     }
     packed.is_file().then_some((packed, Form::Packed))
+}
+
+#[cfg(test)]
+pub(crate) fn stored_for_tests(root: &Path, hash: BlobHash) -> Option<(PathBuf, Form)> {
+    stored(root, hash)
 }
 
 /// Makes blob `hash` new again if it's stored, in whichever form; `false`
@@ -505,15 +641,25 @@ fn restore_set_aside(root: &Path) -> io::Result<usize> {
 /// A stored blob's raw bytes, read and seeked as a file's, whether it's
 /// kept raw or compressed.
 pub struct Blob {
-    file: std::fs::File,
-    unpacker: Option<crate::packed::Unpacker>,
+    kept: Kept,
     len: u64,
     position: u64,
 }
 
+enum Kept {
+    File(std::fs::File),
+    Packed(std::fs::File, crate::packed::Unpacker),
+    Row(Vec<u8>),
+}
+
 impl std::fmt::Debug for Blob {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Blob").field("len", &self.len).field("compressed", &self.unpacker.is_some()).finish()
+        let kept = match self.kept {
+            Kept::File(_) => "raw",
+            Kept::Packed(..) => "compressed",
+            Kept::Row(_) => "row",
+        };
+        formatter.debug_struct("Blob").field("len", &self.len).field("kept", &kept).finish()
     }
 }
 
@@ -523,14 +669,18 @@ impl Blob {
         match form {
             Form::Raw => {
                 let len = file.metadata()?.len();
-                Ok(Self { file, unpacker: None, len, position: 0 })
+                Ok(Self { kept: Kept::File(file), len, position: 0 })
             }
             Form::Packed => {
                 let unpacker = crate::packed::Unpacker::new(crate::packed::Frames::read(&mut file)?)?;
                 file.seek(io::SeekFrom::Start(0))?;
-                Ok(Self { file, len: unpacker.len(), unpacker: Some(unpacker), position: 0 })
+                Ok(Self { len: unpacker.len(), kept: Kept::Packed(file, unpacker), position: 0 })
             }
         }
+    }
+
+    fn row(bytes: Vec<u8>) -> Self {
+        Self { len: bytes.len() as u64, kept: Kept::Row(bytes), position: 0 }
     }
 
     /// Its size in raw bytes.
@@ -545,9 +695,15 @@ impl Blob {
 
 impl io::Read for Blob {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let read = match &mut self.unpacker {
-            None => self.file.read(out)?,
-            Some(unpacker) => unpacker.read_at(&mut self.file, self.position, out)?,
+        let read = match &mut self.kept {
+            Kept::File(file) => file.read(out)?,
+            Kept::Packed(file, unpacker) => unpacker.read_at(file, self.position, out)?,
+            Kept::Row(bytes) => {
+                let from = usize::try_from(self.position).unwrap_or(usize::MAX).min(bytes.len());
+                let read = out.len().min(bytes.len() - from);
+                out[..read].copy_from_slice(&bytes[from..from + read]);
+                read
+            }
         };
         self.position += read as u64;
         Ok(read)
@@ -556,8 +712,8 @@ impl io::Read for Blob {
 
 impl io::Seek for Blob {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
-        if self.unpacker.is_none() {
-            self.position = self.file.seek(to)?;
+        if let Kept::File(file) = &mut self.kept {
+            self.position = file.seek(to)?;
             return Ok(self.position);
         }
         let position = match to {

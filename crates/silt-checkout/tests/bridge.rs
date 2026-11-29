@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex};
 
 use silt_checkout::{
-    Bridge, DiskAction, DiskContent, DiskEntry, DiskFile, ImportFile, TEXT_BASE_MIN, TEXT_LIMIT, TextBase, import, text_base_hash,
+    Bridge, DiskAction, DiskContent, DiskEntry, DiskFile, ImportFile, TEXT_LIMIT, TextBase, import, text_base_hash,
 };
 use silt_log::{Author, Base, Content, Delta, Family, FileView, Op};
 use silt_types::{ActorId, BlobHash, GitOid, ThreadId};
@@ -139,11 +139,9 @@ fn touched_inode(delta: &Delta) -> Option<silt_crdt::InodeId> {
     }
 }
 
-/// Text of `lines` numbered lines, long enough to be a text base.
+/// Text of `lines` numbered lines.
 fn long(lines: std::ops::Range<usize>) -> String {
-    let text: String = lines.map(|line| format!("line {line:04} of a note long enough to be kept as a base\n")).collect();
-    assert!(text.len() >= TEXT_BASE_MIN, "{} bytes", text.len());
-    text
+    lines.map(|line| format!("line {line:04} of a note kept as a base\n")).collect()
 }
 
 /// Stand-in for a content hash; only equality matters here.
@@ -402,7 +400,7 @@ fn a_binary_git_file_that_becomes_text_is_replaced() {
 }
 
 #[test]
-fn short_text_replacing_a_binary_is_inserted() {
+fn short_text_replacing_a_binary_is_a_base_too() {
     let mut family = Family::new();
     let logo = ImportFile { path: "logo.png".into(), oid: oid(3), executable: false };
     import(&mut family, ActorId(100), THREAD, Some((oid(9), None)), &[logo], 0).expect("imports");
@@ -410,11 +408,11 @@ fn short_text_replacing_a_binary_is_inserted() {
     let ingested = bridge
         .ingest(&mut family, &mut bases(), "logo.png", Some(Checkout::file("now text\n")), &Author::User, 0)
         .expect("ingests");
-    assert!(ingested.bases.is_empty());
-    assert!(matches!(
-        &ingested.deltas[..],
-        [Delta { op: Op::SetContent { content: Content::Empty, .. }, .. }, Delta { op: Op::Text { .. }, .. }]
-    ));
+    let base = text_base_hash("now text\n");
+    assert!(
+        matches!(&ingested.deltas[..], [Delta { op: Op::SetContent { content: Content::TextBlob(hash), .. }, .. }] if *hash == base)
+    );
+    store(ingested.bases);
     assert_eq!(family_text(&family, "logo.png"), "now text\n");
 }
 
@@ -624,8 +622,12 @@ fn an_unrecorded_file_now_under_the_limit_is_recorded_whole() {
     bridge.ingest(&mut family, &mut bases(), "notes.txt", Some(unrecorded(6, 1)), &Author::User, 0).expect("ingests");
     let inode = *family.thread_view(THREAD).paths().get("notes.txt").expect("created");
     assert_eq!(bridge.entries()["notes.txt"].hash, None);
-    bridge.ingest(&mut family, &mut bases(), "notes.txt", Some(Checkout::file("notes\n")), &Author::User, 0).expect("ingests");
-    assert_eq!(family.file(inode), Some(FileView::Text("notes\n".to_owned())));
+    let read = bridge
+        .ingest(&mut family, &mut bases(), "notes.txt", Some(Checkout::file("notes\n")), &Author::User, 0)
+        .expect("ingests");
+    assert_eq!(family.file(inode), Some(FileView::TextBlob(text_base_hash("notes\n"))));
+    store(read.bases);
+    assert_eq!(family_text(&family, "notes.txt"), "notes\n");
     assert_eq!(bridge.entries()["notes.txt"].hash, Some(content_hash("notes\n")));
 }
 
@@ -679,25 +681,20 @@ fn an_empty_new_file_needs_no_base() {
 }
 
 #[test]
-fn short_new_text_is_inserted_and_long_is_a_base_until_small_blobs_are_rows() {
+fn new_text_of_any_length_is_a_base_with_no_insert() {
     let mut family = Family::new();
     let mut bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::new());
-    let short = "x".repeat(99) + "\n";
-    let ingested =
-        bridge.ingest(&mut family, &mut bases(), "short.txt", Some(Checkout::file(&short)), &Author::User, 0).expect("ingests");
-    assert!(ingested.bases.is_empty());
-    assert!(matches!(
-        &ingested.deltas[..],
-        [Delta { op: Op::Create { content: Content::Empty, .. }, .. }, Delta { op: Op::Text { .. }, .. }]
-    ));
-    assert_eq!(family_text(&family, "short.txt"), short);
-
-    let long = "y".repeat(5 * 1024 - 1) + "\n";
-    let ingested =
-        bridge.ingest(&mut family, &mut bases(), "long.txt", Some(Checkout::file(&long)), &Author::User, 0).expect("ingests");
-    let base = text_base_hash(&long);
-    assert!(
-        matches!(&ingested.deltas[..], [Delta { op: Op::Create { content: Content::TextBlob(hash), .. }, .. }] if *hash == base)
-    );
-    assert_eq!(ingested.bases, [TextBase { hash: base, text: long }]);
+    for (path, text) in [("short.txt", "x".repeat(99) + "\n"), ("long.txt", "y".repeat(5 * 1024 - 1) + "\n")] {
+        let ingested =
+            bridge.ingest(&mut family, &mut bases(), path, Some(Checkout::file(&text)), &Author::User, 0).expect("ingests");
+        let base = text_base_hash(&text);
+        assert!(
+            matches!(&ingested.deltas[..], [Delta { op: Op::Create { content: Content::TextBlob(hash), .. }, .. }] if *hash == base),
+            "{path}: {:?}",
+            ingested.deltas
+        );
+        assert_eq!(ingested.bases, [TextBase { hash: base, text: text.clone() }]);
+        store(ingested.bases);
+        assert_eq!(family_text(&family, path), text);
+    }
 }
