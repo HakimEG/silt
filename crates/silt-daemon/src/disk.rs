@@ -512,8 +512,9 @@ mod tests {
     fn a_file_over_the_record_limit_is_never_read() {
         let (dir, data) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
         let blobs = BlobStore::new(data.path());
-        // Sparse: a terabyte on record, nothing on disk.
-        let size = 1 << 40;
+        // Sparse: a terabyte on record, nothing on disk. NTFS has sparse
+        // files only when asked, and allocates what `set_len` gives.
+        let size = if cfg!(windows) { 256 << 20 } else { 1 << 40 };
         fs::File::create(dir.path().join("big.iso")).and_then(|file| file.set_len(size)).expect("makes a sparse file");
         #[cfg(target_os = "linux")]
         let before = read_and_peak();

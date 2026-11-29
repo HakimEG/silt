@@ -94,7 +94,8 @@ fn read_and_peak(machine: &Machine) -> (u64, u64) {
     (field("io", "rchar:"), field("status", "VmHWM:") << 10)
 }
 
-const TERABYTE: u64 = 1 << 40;
+/// Sparse where a plain `set_len` makes one; NTFS allocates it all.
+const BIG: u64 = if cfg!(windows) { 256 << 20 } else { 1 << 40 };
 
 #[test]
 fn a_file_over_the_record_limit_is_recorded_unread_changes_by_its_stat_and_stays_out_elsewhere() {
@@ -104,13 +105,13 @@ fn a_file_over_the_record_limit_is_recorded_unread_changes_by_its_stat_and_stays
     assert!(set.contains("1 MiB, the project's own"), "{set}");
     // Sparse, so it costs nothing on disk; reading it would take minutes.
     let big = laptop.repo.join("game.pak");
-    fs::File::create(&big).and_then(|file| file.set_len(TERABYTE)).expect("a sparse file");
+    fs::File::create(&big).and_then(|file| file.set_len(BIG)).expect("a sparse file");
     // Over the limit for now; raised past later.
     fs::write(laptop.repo.join("textures.bin"), vec![0u8; 2 << 20]).expect("write");
 
     laptop.silt(&["claude"]);
     let thread = thread_of(laptop);
-    assert_eq!(content_of(laptop, &thread, "game.pak"), Some(Content::Unrecorded { size: TERABYTE }));
+    assert_eq!(content_of(laptop, &thread, "game.pak"), Some(Content::Unrecorded { size: BIG }));
     assert_eq!(content_of(laptop, &thread, "textures.bin"), Some(Content::Unrecorded { size: 2 << 20 }));
     #[cfg(target_os = "linux")]
     {
@@ -143,7 +144,7 @@ fn a_file_over_the_record_limit_is_recorded_unread_changes_by_its_stat_and_stays
         "{:?}",
         content_of(laptop, &thread, "textures.bin")
     );
-    assert_eq!(content_of(laptop, &thread, "game.pak"), Some(Content::Unrecorded { size: TERABYTE }));
+    assert_eq!(content_of(laptop, &thread, "game.pak"), Some(Content::Unrecorded { size: BIG }));
 
     // Elsewhere: left out, and its absence is no delete.
     assert!(eventually(|| home.log_line(&thread).is_some()), "{}", home.stdout(&["log"]));
@@ -154,7 +155,7 @@ fn a_file_over_the_record_limit_is_recorded_unread_changes_by_its_stat_and_stays
     home.next_turn();
     let elsewhere = deltas_of(home, &thread);
     assert_eq!(deletes(&elsewhere), 0, "{:?}", elsewhere.iter().map(|delta| &delta.op).collect::<Vec<_>>());
-    assert_eq!(content_of(home, &thread, "game.pak"), Some(Content::Unrecorded { size: TERABYTE }));
+    assert_eq!(content_of(home, &thread, "game.pak"), Some(Content::Unrecorded { size: BIG }));
     let status = git(&checkout, &["status", "--porcelain"]);
     assert!(!status.contains("game.pak"), "{status}");
 }
