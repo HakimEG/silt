@@ -95,6 +95,7 @@ impl Checkout {
                     self.bridge.record_removed(&path);
                     self.disk.remove(&path);
                 }
+                DiskAction::AwaitBase { .. } => {}
             }
         }
     }
@@ -484,13 +485,40 @@ fn a_text_blob_is_written_from_its_base_and_edited_as_text() {
 
 #[test]
 fn a_text_blob_whose_base_isnt_here_is_left_as_it_is_on_disk_until_it_arrives() {
-    let (family, notes, _) = family_with_references();
+    let (mut family, notes, _) = family_with_references();
     let bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::new());
     let actions = bridge.reconcile(&family, &mut HashMap::new(), [notes]);
-    assert!(actions.is_empty(), "never its raw bytes, which skip git's filters: {actions:?}");
+    assert_eq!(
+        actions,
+        [DiskAction::AwaitBase { path: "notes.txt".into(), inode: notes, base: TEXT_BASE }],
+        "parked, never written as its raw bytes, which skip git's filters"
+    );
     let actions = bridge.reconcile(&family, &mut bases(), [notes]);
     assert!(
         matches!(&actions[..], [DiskAction::Write { path, content: DiskContent::Text(text), .. }] if path == "notes.txt" && text == "notes\n"),
+        "{actions:?}"
+    );
+
+    // Moved meanwhile, it stays where it was until the base is here, then
+    // moves as it's written.
+    let version = family.thread_head(THREAD);
+    let entry = DiskEntry { inode: notes, hash: content_hash("notes\n"), size: 6, mtime_ns: 0, executable: false, version };
+    let bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::from([("notes.txt".to_owned(), entry)]));
+    let moved = family.delta(
+        ActorId(2),
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Move { inode: notes, parent: silt_crdt::Parent::Root, name: "notes.md".into() },
+    );
+    family.apply(moved, &mut bases()).expect("moves");
+    let actions = bridge.reconcile(&family, &mut HashMap::new(), [notes]);
+    assert_eq!(actions, [DiskAction::AwaitBase { path: "notes.md".into(), inode: notes, base: TEXT_BASE }], "nothing removed");
+    let actions = bridge.reconcile(&family, &mut bases(), [notes]);
+    assert!(
+        matches!(&actions[..], [DiskAction::Write { path, moved_from: Some(old), content: DiskContent::Text(_), .. }]
+            if path == "notes.md" && old == "notes.txt"),
         "{actions:?}"
     );
 }

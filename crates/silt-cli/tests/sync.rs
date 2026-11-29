@@ -432,6 +432,7 @@ fn edit_on_a_fetched_text_base(base: Vec<u8>, compressed: bool) {
     let inode = silt_crdt::InodeId(created.span.first());
     let insert = Op::Text { inode, op: silt_crdt::TextOp::Insert { pos: 0, content: "edited\n".into() } };
     let edited = family.delta(actor, thread, Author::User, 0, family.thread_head(thread), insert);
+    family.apply(edited.clone(), &mut bases).expect("applies");
     let encoded =
         base64::engine::general_purpose::STANDARD.encode(postcard::to_allocvec(&vec![created, edited]).expect("encodes"));
     laptop.web("POST", &format!("/api/threads/{id}/replica"), Some(serde_json::json!({ "deltas": encoded })));
@@ -445,4 +446,45 @@ fn edit_on_a_fetched_text_base(base: Vec<u8>, compressed: bool) {
         home.daemon_log()
     );
     assert_eq!(kept_compressed(home, base), compressed, "the base is kept compressed only when that saves space");
+
+    // A base the server doesn't have yet: the laptop lacks it too, so its
+    // push can't send it.
+    let later = b"later line\n";
+    let later_hash = silt_types::BlobHash(*blake3::hash(later).as_bytes());
+    let op = Op::Create {
+        kind: silt_crdt::InodeKind::File,
+        parent: silt_crdt::Parent::Root,
+        name: "later.txt".into(),
+        content: Content::TextBlob(later_hash),
+        executable: false,
+    };
+    let created = family.delta(actor, thread, Author::User, 0, family.thread_head(thread), op);
+    family.apply(created.clone(), &mut bases).expect("applies");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(postcard::to_allocvec(&vec![created]).expect("encodes"));
+    laptop.web("POST", &format!("/api/threads/{id}/replica"), Some(serde_json::json!({ "deltas": encoded })));
+    assert!(
+        eventually(|| home.daemon_log().contains("waits for its text base")),
+        "the write waits for the base: {}",
+        home.daemon_log()
+    );
+    assert!(!checkout.join("later.txt").exists(), "never written without its base");
+
+    // The base reaches the server by a delta that touches no file, so only
+    // the waiting write's retries bring it to the home machine.
+    let hex = later_hash.to_string();
+    let stored = laptop.silt_home.join("blobs").join(&hex[..2]).join(&hex[2..]);
+    fs::create_dir_all(stored.parent().expect("a dir")).expect("mkdir");
+    fs::write(&stored, later).expect("store the base");
+    let session = silt_log::SessionRef { agent: "claude".into(), id: "notes".into() };
+    let attach = Op::Conv(silt_log::ConvOp::Attachment { session, name: "later.txt".into(), blob: later_hash });
+    let attached = family.delta(actor, thread, Author::User, 0, family.thread_head(thread), attach);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(postcard::to_allocvec(&vec![attached]).expect("encodes"));
+    laptop.web("POST", &format!("/api/threads/{id}/replica"), Some(serde_json::json!({ "deltas": encoded })));
+    let written = checkout.join("later.txt");
+    assert!(
+        eventually(|| fs::read_to_string(&written).is_ok_and(|text| text == "later line\n")),
+        "written as text once its base arrives: {:?}\n{}",
+        fs::read_to_string(&written),
+        home.daemon_log()
+    );
 }
