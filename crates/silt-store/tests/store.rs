@@ -264,9 +264,9 @@ fn titles(count: usize) -> Vec<silt_log::Delta> {
 async fn a_queue_keeps_its_order_through_edits_moves_and_takes() {
     let (_dir, store) = store_with_thread().await;
     let texts = |queue: Vec<silt_store::QueuedPrompt>| queue.into_iter().map(|queued| queued.text).collect::<Vec<_>>();
-    let first = store.enqueue(THREAD, "ada", "first", 1, false).await.expect("adds");
-    let second = store.enqueue(THREAD, "ada", "second", 2, false).await.expect("adds");
-    store.enqueue(THREAD, "bob", "urgent", 3, true).await.expect("adds at the front");
+    let first = store.enqueue(THREAD, "ada", "first", &[], 1, false).await.expect("adds");
+    let second = store.enqueue(THREAD, "ada", "second", &[], 2, false).await.expect("adds");
+    store.enqueue(THREAD, "bob", "urgent", &[], 3, true).await.expect("adds at the front");
     assert_eq!(texts(store.queue(THREAD).await.expect("reads")), ["urgent", "first", "second"]);
 
     assert!(store.edit_queued(THREAD, first, "first, edited").await.expect("edits"));
@@ -280,6 +280,24 @@ async fn a_queue_keeps_its_order_through_edits_moves_and_takes() {
 }
 
 #[tokio::test]
+async fn a_queued_prompt_keeps_its_files_in_order() {
+    let (_dir, store) = store_with_thread().await;
+    let files = [
+        silt_store::QueuedFile { name: "shot.png".into(), mime: "image/png".into() },
+        silt_store::QueuedFile { name: "notes.txt".into(), mime: "text/plain".into() },
+    ];
+    let id = store.enqueue(THREAD, "ada", "look at these", &files, 1, false).await.expect("adds");
+    store.enqueue(THREAD, "ada", "and then this", &[], 2, false).await.expect("adds");
+    let queue = store.queue(THREAD).await.expect("reads");
+    assert_eq!(queue[0].files, files);
+    assert!(queue[1].files.is_empty());
+    assert!(store.edit_queued(THREAD, id, "look at these, edited").await.expect("edits"));
+    assert_eq!(store.queued_ids().await.expect("reads").len(), 2);
+    let taken = store.take_next(THREAD).await.expect("takes").expect("one");
+    assert_eq!((taken.text.as_str(), taken.files.as_slice()), ("look at these, edited", files.as_slice()), "an edit keeps them");
+}
+
+#[tokio::test]
 async fn a_thread_s_agent_run_is_kept_and_replaced() {
     let (dir, store) = store_with_thread().await;
     assert!(store.agent_runs().await.expect("reads").is_empty());
@@ -290,12 +308,14 @@ async fn a_thread_s_agent_run_is_kept_and_replaced() {
         preset: "ask_before_commands".into(),
         mode: Some("auto".into()),
         settings: [("model".to_owned(), "gpt-6.2-sol".to_owned())].into(),
+        sandbox: None,
         updated_ms: 5,
     };
     store.put_agent_run(THREAD, &run).await.expect("saves");
     run.state = "error".into();
     run.settings.insert("effort".into(), "high".into());
     run.error = Some("it crashed".into());
+    run.sandbox = Some(r#"{"on":true,"network":"gateway"}"#.into());
     store.put_agent_run(THREAD, &run).await.expect("replaces");
     drop(store);
     let store = Store::open(dir.path()).await.expect("reopens");

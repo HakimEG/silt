@@ -2,25 +2,9 @@ use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Where Silt keeps its data: `$SILT_HOME`, else `$XDG_DATA_HOME/silt`, else
-/// `~/.local/share/silt`; on Windows `%LOCALAPPDATA%\silt\data`, which
-/// doesn't roam, as the store and blobs are too big to. Not
-/// `%LOCALAPPDATA%\silt` itself: the desktop app's installer puts the app
-/// there, as Windows doesn't tell `Silt` from `silt`.
+/// Where Silt keeps its data, as [`silt_os::data_dir`] says.
 pub fn data_dir() -> PathBuf {
-    if let Some(home) = env::var_os("SILT_HOME") {
-        return PathBuf::from(home);
-    }
-    if cfg!(windows)
-        && let Some(local) = env::var_os("LOCALAPPDATA")
-    {
-        return PathBuf::from(local).join("silt").join("data");
-    }
-    if let Some(data) = env::var_os("XDG_DATA_HOME") {
-        return PathBuf::from(data).join("silt");
-    }
-    let home = silt_os::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    home.join(".local").join("share").join("silt")
+    silt_os::data_dir()
 }
 
 /// Unix socket paths must fit in `sun_path`, 108 bytes on Linux.

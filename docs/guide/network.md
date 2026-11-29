@@ -24,15 +24,16 @@ A machine talks to the servers you sign in to, and only those. A thread syncs wi
 **Check for updates** in Settings › Network turns all of them off, as does `SILT_UPDATE_CHECK=never` in the daemon's environment. A debug build never checks.
 
 ## Plan usage
-When the message box opens for Claude Code, Codex or GitHub Copilot, the web UI shows how much of your plan is left. To find out, the daemon reads that agent's own sign-in on this machine and asks the agent's provider directly. For Copilot that's a GitHub token from `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, or the sign-in GitHub's Copilot editors keep. It asks:
+When the message box opens for Claude Code, Codex, GitHub Copilot or Antigravity, the web UI shows how much of your plan is left. To find out, the daemon reads that agent's own sign-in on this machine and asks the agent's provider directly (or for Antigravity, asks `agy` itself through its `statusLine` hook). For Copilot that's a GitHub token from `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, or the sign-in GitHub's Copilot editors keep. It asks:
 - `api.anthropic.com` for Claude Code;
 - `chatgpt.com` for Codex;
-- `api.github.com` for Copilot.
+- `api.github.com` for Copilot;
+- `agy` itself for Antigravity.
 
 The sign-in goes only to the provider it belongs to, and the answer stays on this machine. Nothing is asked for an agent you aren't signed in to. **Plan usage** in Settings › Network turns it off.
 
 ## The agent registry
-The list of agents Silt can start from the web UI comes from the ACP registry, fetched from `cdn.agentclientprotocol.com` at most once a day. A copy built into Silt stands in when it can't be reached, and always when **Agent registry** is off in Settings › Network.
+The agents Silt can start from the web UI, and the version each runs at, come from a copy of the ACP registry built into Silt: the agents Silt checked, at the versions it checked. The public registry, fetched from `cdn.agentclientprotocol.com` at most once a day, adds only the agents that copy doesn't have, marked **Not checked by Silt yet**; a newer version of an agent Silt checked waits until Silt checks it. With **Agent registry** off in Settings › Network, only the built-in copy is used.
 
 ## Artifacts' libraries and fonts
 An agent's page can load libraries and fonts from a few CDNs: `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `cdn.tailwindcss.com`, `code.jquery.com`, and Google Fonts (`fonts.googleapis.com` and `fonts.gstatic.com`).

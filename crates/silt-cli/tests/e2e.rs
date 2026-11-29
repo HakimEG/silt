@@ -706,6 +706,49 @@ fn an_agent_whose_sign_in_expired_is_signed_in_from_the_web_ui_and_goes_on() {
     }
 }
 
+/// An agent that signs in by itself and can't, as Antigravity's can't open
+/// a browser on a machine without a display, offers its sign-in again with
+/// why it failed, rather than showing it signing in forever; and the
+/// daemon goes on answering, for this thread and others.
+#[test]
+fn an_agent_that_fails_to_sign_in_by_itself_offers_it_again() {
+    let env = Env::new();
+    let api = Api::open(&env);
+    let fake = env.fake.with_file_name(format!("silt-fake-agent{}", std::env::consts::EXE_SUFFIX));
+    let markers = tempfile::tempdir().expect("temp dir");
+    let agents = serde_json::json!([
+        {"id": "browser", "name": "Fake browser", "command": fake,
+         "env": {"FAKE_ACP_SIGN_IN": markers.path().join("browser"), "FAKE_ACP_SIGN_IN_BY_AGENT": "1"}},
+        {"id": "fine", "name": "Fake fine", "command": fake}
+    ]);
+    fs::write(env.silt_home.join("agents.json"), agents.to_string()).expect("write agents.json");
+    let start = |agent: &str| {
+        let started =
+            api.ok("POST", "/api/agents/start", Some(serde_json::json!({"clone": env.repo, "agent": agent, "prompt": "hello"})));
+        started.as_str().map(str::to_owned).unwrap_or_else(|| started["thread"].as_str().expect("the thread").to_owned())
+    };
+    let thread = start("browser");
+    let live = || api.ok("GET", &format!("/api/threads/{thread}/live"), None)["agent"].clone();
+    let mut seen = serde_json::Value::Null;
+    let asked = eventually(|| {
+        seen = live();
+        seen["sign_in"]["methods"][0]["by_agent"] == true
+    });
+    assert!(asked, "the agent asks for a sign-in it runs itself: {seen}");
+
+    api.ok("POST", &format!("/api/threads/{thread}/agent/sign-in"), Some(serde_json::json!({"method": "oauth"})));
+    let offered_again = eventually(|| {
+        seen = live();
+        seen["sign_in"]["running"].is_null()
+            && seen["sign_in"]["failed"].as_str().is_some_and(|failed| failed.contains("No browser is available"))
+    });
+    assert!(offered_again, "a sign-in the agent couldn't make is offered again, saying why: {seen}");
+    assert_eq!(seen["sign_in"]["methods"][0]["id"], "oauth", "{seen}");
+
+    let other = start("fine");
+    settled_history(&api, &other, "Done: hello");
+}
+
 /// A project started from nothing (ADR 0053): a folder made for it with an
 /// empty repository, named by its folder and kept on this machine, whose
 /// threads move to its remote's project once it has one.
@@ -2974,6 +3017,67 @@ fn a_sandboxed_agent_asks_for_a_folder_and_is_restarted_with_it() {
     settled_history(&api, &thread, &format!("Done: {peek}: nothing there"));
 }
 
+/// A thread chooses Silt's sandbox for itself from the composer (ADR
+/// 0140): its agent runs sandboxed in a workspace that doesn't ask for it,
+/// the choice is kept for its later runs, and once forgotten the next run
+/// follows the workspace again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_thread_chooses_silts_sandbox_for_itself() {
+    if silt_daemon::sandbox::unavailable(silt_workspace::Backend::Bubblewrap).is_some() {
+        eprintln!("skipped: this machine can't make Silt's sandbox");
+        return;
+    }
+    let env = Env::new();
+    let api = Api::open(&env);
+    let fake = env.fake.with_file_name(format!("silt-fake-agent{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        env.silt_home.join("agents.json"),
+        serde_json::json!([{"id": "v1", "name": "Fake v1", "command": fake}]).to_string(),
+    )
+    .expect("write agents.json");
+    let choice =
+        serde_json::json!({"on": true, "network": "none", "devices": "none", "gpu": false, "docker": false, "ssh_agent": false});
+    let started = api.ok(
+        "POST",
+        "/api/agents/start",
+        Some(serde_json::json!({"clone": env.repo, "agent": "v1", "prompt": "Hello", "sandbox": choice})),
+    );
+    let thread = started.as_str().map(str::to_owned).unwrap_or_else(|| started["thread"].as_str().expect("thread").to_owned());
+    settled_history(&api, &thread, "Done: Hello");
+    // Started again, the fake is primed with the conversation, which its answer repeats before the prompt.
+    let answered = |prompt: &str| {
+        eventually(|| {
+            let live = api.ok("GET", &format!("/api/threads/{thread}/live"), None);
+            let history = api.ok("GET", &format!("/api/threads/{thread}/history?whole=true"), None);
+            let last = history["entries"].as_array().and_then(|entries| {
+                entries.iter().rev().find(|entry| entry["kind"] == "assistant").and_then(|entry| entry["text"].as_str())
+            });
+            live["agent"]["state"] == "idle" && last.is_some_and(|text| text.ends_with(prompt))
+        })
+    };
+    let live = api.ok("GET", &format!("/api/threads/{thread}/live"), None);
+    assert_eq!(live["agent"]["sandbox"]["network"], "none", "Default doesn't sandbox, the thread does: {live}");
+    assert_eq!(live["sandbox"], choice, "kept for its next start: {live}");
+
+    api.ok("POST", &format!("/api/threads/{thread}/agent/stop"), None);
+    let stopped = || api.ok("GET", &format!("/api/threads/{thread}/live"), None)["agent"]["state"] == "stopped";
+    assert!(eventually(stopped), "the agent stops");
+    api.ok("POST", "/api/agents/start", Some(serde_json::json!({"thread": thread, "agent": "v1", "prompt": "Again"})));
+    assert!(answered("Again"), "it answers again");
+    let live = api.ok("GET", &format!("/api/threads/{thread}/live"), None);
+    assert_eq!(live["agent"]["sandbox"]["network"], "none", "a restart keeps it: {live}");
+
+    api.ok("POST", &format!("/api/threads/{thread}/agent/stop"), None);
+    let stopped = || api.ok("GET", &format!("/api/threads/{thread}/live"), None)["agent"]["state"] == "stopped";
+    assert!(eventually(stopped), "the agent stops");
+    api.ok("POST", &format!("/api/threads/{thread}/agent/sandbox"), Some(serde_json::json!({"sandbox": null})));
+    api.ok("POST", "/api/agents/start", Some(serde_json::json!({"thread": thread, "agent": "v1", "prompt": "Once more"})));
+    assert!(answered("Once more"), "it answers once more");
+    let live = api.ok("GET", &format!("/api/threads/{thread}/live"), None);
+    assert!(live["sandbox"].is_null() && live["agent"]["sandbox"].is_null(), "back to Default's rules: {live}");
+}
+
 /// The same from a terminal: `silt claude` stops the agent once the turn
 /// that was granted a folder ends, and starts it again in a sandbox with
 /// the folder, resuming its session (ADR 0102).
@@ -3063,6 +3167,113 @@ fn a_steer_reaches_an_agent_that_takes_steers_and_leaves_its_command_running() {
         assert!(steer.is_some() && heard.is_some() && steer < heard, "{protocol}: {said:?}");
         assert_eq!(said.iter().filter(|&&(kind, _)| kind == "user").count(), 2, "{protocol}: one prompt and one steer: {said:?}");
     }
+}
+
+/// Files steered into the turn of an agent that takes steers go as files
+/// saved where it can read them, since a steer carries only text: the agent
+/// hears where they are, and the history shows the steer with its files.
+#[test]
+fn a_steer_with_files_tells_an_agent_that_takes_steers_where_they_are() {
+    use base64::Engine as _;
+    let env = Env::new();
+    let api = Api::open(&env);
+    let thread = start_steerable(&env, &api, "v2", "injected", "Long build");
+    let running = eventually(|| serde_json::Value::Array(history_entries(&api, &thread)).to_string().contains("cargo build"));
+    assert!(running, "the command never started: {:?}", history_entries(&api, &thread));
+    let data = base64::engine::general_purpose::STANDARD.encode("release = true\n");
+    let attachment = serde_json::json!({"name": "notes.txt", "mime": "text/plain", "data": data});
+    let answer = api.ok(
+        "POST",
+        &format!("/api/threads/{thread}/agent/steer"),
+        Some(serde_json::json!({"text": "use the release profile", "attachments": [attachment]})),
+    );
+    assert_eq!(answer, "steering");
+    let entries = settled_history(&api, &thread, "Done: Long build");
+    let said = said(&entries);
+    let heard = said
+        .iter()
+        .find_map(|&(kind, text)| (kind == "assistant").then(|| text.strip_prefix("Heard while the command ran: ")).flatten())
+        .unwrap_or_else(|| panic!("the agent heard the steer: {said:?}"));
+    let path = heard
+        .lines()
+        .find_map(|line| line.strip_prefix("- notes.txt (text/plain): "))
+        .unwrap_or_else(|| panic!("the steer says where the file is: {heard}"));
+    assert!(heard.starts_with("use the release profile\n\n"), "{heard}");
+    assert_eq!(fs::read_to_string(path).expect("the file is saved"), "release = true\n");
+    let users: Vec<&str> = said.iter().filter(|(kind, _)| *kind == "user").map(|(_, text)| *text).collect();
+    assert_eq!(users.len(), 2, "one prompt and one steer: {said:?}");
+    assert!(users[1].starts_with("use the release profile\n\n(attached: "), "{said:?}");
+    assert!(users[1].ends_with("notes.txt)"), "{said:?}");
+    assert!(!users[1].contains("saved where you can read them"), "the history shows the files, not the note: {said:?}");
+}
+
+/// Files steered into the turn of an agent that doesn't take steers go
+/// with the prompt the cancel leaves to send, as with any prompt.
+#[test]
+fn a_steer_with_files_an_agent_doesnt_take_sends_them_with_its_prompt() {
+    use base64::Engine as _;
+    let env = Env::new();
+    let api = Api::open(&env);
+    let thread = start_steerable(&env, &api, "v2", "", "Long build");
+    let running = eventually(|| serde_json::Value::Array(history_entries(&api, &thread)).to_string().contains("cargo build"));
+    assert!(running, "the command never started: {:?}", history_entries(&api, &thread));
+    let data = base64::engine::general_purpose::STANDARD.encode("release = true\n");
+    let attachment = serde_json::json!({"name": "notes.txt", "mime": "text/plain", "data": data});
+    let answer = api.ok(
+        "POST",
+        &format!("/api/threads/{thread}/agent/steer"),
+        Some(serde_json::json!({"text": "stop and use the release profile", "attachments": [attachment]})),
+    );
+    assert_eq!(answer, "steering");
+    let interrupted = "I interrupted your last turn to say: stop and use the release profile";
+    let mut said_now = Vec::new();
+    let resent = eventually(|| {
+        said_now = history_entries(&api, &thread)
+            .iter()
+            .filter(|entry| entry["kind"] == "user")
+            .filter_map(|entry| entry["text"].as_str().map(str::to_owned))
+            .collect();
+        said_now.iter().any(|text| text.starts_with(&format!("{interrupted}\n\n(attached: ")) && text.ends_with("notes.txt)"))
+    });
+    assert!(resent, "the resent prompt has the file: {said_now:?}");
+}
+
+/// A prompt with files sent while the agent works waits in the queue with
+/// them, which keeps them on disk until the turn ends and it goes, files and
+/// all, as any prompt does.
+#[test]
+fn a_prompt_with_files_waits_in_the_queue_with_them() {
+    use base64::Engine as _;
+    let env = Env::new();
+    let api = Api::open(&env);
+    let thread = start_steerable(&env, &api, "v2", "", "Long build");
+    let running = eventually(|| serde_json::Value::Array(history_entries(&api, &thread)).to_string().contains("cargo build"));
+    assert!(running, "the command never started: {:?}", history_entries(&api, &thread));
+    let data = base64::engine::general_purpose::STANDARD.encode("release = true\n");
+    let attachment = serde_json::json!({"name": "notes.txt", "mime": "text/plain", "data": data});
+    let answer = api.ok(
+        "POST",
+        &format!("/api/threads/{thread}/agent/prompt"),
+        Some(serde_json::json!({"text": "then read the notes", "attachments": [attachment]})),
+    );
+    assert_eq!(answer, "queued");
+    let queue = api.ok("GET", &format!("/api/threads/{thread}/queue"), None);
+    assert_eq!(queue[0]["files"], serde_json::json!(["notes.txt"]), "{queue}");
+    let kept = env.silt_home.join("queued").join(queue[0]["id"].to_string());
+    assert_eq!(fs::read_to_string(kept.join("0")).expect("kept"), "release = true\n");
+    let mut users = Vec::new();
+    let sent = eventually(|| {
+        users = history_entries(&api, &thread)
+            .iter()
+            .filter(|entry| entry["kind"] == "user")
+            .filter_map(|entry| entry["text"].as_str().map(str::to_owned))
+            .collect();
+        users.iter().any(|text| text.starts_with("then read the notes\n\n(attached: ") && text.ends_with("notes.txt)"))
+    });
+    assert!(sent, "the queued prompt went with its file: {users:?}");
+    assert_eq!(users.first().map(String::as_str), Some("Long build"), "after the turn it waited for: {users:?}");
+    assert!(eventually(|| !kept.exists()), "its files go once it's sent");
+    assert_eq!(api.ok("GET", &format!("/api/threads/{thread}/queue"), None), serde_json::json!([]));
 }
 
 /// An agent that doesn't take steers has its turn cancelled, which kills

@@ -156,6 +156,19 @@ impl Bridge {
         &self.entries
     }
 
+    /// The file at `path` was found with the bytes recorded, at a new size
+    /// on record or modification time: records those, so the next look
+    /// takes it as unchanged without reading it. Whether anything changed.
+    pub fn refresh(&mut self, path: &str, size: u64, mtime_ns: i64) -> bool {
+        match self.entries.get_mut(path) {
+            Some(entry) if (entry.size, entry.mtime_ns) != (size, mtime_ns) => {
+                (entry.size, entry.mtime_ns) = (size, mtime_ns);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Whether this checkout made `delta`, so its effect is already on disk.
     pub fn is_own(&self, delta: &Delta) -> bool {
         match &delta.op {

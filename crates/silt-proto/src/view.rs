@@ -359,6 +359,46 @@ pub struct MrDetails {
     /// A walk-through for reviewers, and who wrote it (ADR 0025).
     #[serde(default)]
     pub guide: Option<MrGuide>,
+    /// Files stored whole that both sides changed to different content:
+    /// they can't be merged, so approving keeps the side the reviewer picks.
+    #[serde(default)]
+    pub binary_conflicts: Vec<BinaryConflict>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BinaryConflict {
+    pub path: String,
+    /// Each side's size in bytes, or none when its blob isn't on the
+    /// machine that answered.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub fork_size: Option<u64>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub target_size: Option<u64>,
+    /// The side the merge kept, once the request is merged.
+    #[serde(default)]
+    pub kept: Option<MrSide>,
+}
+
+/// Which side of a merge request a conflicting file keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MrSide {
+    Fork,
+    Target,
+}
+
+impl std::str::FromStr for MrSide {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "fork" => Ok(Self::Fork),
+            "target" => Ok(Self::Target),
+            other => Err(format!("{other:?} is not a side; say fork or target")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -976,6 +1016,11 @@ pub struct Project {
     pub workspace: Option<String>,
     #[serde(default)]
     pub workspace_why: Option<String>,
+    /// Whether this machine's clone is a folder without git, recorded
+    /// through a git directory of Silt's own, whose threads work in it
+    /// (ADR 0147).
+    #[serde(default)]
+    pub no_git: bool,
 }
 
 /// Where a new comment goes.

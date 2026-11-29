@@ -1773,7 +1773,12 @@ agent: AgentStatus | null,
 /**
  * Which permission requests the daemon answers by itself.
  */
-preset: Preset, };
+preset: Preset, 
+/**
+ * The thread's own choice of Silt's sandbox for its next start; its
+ * workspace's rules when unset (ADR 0140).
+ */
+sandbox: SandboxChoice | null, };
 
 export type Mine = { pinned: boolean, snoozed_until: number | null, 
 /**
@@ -1820,11 +1825,29 @@ files: Array<MrFile>,
 /**
  * A walk-through for reviewers, and who wrote it (ADR 0025).
  */
-guide: MrGuide | null, };
+guide: MrGuide | null, 
+/**
+ * Files stored whole that both sides changed to different content:
+ * they can't be merged, so approving keeps the side the reviewer picks.
+ */
+binary_conflicts: Array<BinaryConflict>, };
 
 export type MrFile = { path: string, seen: boolean, };
 
 export type MrGuide = { text: string, by: string, };
+
+export type MrSide = "fork" | "target";
+
+export type BinaryConflict = { path: string, 
+/**
+ * Each side's size in bytes, or none when its blob isn't on the
+ * machine that answered.
+ */
+fork_size: number | null, target_size: number | null, 
+/**
+ * The side the merge kept, once the request is merged.
+ */
+kept: MrSide | null, };
 
 export type MrSummary = { id: string, fork: string, target: string, title: string, summary: string, 
 /**
@@ -1928,7 +1951,13 @@ server: string | null,
  * The workspace it's in on this machine, and why (ADR 0065); none from
  * a server.
  */
-workspace: string | null, workspace_why: string | null, };
+workspace: string | null, workspace_why: string | null, 
+/**
+ * Whether this machine's clone is a folder without git, recorded
+ * through a git directory of Silt's own, whose threads work in it
+ * (ADR 0147).
+ */
+no_git: boolean, };
 
 export type PromptAttachment = { name: string, mime: string, 
 /**
@@ -1941,7 +1970,11 @@ data: string,
  */
 upload: string | null, };
 
-export type Queued = { id: number, author: string, text: string, created_ms: number, };
+export type Queued = { id: number, author: string, text: string, created_ms: number, 
+/**
+ * The names of the files it goes with.
+ */
+files: Array<string>, };
 
 export type ReplyView = { id: string, by: string, time_ms: number, text: string, };
 
@@ -2068,7 +2101,13 @@ copy_to: string | null,
  * The workspace a new chat is in, by id; the default when unset
  * (ADR 0065).
  */
-workspace: string | null, };
+workspace: string | null, 
+/**
+ * The thread's own choice of Silt's sandbox, kept for its later runs;
+ * what it chose before, else its workspace's rules, when unset
+ * (ADR 0140).
+ */
+sandbox: SandboxChoice | null, };
 
 export type ChatSettings = { 
 /**
@@ -2379,6 +2418,8 @@ paths: { [key in string]: boolean }, gpu: boolean, docker: boolean, ssh_agent: b
  * The agent's own sandbox may run inside Silt's.
  */
 nested: boolean, };
+
+export type SandboxChoice = { on: boolean, network: Network, devices: Devices, gpu: boolean, docker: boolean, ssh_agent: boolean, };
 
 export type OrgPolicy = { org: string, server: string, policy: Policy, };
 

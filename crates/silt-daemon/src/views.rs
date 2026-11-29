@@ -498,6 +498,8 @@ impl Core {
                 old_text: old_text.flatten().unwrap_or_default(),
                 new_text: new_text.flatten().unwrap_or_default(),
                 binary,
+                old_blob: None,
+                new_blob: blob_of(view.as_ref()),
             });
         }
         Ok(page_of(changes, only.files))
@@ -639,6 +641,8 @@ impl Core {
             .map(|(inode, old_path, new_path, old, new)| FileChange {
                 inode: Some(inode),
                 binary: [&old, &new].iter().any(|view| matches!(view, Some(FileView::Blob(_) | FileView::Unrecorded { .. }))),
+                old_blob: blob_of(old.as_ref()),
+                new_blob: blob_of(new.as_ref()),
                 old_text: text_of(&old),
                 new_text: text_of(&new),
                 old_path,
@@ -988,6 +992,16 @@ pub(crate) struct FileChange {
     /// Content on either side is stored whole rather than as text; the
     /// texts are then empty.
     pub(crate) binary: bool,
+    /// The blob each side's content is, when it's stored whole.
+    pub(crate) old_blob: Option<silt_types::BlobHash>,
+    pub(crate) new_blob: Option<silt_types::BlobHash>,
+}
+
+fn blob_of(view: Option<&FileView>) -> Option<silt_types::BlobHash> {
+    match view {
+        Some(FileView::Blob(hash)) => Some(*hash),
+        _ => None,
+    }
 }
 
 impl FileChange {
@@ -1266,6 +1280,8 @@ mod tests {
             old_text: String::new(),
             new_text: String::new(),
             binary: true,
+            old_blob: Some(silt_types::BlobHash([1; 32])),
+            new_blob: Some(silt_types::BlobHash([2; 32])),
         };
         assert_eq!(render_diff(&[change]), "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n");
     }

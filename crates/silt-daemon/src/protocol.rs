@@ -2,10 +2,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 pub use silt_proto::view::{
-    AnswerView, ChoiceView, CommentLocation, CommentOn, CommentView, CommitView, CutView, DaemonStatus, DeviceAgent,
-    DeviceChange, DeviceView, FileEdit, HistoryEntry, HistoryPage, ImageView, InboxEntry, LineSpan, Mine, MrDetails, MrFile,
-    MrGuide, MrSummary, NewLink, PlanStepView, Project, QuestionView, ReplyView, SearchFilters, SearchResult, ShowLine,
-    StateChange, TaskView, ThreadLink, ThreadSummary, ToolOutcome, ToolView, TurnInfo, UsageView,
+    AnswerView, BinaryConflict, ChoiceView, CommentLocation, CommentOn, CommentView, CommitView, CutView, DaemonStatus,
+    DeviceAgent, DeviceChange, DeviceView, FileEdit, HistoryEntry, HistoryPage, ImageView, InboxEntry, LineSpan, Mine, MrDetails,
+    MrFile, MrGuide, MrSide, MrSummary, NewLink, PlanStepView, Project, QuestionView, ReplyView, SearchFilters, SearchResult,
+    ShowLine, StateChange, TaskView, ThreadLink, ThreadSummary, ToolOutcome, ToolView, TurnInfo, UsageView,
 };
 pub use silt_proto::{ChoiceAsked, QuestionAsked, QuestionFieldAsked, SignInAsked, SignInChoice, SignInShown};
 
@@ -328,6 +328,9 @@ pub enum Request {
     },
     MrApprove {
         mr: String,
+        /// The side each file both sides changed whole keeps.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        keep: std::collections::BTreeMap<String, MrSide>,
     },
     MrDecline {
         mr: String,
@@ -1307,10 +1310,19 @@ pub enum Request {
         thread: String,
         preset: Preset,
     },
-    /// Interrupts the agent's turn to tell it `text`.
+    /// Chooses whether the thread's agent runs in Silt's sandbox and what
+    /// it reaches, from its next start; `None` follows its workspace again
+    /// (ADR 0140).
+    AgentSandbox {
+        thread: String,
+        sandbox: Option<silt_workspace::SandboxChoice>,
+    },
+    /// Interrupts the agent's turn to tell it `text`, with files.
     AcpSteer {
         thread: String,
         text: String,
+        #[serde(default)]
+        attachments: Vec<PromptAttachment>,
     },
     /// The prompts waiting for the thread's agent, next first.
     Queue {
@@ -2422,6 +2434,10 @@ pub struct LiveState {
     pub agent: Option<AgentStatus>,
     /// Which permission requests the daemon answers by itself.
     pub preset: Preset,
+    /// The thread's own choice of Silt's sandbox for its next start; its
+    /// workspace's rules when unset (ADR 0140).
+    #[serde(default)]
+    pub sandbox: Option<silt_workspace::SandboxChoice>,
 }
 
 pub use silt_workspace::Preset;
@@ -2568,6 +2584,10 @@ pub struct StartOptions {
     /// The workspace a new chat is in, by id; the default when unset
     /// (ADR 0065).
     pub workspace: Option<String>,
+    /// The thread's own choice of Silt's sandbox, kept for its later runs;
+    /// what it chose before, else its workspace's rules, when unset
+    /// (ADR 0140).
+    pub sandbox: Option<silt_workspace::SandboxChoice>,
 }
 
 /// What an asked agent is to do (ADR 0120).
@@ -2817,6 +2837,8 @@ pub struct Queued {
     pub author: String,
     pub text: String,
     pub created_ms: i64,
+    /// The names of the files it goes with.
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3247,6 +3269,8 @@ mod tests {
             MrDetails::decl(&config),
             MrFile::decl(&config),
             MrGuide::decl(&config),
+            MrSide::decl(&config),
+            BinaryConflict::decl(&config),
             MrSummary::decl(&config),
             PermissionAsked::decl(&config),
             AutoCheck::decl(&config),
@@ -3289,6 +3313,7 @@ mod tests {
             silt_workspace::Devices::decl(&config),
             silt_workspace::Extra::decl(&config),
             silt_workspace::Reach::decl(&config),
+            silt_workspace::SandboxChoice::decl(&config),
             silt_workspace::OrgPolicy::decl(&config),
             silt_workspace::Why::decl(&config),
             silt_workspace::WorkspaceId::decl(&config),

@@ -346,7 +346,7 @@ async fn mr_details(
         }
     };
     if let Some(view) = view {
-        for field in ["diff", "conflicts", "files"] {
+        for field in ["diff", "conflicts", "files", "binary_conflicts"] {
             details[field] = view[field].clone();
         }
     }
@@ -550,7 +550,12 @@ async fn live(
             "stoppable": [],
         })
     });
-    Ok(Json(json!({ "deltas": 0, "agent": agent, "preset": preset.unwrap_or_else(|| "ask_before_commands".into()) })))
+    Ok(Json(json!({
+        "deltas": 0,
+        "agent": agent,
+        "preset": preset.unwrap_or_else(|| "ask_before_commands".into()),
+        "sandbox": null,
+    })))
 }
 
 #[derive(Deserialize)]

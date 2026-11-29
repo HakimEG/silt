@@ -1585,9 +1585,13 @@ test('projects show their clone here, and one is added by cloning its URL', asyn
 
   await page.getByRole('main').getByRole('link', { name: 'Add a project' }).click()
   const add = page.getByRole('region', { name: 'add a project' })
+  // A folder without git is recorded (ADR 0147), but never one holding Silt's own data, nor one that isn't there.
   await add.getByLabel('clone path').fill(live.work)
   await add.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(add).toContainText("isn't in a git repository; create it as a new project instead")
+  await expect(add).toContainText("can't be recorded without git: it holds Silt's own data")
+  await add.getByLabel('clone path').fill(`${live.work}/nowhere`)
+  await add.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(add).toContainText("there's no folder at")
 
   await add.getByLabel('remote URL').fill(`${live.work}/docs.git`)
   await add.getByLabel('where to clone it').fill(`${live.work}/alice/docs`)

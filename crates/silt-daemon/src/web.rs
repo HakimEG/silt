@@ -313,8 +313,9 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/agent/sign-in/code", post(agent_sign_in_code))
         .route("/api/threads/{id}/agent/sign-in/cancel", post(agent_sign_in_cancel))
         .route("/api/threads/{id}/agent/stop", post(agent_stop))
-        .route("/api/threads/{id}/agent/steer", post(agent_steer))
+        .route("/api/threads/{id}/agent/steer", post(agent_steer).layer(DefaultBodyLimit::max(PROMPT_BODY_BYTES)))
         .route("/api/threads/{id}/agent/preset", post(agent_preset))
+        .route("/api/threads/{id}/agent/sandbox", post(agent_sandbox))
         .route("/api/threads/{id}/agent/mode", post(agent_mode))
         .route("/api/threads/{id}/agent/setting", post(agent_setting))
         .route("/api/threads/{id}/queue", get(queue).post(queue_add))
@@ -2306,7 +2307,7 @@ async fn agent_sign_in_cancel(State(web): State<Web>, Path(thread): Path<String>
 }
 
 async fn agent_steer(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<AgentPrompt>) -> HttpResponse {
-    ask(&web, Request::AcpSteer { thread, text: body.text }).await
+    ask(&web, Request::AcpSteer { thread, text: body.text, attachments: body.attachments }).await
 }
 
 #[derive(Deserialize)]
@@ -2316,6 +2317,15 @@ struct PresetBody {
 
 async fn agent_preset(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<PresetBody>) -> HttpResponse {
     ask(&web, Request::AgentPreset { thread, preset: body.preset }).await
+}
+
+#[derive(Deserialize)]
+struct SandboxBody {
+    sandbox: Option<silt_workspace::SandboxChoice>,
+}
+
+async fn agent_sandbox(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<SandboxBody>) -> HttpResponse {
+    ask(&web, Request::AgentSandbox { thread, sandbox: body.sandbox }).await
 }
 
 #[derive(Deserialize)]
@@ -2601,8 +2611,15 @@ async fn merge_request(
     }
 }
 
-async fn approve(State(web): State<Web>, Path(mr): Path<String>) -> HttpResponse {
-    ask(&web, Request::MrApprove { mr }).await
+#[derive(Deserialize, Default)]
+struct ApproveBody {
+    #[serde(default)]
+    keep: std::collections::BTreeMap<String, crate::protocol::MrSide>,
+}
+
+async fn approve(State(web): State<Web>, Path(mr): Path<String>, body: Option<Json<ApproveBody>>) -> HttpResponse {
+    let keep = body.map(|Json(body)| body).unwrap_or_default().keep;
+    ask(&web, Request::MrApprove { mr, keep }).await
 }
 
 #[derive(Deserialize, Default)]

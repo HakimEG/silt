@@ -116,6 +116,42 @@ fn a_thread_continues_on_another_machine() {
 }
 
 #[test]
+fn a_large_file_uploads_after_the_conversation_and_reaches_the_other_machine_once_it_arrives() {
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    // The laptop's large files wait while this is there (ADR 0121).
+    let hold = laptop.silt_home.join("hold-uploads");
+    fs::write(&hold, "").expect("hold");
+    // Not text, and larger than the 8 MiB a blob goes whole up to.
+    let large: Vec<u8> = (0..9 * 1024 * 1024 + 7u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    assert!(large.contains(&0));
+    fs::write(laptop.repo.join("assets.bin"), &large).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+
+    assert!(
+        eventually(|| home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))),
+        "the conversation doesn't wait for the file: {}",
+        home.stdout(&["log"])
+    );
+    let resumed = home.silt(&["resume", &thread]);
+    let checkout = checkout_from(&resumed.stderr);
+    assert_eq!(
+        fs::read_to_string(checkout.join("src/main.rs")).expect("read"),
+        "fn main() {}\nfn farewell() {}\nfn home() {}\n",
+        "the other files are written"
+    );
+    assert!(!checkout.join("assets.bin").exists(), "the file isn't there before its upload");
+
+    fs::remove_file(&hold).expect("release");
+    assert!(
+        eventually(|| fs::read(checkout.join("assets.bin")).is_ok_and(|bytes| bytes == large)),
+        "the file is written once it arrives: {}",
+        home.daemon_log()
+    );
+}
+
+#[test]
 fn sync_recovers_from_server_restarts_and_rollbacks() {
     let mut world = world();
     let backup = world.root.path().join("server-backup");

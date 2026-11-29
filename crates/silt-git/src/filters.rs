@@ -6,7 +6,7 @@ use gix::bstr::ByteSlice;
 use gix::filter::plumbing::driver::apply::Delay;
 use gix::filter::plumbing::pipeline::convert::to_worktree;
 
-use crate::{GitError, run_git, run_git_with};
+use crate::{GitError, Repo, run_git_with};
 
 /// Converts between the content git stores ("clean") and what belongs on
 /// disk ("smudged"): line endings, `.gitattributes` and filter drivers.
@@ -18,6 +18,9 @@ pub struct Filters<'repo> {
     index: gix::worktree::IndexPersistedOrInMemory,
     root: PathBuf,
     objects: PathBuf,
+    /// Where git finds the repository, for a folder whose git directory
+    /// isn't in it.
+    location: Vec<(String, String)>,
     use_git_cli: bool,
 }
 
@@ -27,19 +30,19 @@ impl<'repo> Filters<'repo> {
         index: gix::worktree::IndexPersistedOrInMemory,
         root: &Path,
         common_dir: &Path,
+        location: Vec<(String, String)>,
         use_git_cli: bool,
     ) -> Self {
-        Self { pipeline, index, root: root.to_owned(), objects: common_dir.join("objects"), use_git_cli }
+        Self { pipeline, index, root: root.to_owned(), objects: common_dir.join("objects"), location, use_git_cli }
     }
 
     /// Runs git with the objects it writes going to a throwaway directory:
     /// the git CLI only converts content by way of an object, which would
     /// otherwise stay in the repository after every save.
     fn git_scratch(&self, scratch: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, GitError> {
-        let envs = [
-            ("GIT_OBJECT_DIRECTORY".to_owned(), scratch.to_string_lossy().into_owned()),
-            ("GIT_ALTERNATE_OBJECT_DIRECTORIES".to_owned(), self.objects.to_string_lossy().into_owned()),
-        ];
+        let mut envs = self.location.clone();
+        envs.push(("GIT_OBJECT_DIRECTORY".to_owned(), scratch.to_string_lossy().into_owned()));
+        envs.push(("GIT_ALTERNATE_OBJECT_DIRECTORIES".to_owned(), self.objects.to_string_lossy().into_owned()));
         run_git_with(&self.root, args, stdin, &envs)
     }
 
@@ -76,11 +79,12 @@ impl<'repo> Filters<'repo> {
 /// Whether any attributes file of the repository sets what gix converts
 /// differently from git. The worktree's files are found through git, which
 /// leaves out ignored directories such as `node_modules`.
-pub(crate) fn uses_attributes_gix_gets_wrong(root: &Path, git_dir: &Path) -> bool {
-    let mut candidates = vec![git_dir.join("info").join("attributes")];
-    let listed =
-        run_git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(glob)**/.gitattributes"], None)
-            .unwrap_or_default();
+pub(crate) fn uses_attributes_gix_gets_wrong(repo: &Repo) -> bool {
+    let root = repo.root();
+    let mut candidates = vec![repo.git_dir().join("info").join("attributes")];
+    let listed = repo
+        .git(&["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(glob)**/.gitattributes"], None)
+        .unwrap_or_default();
     candidates.extend(
         listed
             .split(|byte| *byte == 0)
@@ -103,6 +107,7 @@ fn sets_attributes_gix_gets_wrong(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_git;
 
     #[test]
     fn only_set_attributes_count() {
@@ -120,10 +125,9 @@ mod tests {
         fs::write(root.join(".gitignore"), "target/\n").expect("write");
         fs::create_dir_all(root.join("target/dep")).expect("mkdir");
         fs::write(root.join("target/dep/.gitattributes"), "*.c ident\n").expect("write");
-        let git_dir = root.join(".git");
-        assert!(!uses_attributes_gix_gets_wrong(root, &git_dir));
+        assert!(!uses_attributes_gix_gets_wrong(&Repo::discover(root).expect("repo")));
         fs::create_dir(root.join("src")).expect("mkdir");
         fs::write(root.join("src/.gitattributes"), "*.c ident\n").expect("write");
-        assert!(uses_attributes_gix_gets_wrong(root, &git_dir), "untracked but not ignored");
+        assert!(uses_attributes_gix_gets_wrong(&Repo::discover(root).expect("repo")), "untracked but not ignored");
     }
 }

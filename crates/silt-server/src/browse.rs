@@ -2074,6 +2074,7 @@ pub(crate) async fn merge_request(
         conversation,
         files: Vec::new(),
         guide: request.guide.clone().map(|(text, by)| MrGuide { text, by }),
+        binary_conflicts: Vec::new(),
     }))
 }
 
@@ -2269,6 +2270,7 @@ async fn projects(State(server): State<Server>, Extension(browser): Extension<Br
                     server: None,
                     workspace: None,
                     workspace_why: None,
+                    no_git: false,
                 }
             })
             .collect(),

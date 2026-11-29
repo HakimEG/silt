@@ -39,6 +39,8 @@ impl Core {
         if chat_folder.is_some() {
             self.bind_chat_folder(thread, repo.root()).await?;
         }
+        // A folder without git is worked in where it is (ADR 0147).
+        let here = here || repo.is_folder();
         self.take_lease(thread).await?;
         let resumed = self.check_out(thread, &repo, base, here, false, target).await?;
         self.warn_of_others_work(thread, thread).await;
@@ -63,6 +65,7 @@ impl Core {
         let chat_folder = self.is_chat(source).then(|| self.new_chat_folder_for(source)).transpose()?;
         let (cwd, here) = chat_folder.as_deref().map_or((cwd, here), |folder| (folder, true));
         let (repo, base) = self.prepare_thread(source, cwd, here).await?;
+        let here = here || repo.is_folder();
         let at = turn
             .map(|turn| self.turn_point(source, turn).ok_or_else(|| CoreError::Invalid(format!("the thread has no turn {turn}"))))
             .transpose()?;
@@ -109,13 +112,24 @@ impl Core {
             )));
         }
         let cwd = CanonicalCwd::new(cwd)?;
-        let repo = Repo::discover(&cwd)?;
+        let repo = match Repo::discover(&cwd) {
+            // A thread of a folder without git goes on in that folder here,
+            // recorded the same way (ADR 0147).
+            Err(silt_git::GitError::NotARepository { .. })
+                if silt_git::is_folder_project(&record.repo)
+                    && silt_git::normalize_remote(&cwd.to_string_lossy()) == record.repo =>
+            {
+                self.record_folder(&cwd)?
+            }
+            found => found?,
+        };
         let identity = repo.project()?;
         if identity != record.repo {
             return Err(CoreError::Invalid(format!("this clone is of {identity:?} but the thread belongs to {:?}", record.repo)));
         }
         // A chat's own folder holds only its files, which the thread has.
-        let own_chat = (repo.is_chat() && record.repo_root == repo.root()) || repo.memory_project().is_some();
+        // A folder without git has nothing tracked to differ.
+        let own_chat = (repo.is_chat() && record.repo_root == repo.root()) || repo.memory_project().is_some() || repo.is_folder();
         if here && !own_chat && !repo.git(&["status", "--porcelain"], None)?.is_empty() {
             return Err(CoreError::Invalid("--here needs a clean working tree".into()));
         }

@@ -60,6 +60,7 @@ import type {
   Mine,
   ModelFiles,
   MrDetails,
+  MrSide,
   MrSummary,
   NewLink,
   OrgChange,
@@ -69,6 +70,7 @@ import type {
   PlaceAnchors,
   PresenceReply,
   Preset,
+  SandboxChoice,
   Project,
   PromptAttachment,
   Queued,
@@ -713,8 +715,11 @@ export const api = {
   signInCode: (id: string, code: string) => request<string>('POST', `${thread(id)}/agent/sign-in/code`, { code }),
   cancelSignIn: (id: string) => request<string>('POST', `${thread(id)}/agent/sign-in/cancel`),
   stopAgent: (id: string) => request<string>('POST', `${thread(id)}/agent/stop`),
-  steer: (id: string, text: string) => request<string>('POST', `${thread(id)}/agent/steer`, { text }),
+  steer: (id: string, text: string, attachments: PromptAttachment[] = []) =>
+    request<string>('POST', `${thread(id)}/agent/steer`, { text, attachments: sentFiles(attachments) }),
   setPreset: (id: string, preset: Preset) => request<string>('POST', `${thread(id)}/agent/preset`, { preset }),
+  /** The thread's own choice of Silt's sandbox from its agent's next start, or null for its workspace's (ADR 0140). */
+  setSandbox: (id: string, sandbox: SandboxChoice | null) => request<string>('POST', `${thread(id)}/agent/sandbox`, { sandbox }),
   queue: (id: string) => request<Queued[]>('GET', `${thread(id)}/queue`),
   enqueue: (id: string, text: string) => request<number>('POST', `${thread(id)}/queue`, { text }),
   editQueued: (id: string, item: number, text: string) => request<string>('PUT', `${thread(id)}/queue/${item}`, { text }),
@@ -758,7 +763,8 @@ export const api = {
     const query = params.toString()
     return request<MrDetails>('GET', `/api/mrs/${encodeURIComponent(id)}${query ? `?${query}` : ''}`)
   },
-  approve: (id: string) => request<MrSummary>('POST', `/api/mrs/${encodeURIComponent(id)}/approve`),
+  approve: (id: string, keep: Record<string, MrSide> = {}) =>
+    request<MrSummary>('POST', `/api/mrs/${encodeURIComponent(id)}/approve`, { keep }),
   writeGuide: (id: string, text?: string) =>
     request<string>('POST', `/api/mrs/${encodeURIComponent(id)}/guide`, text === undefined ? {} : { text }),
   markSeen: (id: string, path: string, seen: boolean) =>
