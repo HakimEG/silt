@@ -2066,14 +2066,17 @@ impl Core {
         };
         let (entries, now) = (checkout.bridge.entries(), now_ms());
         // Left unread under a limit raised since, so read now (ADR 0146).
+        // Asking the family loads the file's state, and most unread entries
+        // are files listed as matching their import, so only those that
+        // were ever over a limit are asked about.
         let newly_under: HashSet<&str> = self
             .families
             .get(&checkout.family)
             .map(|family| {
                 entries
                     .iter()
-                    .filter(|(_, entry)| entry.hash.is_none() && !limit.exceeded_by(entry.size))
-                    .filter(|(_, entry)| family.is_unrecorded(entry.inode))
+                    .filter(|(_, entry)| entry.hash.is_none() && RecordLimit::MIN.exceeded_by(entry.size))
+                    .filter(|(_, entry)| !limit.exceeded_by(entry.size) && family.is_unrecorded(entry.inode))
                     .map(|(path, _)| path.as_str())
                     .collect()
             })
@@ -3676,11 +3679,11 @@ fn look(
         && entry.size == size
         && entry.mtime_ns == mtime_ns
     {
-        // A file never read has only its stat to compare, recent or not.
-        let unread = entry.hash.is_none();
-        // One left unread under a limit raised since is read now.
-        let newly_under = looking.unread && !looking.limit.exceeded_by(size);
-        if (unread || settled(mtime_ns, now_ms())) && !newly_under {
+        // One over the limit has only its stat to compare, recent or not,
+        // and one left unread under a limit raised since is read now.
+        let over = looking.unread && looking.limit.exceeded_by(size);
+        let newly_under = looking.unread && !over;
+        if (over || settled(mtime_ns, now_ms())) && !newly_under {
             return Ok(Scan::Known { size, mtime_ns });
         }
     }
