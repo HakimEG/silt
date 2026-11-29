@@ -588,6 +588,7 @@ mod tests {
         let dir = tempfile::tempdir_in(dir).expect("dir");
         let (folder, checkout) = (dir.path().join("folder"), dir.path().join("checkout"));
         fs::create_dir_all(&folder).expect("creates");
+        fs::create_dir_all(&checkout).expect("creates");
         let blobs = BlobStore::new(dir.path().join("blobs"));
         assert!(silt_os::clones(dir.path()), "SILT_TEST_CLONE_DIR is on a volume with clones");
         // No zeros, so no block of it is a hole.

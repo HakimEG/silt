@@ -758,10 +758,10 @@ mod tests {
 
         assert_eq!(blobs.put_clone(&file, &source, Some(BlobStore::hash(b"other"))).expect("tries"), None, "not as expected");
         assert!(!blobs.contains(hash));
-        assert_eq!(blobs.put_clone(&file, &source, Some(hash)).expect("clones"), Some((hash, 15)));
+        assert_eq!(blobs.put_clone(&file, &source, Some(hash)).expect("clones"), Some((hash, 13)));
         assert_eq!(blobs.read(hash).expect("stored"), b"\x89PNG an image");
         // A read-only file's clone is still the store's to touch and sweep.
-        assert_eq!(blobs.put_clone(&file, &source, None).expect("again"), Some((hash, 15)));
+        assert_eq!(blobs.put_clone(&file, &source, None).expect("again"), Some((hash, 13)));
         assert!(blobs.put_reader(&b"\x89PNG an image"[..]).is_ok());
         assert_eq!(temporaries(&root), 0);
 
