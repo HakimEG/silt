@@ -4327,6 +4327,41 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_watchers_rescan_leaves_recent_files_as_recorded_for_one_look_once_settled() {
+        let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("a.txt"), "before").expect("writes");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "a"]);
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let created = core.create_thread(repo.path(), true, true, None).await.expect("captures");
+        let id = created.checkout_id;
+        let root = core.checkout(id).expect("held").record.path.clone();
+        let as_head = |core: &Core| {
+            let family = core.families.get(&created.family).expect("held");
+            let view = family.thread_view(created.thread);
+            matches!(family.file(view.paths()["a.txt"]), Some(silt_log::FileView::GitText(_)))
+        };
+        assert!(as_head(&core), "the checkout's file is recorded as git has it");
+
+        // Rewritten within the time a stat can't be trusted for, keeping
+        // the size and modification time: only reading would tell.
+        let file = root.join("a.txt");
+        let modified = std::fs::metadata(&file).expect("stats").modified().expect("mtime");
+        std::fs::write(&file, "after!").expect("rewrites");
+        std::fs::File::options().write(true).open(&file).expect("opens").set_modified(modified).expect("touches");
+
+        core.changed(id, vec![root.clone()], Instant::now(), true).await;
+        assert!(as_head(&core), "left for a look once it has settled");
+        assert!(core.settling.contains(&id));
+        core.changed(id, vec![root], Instant::now(), true).await;
+        assert!(!as_head(&core), "that look reads what's still recent");
+        assert!(!core.settling.contains(&id));
+    }
+
+    #[tokio::test]
     async fn a_file_made_executable_with_its_bytes_unchanged_is_recorded() {
         let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
         git(repo.path(), &["init", "-q", "-b", "main"]);
