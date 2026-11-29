@@ -447,23 +447,24 @@ impl BaseText for RepoBases<'_> {
     }
 }
 
-/// What a checkout write copies to disk: bytes in hand, or a stored blob
-/// read as it's written.
+/// What a checkout write puts on disk: bytes in hand, or a stored blob,
+/// cloned or read as it's written.
 enum WriteSource {
     Bytes(Vec<u8>),
-    Stored(BlobHash, PathBuf),
+    Stored(BlobHash),
 }
 
 impl WriteSource {
     fn hash(&self) -> BlobHash {
         match self {
             Self::Bytes(bytes) => silt_store::BlobStore::hash(bytes),
-            Self::Stored(hash, _) => *hash,
+            Self::Stored(hash) => *hash,
         }
     }
 
     fn write(
         &self,
+        blobs: &silt_store::BlobStore,
         root: &Path,
         path: &str,
         executable: bool,
@@ -471,7 +472,7 @@ impl WriteSource {
     ) -> std::io::Result<Option<disk::Hashed>> {
         match self {
             Self::Bytes(bytes) => disk::replace(root, path, &mut bytes.as_slice(), executable, unchanged),
-            Self::Stored(_, stored) => disk::replace(root, path, &mut std::fs::File::open(stored)?, executable, unchanged),
+            Self::Stored(hash) => disk::replace_from_blob(root, path, blobs, *hash, executable, unchanged),
         }
     }
 }
@@ -2539,7 +2540,7 @@ impl Core {
                     DiskContent::Blob(hash) => {
                         let family = self.checkout(checkout_id)?.family;
                         match self.local_blob(family, hash).await? {
-                            Some(stored) => WriteSource::Stored(hash, stored),
+                            Some(_) => WriteSource::Stored(hash),
                             // Left as it is on disk until the blob arrives.
                             None => {
                                 self.wait_for_blob(family, hash, checkout_id, inode, force);
@@ -2564,7 +2565,7 @@ impl Core {
                     Some(current) if current.hash == source.hash() && (current.executable == executable || !modes_count) => {
                         current
                     }
-                    _ => match source.write(&root, &path, executable, unchanged)? {
+                    _ => match source.write(self.store.blobs(), &root, &path, executable, unchanged)? {
                         Some(written) => written,
                         None => return Ok(Some(path)),
                     },
