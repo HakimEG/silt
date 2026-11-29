@@ -420,7 +420,7 @@ pub struct Core {
     rename_waits: HashMap<CheckoutId, Vec<RenameWait>>,
     /// Checkouts whose files too recent to trust by their stat were left
     /// for a look once they settled, which reads those still recent.
-    settling: HashSet<CheckoutId>,
+    pub(crate) settling: HashSet<CheckoutId>,
     /// Sessions with a backlog whose next chunk is queued.
     pub(crate) draining: HashSet<String>,
     /// Threads' history entries, as of the length of the family's log they
@@ -1845,7 +1845,7 @@ impl Core {
     /// they've settled, rather than read now: right after a clone, the
     /// rescan that follows registering a new thread's watches would read
     /// every file again.
-    async fn ingest_changes(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
+    pub(crate) async fn ingest_changes(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
         let mut planned = self.plan_ingest(checkout_id, paths.clone()).await?;
         if !planned.unsettled.is_empty() && !self.settling.remove(&checkout_id) {
             let before = planned.worklist.len();

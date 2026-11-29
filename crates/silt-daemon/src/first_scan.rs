@@ -178,7 +178,8 @@ impl Core {
         listed: &HashMap<String, FileStat>,
     ) -> Result<(), CoreError> {
         let worklist = self.plan_first(checkout_id, listed).await?;
-        let read = self.ingest_planned(checkout_id, Planned { worklist, ignores_changed: false }).await;
+        let read =
+            self.ingest_planned(checkout_id, Planned { worklist, ignores_changed: false, unsettled: HashSet::new() }).await;
         self.as_listed.remove(&checkout_id);
         read
     }
@@ -458,11 +459,21 @@ mod deferred {
     /// and what.
     type Did = (String, String, String);
 
+    /// When a new thread's files are read.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Reading {
+        /// In a daemon's later turns.
+        Later,
+        /// At once, as a process recording on its own does.
+        Here,
+        /// In later turns, after the watcher's rescan and the look it
+        /// leaves for files too recent to trust.
+        AfterRescans,
+    }
+
     /// Creates a thread whose checkout changes after its listing, before
-    /// the files are read, and returns what reading them recorded: in a
-    /// daemon's later turns, or `here`, at once, as a process recording on
-    /// its own does.
-    async fn first_capture(here: bool) -> Vec<Did> {
+    /// the files are read, and returns what reading them recorded.
+    async fn first_capture(reading: Reading) -> Vec<Did> {
         let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
         let root = repo.path();
         git(root, &["init", "-q"]);
@@ -484,7 +495,13 @@ mod deferred {
 
         std::fs::write(root.join("racing.txt"), "changed meanwhile, longer\n").expect("writes");
         std::fs::write(root.join("edited.txt"), "edited again, after the listing\n").expect("writes");
-        if here {
+        if reading == Reading::AfterRescans {
+            let root = core.checkout(checkout).expect("held").record.path.clone();
+            core.ingest_changes(checkout, vec![root.clone()]).await.expect("rescans");
+            assert!(core.settling.contains(&checkout), "git's files, just written, are left for a look");
+            core.ingest_changes(checkout, vec![root]).await.expect("looks again");
+        }
+        if reading == Reading::Here {
             core.first_captures.remove(&checkout);
             let listed = core.as_listed.remove(&checkout).expect("waiting");
             let listed = listed.into_iter().filter_map(|(path, stat)| Some((path, stat?))).collect();
@@ -521,7 +538,7 @@ mod deferred {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_file_changed_after_the_listing_was_there_unrecorded_then_changed() {
-        let did = first_capture(false).await;
+        let did = first_capture(Reading::Later).await;
         let racing = of(&did, "racing.txt");
         assert_eq!(racing.len(), 2, "{did:?}");
         assert_eq!(racing[0], ("Import", "create Unrecorded { size: 10 }"), "found as listed, unread");
@@ -538,6 +555,16 @@ mod deferred {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_first_capture_without_a_daemon_records_the_same() {
-        assert_eq!(first_capture(true).await, first_capture(false).await);
+        assert_eq!(first_capture(Reading::Here).await, first_capture(Reading::Later).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_watchers_rescans_before_the_first_capture_record_each_file_once_by_the_race_rule() {
+        // The rescans read the files changed since the listing first, so
+        // only the order differs.
+        let (mut rescanned, mut later) = (first_capture(Reading::AfterRescans).await, first_capture(Reading::Later).await);
+        rescanned.sort();
+        later.sort();
+        assert_eq!(rescanned, later);
     }
 }
