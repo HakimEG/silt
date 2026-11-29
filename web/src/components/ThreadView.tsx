@@ -25,6 +25,7 @@ import {
   type Presence,
   type ThreadSummary,
   type TurnInfo,
+  type WaitingFile,
 } from '../api'
 import { isChat } from '../chats'
 import { CloudSession } from './Cloud'
@@ -766,6 +767,204 @@ function Unwritten({ thread }: { thread: string }) {
   )
 }
 
+/** The thread's files whose content isn't here yet, which its checkouts leave as they are on disk (ADR 0146); asked
+ * again often while there are some, as they arrive by themselves. */
+function useWaiting(thread: string) {
+  return useQuery({
+    queryKey: keys.waiting(thread),
+    queryFn: () => api.waiting(thread),
+    refetchInterval: (query) => ((query.state.data?.length ?? 0) > 0 ? 3_000 : 30_000),
+    retry: false,
+  })
+}
+
+function files(count: number): string {
+  return count === 1 ? 'One file' : `${count} files`
+}
+
+/** On the Changes tab, which opens first: that some files wait, with the way to which. */
+function WaitingNote({ thread, onShow }: { thread: string; onShow: () => void }) {
+  const waiting = useWaiting(thread)
+  const count = waiting.data?.length ?? 0
+  if (hosted() || count === 0) return null
+  return (
+    <p role="note" className="mb-4 rounded-md border border-line-subtle px-3 py-2 text-xs text-fg-2">
+      {files(count)} of this thread {count === 1 ? 'waits' : 'wait'} for {count === 1 ? 'its' : 'their'} content, so{' '}
+      {count === 1 ? "it's" : "they're"} left as {count === 1 ? 'it is' : 'they are'} on disk.{' '}
+      <button type="button" className="text-accent-fg hover:text-fg-1" onClick={onShow}>
+        See which
+      </button>
+    </p>
+  )
+}
+
+const DOT = 'mt-1.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full'
+
+/** A large file's size, as `412 MB` or `1.2 GB`: a list of them reads better without the decimals of smaller ones. */
+function sizeOf(bytes: number): string {
+  const units = ['B', 'KB', 'MB']
+  for (const [step, unit] of units.entries()) {
+    if (bytes < 1024 ** (step + 1)) return `${Math.round(bytes / 1024 ** step)} ${unit}`
+  }
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+}
+
+function Machine({ name }: { name: string | null }) {
+  return name ? <b className="font-medium text-fg-1">{name}</b> : <>another machine</>
+}
+
+function Arrived({ received, size }: { received: number; size: number | null }) {
+  return (
+    <>
+      <span className="font-mono tabular-nums">{sizeOf(received)}</span>
+      {size !== null && (
+        <>
+          {' '}
+          of <span className="font-mono tabular-nums">{sizeOf(size)}</span>
+        </>
+      )}
+    </>
+  )
+}
+
+function Progress({ file, tone }: { file: WaitingFile; tone: string }) {
+  if (file.size === null || file.size === 0) return null
+  const percent = Math.min(100, Math.round((file.received / file.size) * 100))
+  return (
+    <div
+      role="progressbar"
+      aria-label={`${file.path} arrived`}
+      aria-valuenow={percent}
+      className="h-1 w-full overflow-hidden rounded-full bg-surface-2"
+    >
+      <div className={cx('h-1', tone)} style={{ width: `${percent}%` }} />
+    </div>
+  )
+}
+
+/** Why a file waits, as a dot, a line and, while it's moving, a bar. */
+function waitingWhy(file: WaitingFile): {
+  dot: string
+  line: ReactNode
+  bar?: ReactNode
+} {
+  const why = file.why
+  switch (why.state) {
+    case 'asking':
+      return {
+        dot: 'animate-pulse bg-fg-3',
+        line: <span className="text-fg-3">Asking the server…</span>,
+      }
+    case 'arriving':
+      return {
+        dot: 'bg-accent',
+        line: (
+          <span className="text-fg-2">
+            Arriving · <Arrived received={file.received} size={file.size} />
+          </span>
+        ),
+        bar: <Progress file={file} tone="bg-accent" />,
+      }
+    case 'uploading':
+      return {
+        dot: 'bg-warn',
+        line: (
+          <span className="text-fg-2">
+            Still uploading from <Machine name={why.from} /> · <Arrived received={file.received} size={file.size} /> on the server
+          </span>
+        ),
+        bar: <Progress file={file} tone="bg-warn" />,
+      }
+    case 'not_uploaded':
+      return {
+        dot: 'bg-warn',
+        line: file.text ? (
+          <span className="text-fg-2">
+            Its text isn't on the server yet: <Machine name={why.from} /> hasn't sent it
+          </span>
+        ) : (
+          <span className="text-fg-2">
+            Only on <Machine name={why.from} /> until it's handed off there
+          </span>
+        ),
+      }
+    case 'refused':
+      return {
+        dot: 'bg-danger',
+        line: <span className="text-danger">The server refused it: {why.reason}</span>,
+      }
+    case 'not_kept':
+      return {
+        dot: 'bg-danger',
+        line: (
+          <span className="text-danger">
+            Not kept: it changed on {why.from ? <b className="font-medium">{why.from}</b> : 'another machine'} before it was
+            uploaded
+          </span>
+        ),
+      }
+    case 'unreachable':
+      return {
+        dot: 'bg-fg-3',
+        line: <span className="text-fg-2">Couldn't ask the server: {why.error}. Trying again shortly.</span>,
+      }
+  }
+}
+
+/** The Details tab's list of the files waiting for content, each with why; nothing when none waits. */
+function WaitingForContent({ thread }: { thread: string }) {
+  const waiting = useWaiting(thread)
+  const shown = waiting.data ?? []
+  if (waiting.isError && !waiting.data) {
+    return (
+      <InspectorSection title="Waiting for content">
+        <p role="alert" className="text-xs leading-normal text-danger">
+          Couldn't list the files waiting for content: {message(waiting.error)}. Trying again.
+        </p>
+      </InspectorSection>
+    )
+  }
+  if (shown.length === 0) return null
+  return (
+    <InspectorSection
+      title="Waiting for content"
+      aside={<span className="text-fg-2">{shown.length === 1 ? '1 file' : `${shown.length} files`}</span>}
+    >
+      <ul className="flex flex-col gap-3">
+        {shown.map((file) => {
+          const { dot, line, bar } = waitingWhy(file)
+          return (
+            <li key={file.path} className="flex flex-col gap-1 text-xs">
+              <span className="flex min-w-0 items-baseline gap-2">
+                <a
+                  className="min-w-0 truncate font-mono text-accent-fg"
+                  href={appHref(filePath(thread, file.path))}
+                  title={file.path}
+                >
+                  {file.path}
+                </a>
+                <span className="ml-auto shrink-0 font-mono text-2xs text-fg-2 tabular-nums">
+                  {file.text ? 'text' : file.size !== null ? sizeOf(file.size) : ''}
+                </span>
+              </span>
+              {bar}
+              <span className="flex min-w-0 items-start gap-2">
+                <span aria-hidden="true" className={cx(DOT, dot)} />
+                <span className="min-w-0">{line}</span>
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+      <p className="text-xs leading-normal text-fg-2">
+        {hosted()
+          ? "The server doesn't hold these whole, so no machine can fetch them from it yet."
+          : 'These stay as they are on disk until their content arrives. Silt keeps trying by itself.'}
+      </p>
+    </InspectorSection>
+  )
+}
+
 /** Under a turn: what it did, in numbers, and what can be done from it (ADR 0029, 0031). */
 function TurnBar({
   thread,
@@ -1504,6 +1703,7 @@ function Details({
           Picking it up on another machine moves the agent session there. This one stops writing.
         </p>
       </InspectorSection>
+      <WaitingForContent thread={thread} />
       {summary && related && (
         <InspectorSection
           title="Lineage"
@@ -2247,6 +2447,7 @@ function ThreadBody({
                                 ) : (
                                   <div className="px-4 py-4">
                                     <Unwritten thread={thread} />
+                                    <WaitingNote thread={thread} onShow={() => setTab('details')} />
                                     <DiffPanel
                                       thread={thread}
                                       onCommented={reloadComments}

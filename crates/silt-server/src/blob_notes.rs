@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use silt_log::{ConvOp, Delta, Op};
+use silt_log::{Content, ConvOp, Delta, Op};
 use silt_types::BlobHash;
 
 use crate::{Caller, Server};
@@ -82,14 +82,16 @@ impl Server {
         }
     }
 
-    /// Notes which device named the files a conversation's new deltas
-    /// attach that the server doesn't have yet, so others can say where
-    /// they're coming from.
-    pub(crate) async fn note_attachments(&self, deltas: &[Delta], caller: Caller) {
+    /// Notes which device named the files new deltas attach or put in the
+    /// tree that the server doesn't have yet, so others can say where
+    /// they're coming from (ADR 0121, ADR 0146).
+    pub(crate) async fn note_senders(&self, deltas: &[Delta], caller: Caller) {
         let waiting: Vec<BlobHash> = deltas
             .iter()
             .filter_map(|delta| match &delta.op {
                 Op::Conv(ConvOp::Attachment { blob, .. }) => Some(*blob),
+                Op::Create { content: Content::Blob(blob) | Content::TextBlob(blob), .. }
+                | Op::SetContent { content: Content::Blob(blob) | Content::TextBlob(blob), .. } => Some(*blob),
                 _ => None,
             })
             .filter(|blob| !self.shared.blobs.contains(*blob))

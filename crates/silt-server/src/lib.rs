@@ -924,7 +924,7 @@ async fn push(
         if let Some(bridge) = server.shared.bridge.as_ref().filter(|_| bridge::touches(&stored)) {
             let _ = bridge.send(family);
         }
-        server.note_attachments(&stored, caller).await;
+        server.note_senders(&stored, caller).await;
         if let Err(error) = server.notify(&stored, caller).await {
             tracing::warn!(%error, "could not write notifications");
         }
