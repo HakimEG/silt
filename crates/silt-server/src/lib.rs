@@ -333,7 +333,9 @@ impl Server {
             match blobs.move_in_rows().await {
                 Ok(0) => {}
                 Ok(moved) => tracing::info!(moved, "moved small blobs into the database"),
-                Err(error) => tracing::warn!(%error, "could not move small blobs into the database; trying again at the next start"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not move small blobs into the database; trying again at the next start")
+                }
             }
         });
         Ok(server)

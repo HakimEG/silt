@@ -622,8 +622,9 @@ fn an_unrecorded_file_now_under_the_limit_is_recorded_whole() {
     bridge.ingest(&mut family, &mut bases(), "notes.txt", Some(unrecorded(6, 1)), &Author::User, 0).expect("ingests");
     let inode = *family.thread_view(THREAD).paths().get("notes.txt").expect("created");
     assert_eq!(bridge.entries()["notes.txt"].hash, None);
-    let read =
-        bridge.ingest(&mut family, &mut bases(), "notes.txt", Some(Checkout::file("notes\n")), &Author::User, 0).expect("ingests");
+    let read = bridge
+        .ingest(&mut family, &mut bases(), "notes.txt", Some(Checkout::file("notes\n")), &Author::User, 0)
+        .expect("ingests");
     assert_eq!(family.file(inode), Some(FileView::TextBlob(text_base_hash("notes\n"))));
     store(read.bases);
     assert_eq!(family_text(&family, "notes.txt"), "notes\n");
