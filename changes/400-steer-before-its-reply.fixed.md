@@ -1,0 +1,1 @@
+- A steer an agent takes in its turn is now recorded before the agent's reply to it. On a busy machine the reply could land in the history ahead of the message it answered, as the agent's answer to the steer was read apart from what it said after (#400).
