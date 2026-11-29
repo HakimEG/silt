@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use silt_crdt::InodeId;
-use silt_log::{Applied, Base, Content, ConvOp, Delta, FileView, LogError, Op};
+use silt_log::{Applied, Base, ConvOp, Delta, FileView, LogError, Op};
 use silt_proto::{Listing, ThreadInfo};
 use silt_store::{CheckoutId, SearchRow, Store, SyncState, ThreadRecord};
 use silt_sync::{ClientSync, Effect, Outcome};
@@ -177,10 +177,10 @@ impl Core {
             })
             .collect();
         self.learn_secrets(found);
-        let (blobs, deferred) = referenced_blobs(&deltas, self.store.blobs());
+        let Referenced { before: blobs, after: deferred, held } = referenced_blobs(&deltas, self.store.blobs());
         let epoch = self.sync_epoch(family);
         self.deferred.awaiting_push.insert(family, (epoch, deferred.clone()));
-        Some(PushBatch { family, epoch, blobs, deferred, deltas })
+        Some(PushBatch { family, epoch, blobs, deferred, held, deltas })
     }
 
     /// Starts the family's sync over from `sync`. Answers to requests sent
@@ -971,8 +971,10 @@ pub(crate) struct PushBatch {
     deltas: Vec<Delta>,
     /// Uploaded before the deltas.
     blobs: Vec<BlobHash>,
-    /// Large files, uploaded after them (ADR 0121).
+    /// Large attachments, uploaded after them (ADR 0121).
     deferred: Vec<BlobHash>,
+    /// Large files of the tree, held back until Hand off (ADR 0146).
+    held: Vec<BlobHash>,
 }
 
 impl PushBatch {
@@ -1003,13 +1005,24 @@ pub(crate) async fn send_push(
     uploaded: &Mutex<HashSet<BlobHash>>,
     batch: PushBatch,
 ) -> PushAnswer {
-    let PushBatch { family, epoch, deltas, blobs, deferred } = batch;
+    let PushBatch { family, epoch, deltas, blobs, deferred, held } = batch;
     // Small blobs go before their deltas, so others can fetch what the
-    // deltas name; large ones after, noted first so a restart still sends
-    // them. A checkout lacking one leaves its file be until it arrives.
+    // deltas name; large attachments after, noted first so a restart still
+    // sends them; large files of the tree wait for Hand off. A checkout
+    // lacking one leaves its file be until it arrives.
     for hash in deferred {
         if let Err(error) = store.blobs().defer_upload(hash, &family.to_string()).await {
             tracing::warn!(%hash, %error, "could not note a file to upload");
+        }
+    }
+    let held: Vec<silt_proto::HeldBlob> = held
+        .into_iter()
+        .filter(|hash| !uploaded.lock().expect("lock").contains(hash))
+        .filter_map(|hash| Some(silt_proto::HeldBlob { hash, size: store.blobs().size(hash)? }))
+        .collect();
+    for blob in &held {
+        if let Err(error) = store.blobs().hold_upload(blob.hash, &family.to_string()).await {
+            tracing::warn!(hash = %blob.hash, %error, "could not note a file held back");
         }
     }
     if let Err(error) = upload_blobs(remote, store, uploaded, blobs).await {
@@ -1022,34 +1035,46 @@ pub(crate) async fn send_push(
         };
     }
     let (generation, outcome, error) = remote.push(family, deltas).await;
+    // Others can then say how large what they wait for is, and a server
+    // that won't keep one says so now rather than at Hand off.
+    if error.is_none()
+        && !held.is_empty()
+        && let Err(error) = remote.note_held(&held).await
+    {
+        tracing::warn!(%error, "could not tell the server the sizes of the files held back");
+    }
     PushAnswer { family, epoch, generation, outcome, error: error.map(|error| error.to_string()) }
 }
 
-/// The blobs the deltas name: those to upload before them, and the large
-/// files of the tree and of attachments, to upload after, so a large file
-/// never holds back the deltas, the conversation's included (ADR 0121).
-/// Others, such as a git bundle, go before: resuming needs them.
-fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<BlobHash>, Vec<BlobHash>) {
-    let mut before = Vec::new();
-    let mut after = Vec::new();
+/// The blobs a push's deltas name, by when each uploads.
+struct Referenced {
+    before: Vec<BlobHash>,
+    after: Vec<BlobHash>,
+    held: Vec<BlobHash>,
+}
+
+/// The blobs the deltas name, by [`silt_proto::upload_when`]: those to
+/// upload before them; large attachments, after, so a large file never
+/// holds back the conversation (ADR 0121); and large files of the tree,
+/// held back until Hand off (ADR 0146). A blob named both ways goes the
+/// soonest way.
+fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> Referenced {
+    use silt_proto::UploadWhen;
+    let (mut before, mut after, mut held) = (Vec::new(), Vec::new(), Vec::new());
     for delta in deltas {
         let Some(hash) = delta.blob() else {
             continue;
         };
-        // A text base always goes first, so every machine can apply the
-        // edits on it and the server's views can read it (ADR 0146).
-        let deferrable = matches!(
-            delta.op,
-            Op::Create { content: Content::Blob(_), .. }
-                | Op::SetContent { content: Content::Blob(_), .. }
-                | Op::Conv(ConvOp::Attachment { .. })
-        );
-        let large = || blobs.size(hash).is_some_and(|size| size > silt_proto::BLOB_CHUNK);
-        if deferrable && large() { after.push(hash) } else { before.push(hash) }
+        match silt_proto::upload_when(&delta.op, blobs.size(hash)) {
+            UploadWhen::BeforeDeltas => before.push(hash),
+            UploadWhen::AfterDeltas => after.push(hash),
+            UploadWhen::OnHandoff => held.push(hash),
+        }
     }
     let mut seen = HashSet::new();
     after.retain(|hash| !before.contains(hash) && seen.insert(*hash));
-    (before, after)
+    held.retain(|hash| !before.contains(hash) && !after.contains(hash) && seen.insert(*hash));
+    Referenced { before, after, held }
 }
 
 /// Sends the large files waiting since their deltas went, one at a time,

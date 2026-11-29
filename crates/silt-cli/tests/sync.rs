@@ -116,7 +116,7 @@ fn a_thread_continues_on_another_machine() {
 }
 
 #[test]
-fn a_large_file_uploads_after_the_conversation_and_reaches_the_other_machine_once_it_arrives() {
+fn a_large_file_waits_for_handoff_and_reaches_the_other_machine_once_it_arrives() {
     // Not text, and larger than the 8 MiB a blob goes whole up to; zstd
     // can't make it smaller, so it's kept raw.
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
@@ -148,9 +148,6 @@ fn kept_compressed(machine: &Machine, bytes: &[u8]) -> bool {
 fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
     let world = world();
     let (laptop, home) = (&world.laptop, &world.home);
-    // The laptop's large files wait while this is there (ADR 0121).
-    let hold = laptop.silt_home.join("hold-uploads");
-    fs::write(&hold, "").expect("hold");
     assert!(large.contains(&0));
     fs::write(laptop.repo.join("assets.bin"), large).expect("write");
     laptop.silt(&["claude"]);
@@ -177,14 +174,38 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
         files.as_array().is_some_and(|files| files.len() == 1)
             && files[0]["path"] == "assets.bin"
             && !files[0]["text"].as_bool().expect("text")
+            && files[0]["size"] == large.len()
             && files[0]["why"] == serde_json::json!({"state": "not_uploaded", "from": "laptop"})
     };
     assert!(eventually(|| only_on_laptop(&waiting_here())), "the thread says why the file waits: {}", waiting_here());
     let browser = HostedBrowser::sign_in(&world.server, "owner", world.root.path().join("cookies"));
     let on_server = browser.call("GET", &format!("/threads/{thread}/waiting"), None);
     assert!(only_on_laptop(&on_server), "the hosted app says so too: {on_server}");
+    // Each machine's Handoff section says what's only on the laptop (ADR 0146).
+    let only = |view: &serde_json::Value, here: bool| {
+        view["only_on"].as_array().and_then(|all| all.iter().find(|only| only["here"] == here)).cloned().unwrap_or_default()
+    };
+    let on_laptop = laptop.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    assert_eq!(only(&on_laptop, true)["files"], serde_json::json!([{"path": "assets.bin", "size": large.len()}]), "{on_laptop}");
+    assert_eq!(only(&on_laptop, true)["device"], "laptop");
+    for view in [
+        home.web("GET", &format!("/api/threads/{thread}/handoff"), None),
+        browser.call("GET", &format!("/threads/{thread}/handoff"), None),
+    ] {
+        assert_eq!(only(&view, false)["device"], "laptop", "{view}");
+        assert_eq!(only(&view, false)["size"], large.len(), "{view}");
+    }
+    // Nothing uploads it by itself: it waits on the laptop for Hand off.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!checkout.join("assets.bin").exists(), "nothing sent it before Hand off");
+    assert!(only_on_laptop(&browser.call("GET", &format!("/threads/{thread}/waiting"), None)));
 
-    fs::remove_file(&hold).expect("release");
+    let handed = laptop.silt(&["handoff", &thread]);
+    let said = String::from_utf8_lossy(&handed.stderr);
+    assert!(said.contains("handed off"), "{said}");
+    let after = laptop.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    assert_eq!(only(&after, true)["files"], serde_json::json!([]), "nothing is only on the laptop after Hand off: {after}");
+    assert_eq!(after["run"]["state"], "done", "{after}");
     assert!(
         eventually(|| fs::read(checkout.join("assets.bin")).is_ok_and(|bytes| bytes == large)),
         "the file is written once it arrives: {}",

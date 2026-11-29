@@ -137,6 +137,9 @@ enum Command {
         #[arg(long)]
         turn: usize,
     },
+    /// Upload a thread's large files that only this machine has, so another
+    /// machine can resume it whole
+    Handoff { thread: String },
     /// Merge requests from forks back to their source threads
     Mr {
         #[command(subcommand)]
@@ -1027,6 +1030,7 @@ fn run() -> Result<(), Exn<CliError>> {
         }
         Command::Pull { thread } => commands::pull(thread),
         Command::Revert { thread, turn } => commands::revert(thread, turn),
+        Command::Handoff { thread } => commands::handoff(&thread),
         Command::Mr { command } => match command {
             MrCommand::Create { thread, title, summary } => commands::mr_create(thread, title, summary),
             MrCommand::List { thread } => commands::mr_list(thread),

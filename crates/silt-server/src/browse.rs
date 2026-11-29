@@ -60,6 +60,7 @@ pub(crate) fn routes() -> Router<Server> {
         .route("/app/api/threads/{id}/turns", get(turns))
         .route("/app/api/threads/{id}/commits", get(commits))
         .route("/app/api/threads/{id}/waiting", get(waiting))
+        .route("/app/api/threads/{id}/handoff", get(handoff))
         .route("/app/api/graph", get(graph))
         .route("/app/api/threads/{id}/comments", get(comments))
         .route("/app/api/threads/{id}/state", patch(change_state))
@@ -1818,10 +1819,25 @@ async fn waiting(
     Extension(browser): Extension<Browser>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<silt_proto::view::WaitingFile>>, ApiError> {
+    Ok(Json(waiting_files(&server, &browser, &id).await?))
+}
+
+/// The thread's Handoff section: what's only on which machine. The server
+/// is no machine, so it holds nothing back and hands nothing off.
+async fn handoff(
+    State(server): State<Server>,
+    Extension(browser): Extension<Browser>,
+    Path(id): Path<String>,
+) -> Result<Json<silt_proto::view::HandoffView>, ApiError> {
+    let waiting = waiting_files(&server, &browser, &id).await?;
+    Ok(Json(silt_proto::view::handoff_view(None, &waiting, None)))
+}
+
+async fn waiting_files(server: &Server, browser: &Browser, id: &str) -> Result<Vec<silt_proto::view::WaitingFile>, ApiError> {
     use silt_log::FileView;
     use silt_proto::view::{Waiting, WaitingFile};
-    let readable = Readable::load(&server, browser.user).await?;
-    let row = readable.row(&id)?;
+    let readable = Readable::load(server, browser.user).await?;
+    let row = readable.row(id)?;
     let (thread, family_id) = (row.id, row.family);
     let log = readable.of(row).to_vec();
     let git_dir = server.git_root().join(format!("{family_id}.git"));
@@ -1851,7 +1867,7 @@ async fn waiting(
         let state = server.blob_note(hash).await.state(false, received, None);
         files.push(WaitingFile { path, text, size: state.size, received, why: Waiting::from_state(&state) });
     }
-    Ok(Json(silt_proto::view::waiting_listing(files)))
+    Ok(silt_proto::view::waiting_listing(files))
 }
 
 async fn mirror_subject(mirror: &std::path::Path, commit: &str) -> Option<String> {
