@@ -62,6 +62,9 @@ enum WatchMode {
     Rescan,
 }
 
+/// Walks a directory takes at most while directories keep appearing in it.
+const REWALKS: usize = 4;
+
 enum Job {
     Register(PathBuf),
     /// Paths under a root that were created, removed or renamed, or whose
@@ -88,6 +91,10 @@ pub struct Watchers {
     /// Whether running out of watches was logged yet.
     warned: AtomicBool,
     poll_everything: bool,
+    /// Runs after each walk, before its watches are added, so a test can
+    /// make a directory in between.
+    #[cfg(test)]
+    walked: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 /// One checkout being watched, until this is dropped.
@@ -142,6 +149,8 @@ impl Watchers {
             polled: Mutex::default(),
             warned: AtomicBool::default(),
             poll_everything,
+            #[cfg(test)]
+            walked: Mutex::default(),
         });
         let weak = Arc::downgrade(&watchers);
         std::thread::Builder::new()
@@ -219,36 +228,50 @@ impl Watchers {
     /// shouldn't, telling the root's checkouts about the directories newly
     /// watched when `report`, as what's in them was never heard about.
     fn rewalk(&self, root: &Path, dir: &Path, repos: &mut Repos, report: bool) {
-        let found: BTreeSet<PathBuf> = dirs_to_watch(repos, root, dir).into_iter().collect();
-        let (polled, stale, wanted) = {
-            let mut shared = lock(&self.shared);
-            let Some(state) = shared.roots.get_mut(root).filter(|state| !state.recursive) else {
-                return;
-            };
-            let polled = match state.mode {
-                WatchMode::Native => false,
-                WatchMode::Polled => true,
-                WatchMode::Starting | WatchMode::Rescan => return,
-            };
-            let under: Vec<PathBuf> =
-                state.dirs.range(dir.to_owned()..).take_while(|path| path.starts_with(dir)).cloned().collect();
-            let stale: Vec<PathBuf> = under.iter().filter(|path| !found.contains(*path)).cloned().collect();
-            for path in &stale {
-                state.dirs.remove(path);
+        let mut reported = Vec::new();
+        // A directory made between a walk and the watch on its parent sends
+        // no event, so the walk is taken again until it finds nothing new.
+        for _ in 0..REWALKS {
+            let found: BTreeSet<PathBuf> = dirs_to_watch(repos, root, dir).into_iter().collect();
+            #[cfg(test)]
+            if let Some(walked) = lock(&self.walked).as_mut() {
+                walked();
             }
-            let wanted: Vec<PathBuf> = found.into_iter().filter(|path| !under.contains(path)).collect();
-            let stale = stale.into_iter().filter(|path| !watched_elsewhere(&shared.roots, root, path)).collect::<Vec<_>>();
-            (polled, stale, wanted)
-        };
-        self.remove(polled, stale);
-        let (added, failed) = self.add(polled, false, &wanted);
-        let added = self.keep(root, polled, added);
-        if let Some(error) = failed {
-            self.fall_back(root, &error);
-        } else if report && !added.is_empty() {
+            let (polled, stale, wanted) = {
+                let mut shared = lock(&self.shared);
+                let Some(state) = shared.roots.get_mut(root).filter(|state| !state.recursive) else {
+                    return;
+                };
+                let polled = match state.mode {
+                    WatchMode::Native => false,
+                    WatchMode::Polled => true,
+                    WatchMode::Starting | WatchMode::Rescan => return,
+                };
+                let under: Vec<PathBuf> =
+                    state.dirs.range(dir.to_owned()..).take_while(|path| path.starts_with(dir)).cloned().collect();
+                let stale: Vec<PathBuf> = under.iter().filter(|path| !found.contains(*path)).cloned().collect();
+                for path in &stale {
+                    state.dirs.remove(path);
+                }
+                let wanted: Vec<PathBuf> = found.into_iter().filter(|path| !under.contains(path)).collect();
+                let stale = stale.into_iter().filter(|path| !watched_elsewhere(&shared.roots, root, path)).collect::<Vec<_>>();
+                (polled, stale, wanted)
+            };
+            self.remove(polled, stale);
+            if wanted.is_empty() {
+                break;
+            }
+            let (added, failed) = self.add(polled, false, &wanted);
+            reported.extend(self.keep(root, polled, added));
+            if let Some(error) = failed {
+                self.fall_back(root, &error);
+                return;
+            }
+        }
+        if report && !reported.is_empty() {
             let shared = lock(&self.shared);
             for route in shared.routes.iter().filter(|route| route.root == root) {
-                (route.on_change)(added.clone());
+                (route.on_change)(reported.clone());
             }
         }
     }
@@ -749,6 +772,33 @@ mod tests {
             at += Duration::from_millis(250);
         }
         assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn a_directory_made_between_a_walk_and_its_watches_is_watched() {
+        if !one_dir_at_a_time(RecommendedWatcher::kind()) {
+            return;
+        }
+        let (_dir, root) = git_repo();
+        std::fs::create_dir(root.join("src")).expect("mkdir");
+        let watchers = Watchers::new();
+        let late = root.join("src/late");
+        let made = late.clone();
+        *lock(&watchers.walked) = Some(Box::new(move || {
+            let _ = std::fs::create_dir(&made);
+        }));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _watched = watchers.watch(&root, move |paths| {
+            let _ = sender.send(paths);
+        });
+        watchers.settled();
+        *lock(&watchers.walked) = None;
+        assert!(watched_paths(&watchers).contains(&late), "{:?}", watched_paths(&watchers));
+        receiver.try_iter().for_each(drop);
+        std::fs::write(late.join("file.rs"), "written in it").expect("write");
+        until("the file written there is heard", || {
+            receiver.try_iter().flatten().any(|path| late.join("file.rs").starts_with(&path))
+        });
     }
 
     #[test]
