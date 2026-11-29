@@ -6,7 +6,7 @@ import { useRef, useState } from 'react'
 import { type AppearanceSettings, type SeasonalShow, type ThemeSummary, api } from '../api'
 import { useNow } from '../now'
 import { keys, message } from '../query'
-import { DEFAULT_SEASONAL, decorated, seasonalOffered } from '../seasonal'
+import { DEFAULT_SEASONAL, decorated, seasonOf, seasonalOffered } from '../seasonal'
 import { hosted } from '../served'
 import { SETTINGS_HEADING } from '../settingsContext'
 import { THEMES, useAppearance } from '../theme'
@@ -60,15 +60,20 @@ function SeasonalSettingsRow({
   choose: (next: AppearanceSettings) => Promise<unknown>
 }) {
   const seasonal = settings.seasonal ?? DEFAULT_SEASONAL
-  const showing = decorated(seasonal, new Date(useNow(15 * 60_000)), true)
+  const today = new Date(useNow(15 * 60_000))
+  const showing = decorated(seasonal, today, true)
+  const season = seasonOf(today)
+  const when = !showing
+    ? 'Christmas from 1 December, New Year from 31 December to 6 January'
+    : season === 'new-year'
+      ? 'New Year until 6 January'
+      : 'Christmas until 30 December, then New Year until 6 January'
   const set = (next: Partial<AppearanceSettings['seasonal']>) => void choose({ ...settings, seasonal: { ...seasonal, ...next } })
   return (
     <div className="flex flex-col gap-1.5 pt-2">
       <span id="seasonal-label" className="text-xs text-fg-2">
         Seasonal touches
-        {seasonal.show === 'auto' && (
-          <span className="text-fg-3"> · {showing ? 'showing until 6 January' : 'from 1 December to 6 January'}</span>
-        )}
+        {seasonal.show === 'auto' && <span className="text-fg-3"> · {when}</span>}
       </span>
       <div
         role="radiogroup"
@@ -92,8 +97,9 @@ function SeasonalSettingsRow({
         ))}
       </div>
       <p className="text-xs text-fg-2">
-        Lights under each page's header, a hat on the workspace, snow resting on the composer, and a tree on empty screens. They
-        take their colours from the theme you use, which stays as it is.
+        For Christmas, lights under each page's header, a hat on the workspace, snow on the composer and a tree on empty screens.
+        For New Year, streamers, a party hat, confetti and fireworks. They take their colours from the theme you use, which stays
+        as it is.
       </p>
       <label className="flex items-start gap-2 pt-1 text-sm text-fg-1">
         <input
@@ -104,9 +110,9 @@ function SeasonalSettingsRow({
           className="mt-1"
         />
         <span className="flex flex-col gap-0.5">
-          Falling snow
+          Falling snow and confetti
           <span className="text-xs text-fg-2">
-            Only on screens with nothing to read yet, such as a new thread. It stays still when you ask for less motion.
+            Only on screens with nothing to read yet, such as a new thread. Both stay still when you ask for less motion.
           </span>
         </span>
       </label>
