@@ -14,6 +14,11 @@ const FAMILY: FamilyId = FamilyId(22);
 async fn store_with_thread() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = Store::open(dir.path()).await.expect("opens");
+    add_thread(&store).await;
+    (dir, store)
+}
+
+async fn add_thread(store: &Store) {
     store
         .create_thread(&ThreadRecord {
             id: THREAD,
@@ -25,7 +30,6 @@ async fn store_with_thread() -> (tempfile::TempDir, Store) {
         })
         .await
         .expect("thread");
-    (dir, store)
 }
 
 #[tokio::test]
@@ -623,4 +627,48 @@ async fn a_folders_files_keep_what_still_holds() {
 
     store.forget_folder_files(&folder, &["a"]).await.expect("forgets");
     assert!(store.folder_files(&folder).await.expect("reads").is_empty());
+}
+
+fn wal_bytes(dir: &std::path::Path) -> u64 {
+    std::fs::metadata(dir.join("silt.sqlite-wal")).map_or(0, |metadata| metadata.len())
+}
+
+/// Whether the WAL goes below `limit` within `tenths` of a second; the store
+/// looks at it every half second.
+async fn wal_below(dir: &std::path::Path, limit: u64, tenths: u32) -> bool {
+    for _ in 0..tenths {
+        if wal_bytes(dir) < limit {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_long_lived_store_empties_its_wal_once_writes_pause_and_readers_let_go() {
+    const LIMIT: u64 = 1 << 20;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = Store::open_long_lived(dir.path()).await.expect("opens");
+    add_thread(&store).await;
+    let states: Vec<Vec<u8>> = (0..2_000u32).map(|n| n.to_le_bytes().repeat(2_048)).collect();
+    let states: Vec<&[u8]> = states.iter().map(Vec::as_slice).collect();
+    let snapshot = Snapshot { format: 1, covers: 1, data: b"snapshot".to_vec() };
+    store.put_snapshot_with_states(FAMILY, &snapshot, &states).await.expect("stores");
+    assert!(wal_bytes(dir.path()) > 8 * LIMIT, "the burst went through the WAL");
+
+    // A reader in the middle of a read holds the WAL, as the file states'
+    // reader does, and writers mustn't wait for it.
+    let reader =
+        rusqlite::Connection::open_with_flags(dir.path().join("silt.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("reader opens");
+    reader.execute_batch("BEGIN; SELECT COUNT(*) FROM file_states;").expect("reads");
+    assert!(!wal_below(dir.path(), LIMIT, 25).await, "emptied under a reader");
+    let started = std::time::Instant::now();
+    store.put_snapshot_with_states(FAMILY, &snapshot, &states[..1]).await.expect("stores under a reader");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1), "a write waited {:?}", started.elapsed());
+
+    reader.execute_batch("COMMIT").expect("ends the read");
+    assert!(wal_below(dir.path(), LIMIT, 100).await, "the WAL stayed at {} bytes", wal_bytes(dir.path()));
+    assert_eq!(store.stored_file_states().await.expect("reads").len(), states.len());
 }

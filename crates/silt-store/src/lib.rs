@@ -277,14 +277,22 @@ const CHECKPOINT_BUSY: std::time::Duration = std::time::Duration::from_millis(50
 const CHECKPOINT_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Copies what commits leave in the WAL into the database file once they
-/// pause, until the pool closes. Copying while a batch is still being
-/// written would compete with it for the disk.
+/// pause, and empties the WAL, until the pool closes. Copying while a batch
+/// is still being written would compete with it for the disk. SQLite never
+/// shrinks a WAL it reuses, so without emptying it a daemon would keep the
+/// largest WAL it ever wrote, up to [`AUTOCHECKPOINT_PAGES`].
 pub fn checkpoint_in_background(pool: SqlitePool) {
     tokio::spawn(async move {
         let Ok(connection) = pool.acquire().await else {
             return;
         };
         let mut connection = connection.detach();
+        // Emptying the WAL needs every reader off it. Without a busy timeout
+        // it tries once, rather than holding back the writers that queue
+        // behind it while a reader finishes, and the next look tries again.
+        if sqlx::query("PRAGMA busy_timeout = 0").execute(&mut connection).await.is_err() {
+            return;
+        }
         let (mut seen, mut copied) = (None, true);
         while !pool.is_closed() {
             // Pragmas, which sqlx's macros can't describe.
@@ -292,12 +300,29 @@ pub fn checkpoint_in_background(pool: SqlitePool) {
                 if seen.replace(version) != Some(version) {
                     copied = false;
                 } else if !copied {
-                    copied = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)").execute(&mut connection).await.is_ok();
+                    copied = copy_then_empty(&mut connection).await;
                 }
             }
             tokio::time::sleep(if copied { CHECKPOINT_IDLE } else { CHECKPOINT_BUSY }).await;
         }
     });
+}
+
+/// Whether the WAL was copied into the database and emptied. TRUNCATE holds
+/// the writers' lock while it copies, so PASSIVE copies first, leaving it
+/// only the emptying to do.
+async fn copy_then_empty(connection: &mut sqlx::SqliteConnection) -> bool {
+    // Pragmas, which sqlx's macros can't describe. Each answers whether it
+    // was kept from finishing, the WAL's frames, and those copied.
+    let checkpoint = async |connection: &mut sqlx::SqliteConnection, pragma: &'static str| {
+        sqlx::query_as::<_, (i64, i64, i64)>(pragma).fetch_one(connection).await.ok()
+    };
+    match checkpoint(&mut *connection, "PRAGMA wal_checkpoint(PASSIVE)").await {
+        Some((0, frames, copied)) if frames == copied => {
+            checkpoint(connection, "PRAGMA wal_checkpoint(TRUNCATE)").await.is_some_and(|(busy, _, _)| busy == 0)
+        }
+        _ => false,
+    }
 }
 
 /// Plain chunks compressed in one transaction while compacting.
