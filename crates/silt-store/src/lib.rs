@@ -2,6 +2,7 @@ mod blobs;
 mod chunks;
 mod folder_files;
 mod named;
+mod packed;
 mod plugin_calls;
 mod queue;
 
@@ -15,7 +16,7 @@ use silt_types::{ActorId, BlobHash, DeltaId, FamilyId, Frontier, Lamport, Thread
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
 
-pub use blobs::{BlobStore, ChunkError, Chunked, hash_file};
+pub use blobs::{Blob, BlobStore, ChunkError, Chunked, hash_file};
 pub use folder_files::FolderFile;
 pub use plugin_calls::{GrantRecord, PluginCallRecord};
 pub use queue::{QueuedFile, QueuedPrompt};

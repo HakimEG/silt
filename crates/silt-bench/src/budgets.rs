@@ -141,6 +141,10 @@ pub const APP_HISTORY: &str = "app.history";
 pub const PAGE_FOLD: &str = "page.fold";
 pub const DOC_REPLAY: &str = "doc.replay";
 pub const SHEET_EVAL: &str = "sheet.eval";
+pub const BLOB_SIZE: &str = "blob.size";
+pub const BLOB_STORE: &str = "blob.store";
+pub const BLOB_READ: &str = "blob.read";
+pub const BLOB_RANGE: &str = "blob.range";
 pub const REPO_START: &str = "tree.repo.start";
 pub const REPO_MEMORY: &str = "tree.repo.memory";
 pub const REPO_DISK: &str = "tree.repo.disk";
@@ -313,6 +317,38 @@ pub const BUDGETS: &[Budget] = &[
         dev: Limit::Time(Duration::from_millis(20)),
         cloud: Limit::Time(Duration::from_millis(50)),
         ci: Limit::Time(Duration::from_millis(25)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: BLOB_SIZE,
+        measures: "the blob store's bytes on disk over the raw bytes of the 100 MB transcript stored as a blob",
+        dev: Limit::Ratio(0.5),
+        cloud: Limit::Ratio(0.5),
+        ci: Limit::Ratio(0.5),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: BLOB_STORE,
+        measures: "storing the 100 MB transcript as a blob, compressed and synced",
+        dev: Limit::Time(Duration::from_millis(250)),
+        cloud: Limit::Time(Duration::from_millis(450)),
+        ci: Limit::Time(Duration::from_millis(450)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: BLOB_READ,
+        measures: "reading that blob back whole, decoded and its hash checked",
+        dev: Limit::Time(Duration::from_millis(150)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: BLOB_RANGE,
+        measures: "the slowest of 64 reads of 256 KiB spread over that blob, as a video's seeks are",
+        dev: Limit::Time(Duration::from_millis(5)),
+        cloud: Limit::Time(Duration::from_millis(10)),
+        ci: Limit::Time(Duration::from_millis(10)),
         status: Status::Enforced,
     },
     Budget {

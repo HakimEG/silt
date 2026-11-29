@@ -264,8 +264,7 @@ mod tests {
 
         let hash = snapshot_files(&store.snapshot(family_id).await.expect("reads").expect("saved").data, SNAPSHOT_FORMAT)
             .expect("reads its index")[0];
-        std::fs::remove_file(dir.path().join("files").join(&hash.to_string()[..2]).join(&hash.to_string()[2..]))
-            .expect("removes");
+        store.files().remove(hash).await.expect("removes");
         let Loaded::Projected { family, covered, .. } = family_unread(&store, family_id, Some(&repo)).await.expect("loads")
         else {
             panic!("a family with a clone is projected");

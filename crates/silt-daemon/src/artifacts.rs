@@ -840,7 +840,7 @@ impl Core {
             .find(|artifact| artifact.version == wanted)
             .ok_or_else(|| CoreError::Invalid(format!("artifact {id} has versions 1 to {latest}, not {wanted}")))?;
         let blob: BlobHash = artifact.blob.parse().map_err(|_| CoreError::Invalid("the version's blob doesn't read".into()))?;
-        refuse_whole(&artifact.media_type, self.store.blobs().file(blob).as_deref())?;
+        refuse_whole(&artifact.media_type, self.store.blobs().size(blob))?;
         let family = self.threads[&thread].family;
         let bytes = self.blob(family, blob).await?;
         let style = match artifact.style.as_deref().and_then(|style| style.parse::<BlobHash>().ok()) {
@@ -885,7 +885,7 @@ impl Core {
             .artifact_media_type(thread, blob)
             .ok_or_else(|| CoreError::Invalid(format!("this thread has no artifact {blob}")))?;
         let hash: BlobHash = blob.parse().map_err(|_| CoreError::Invalid(format!("{blob} isn't a blob")))?;
-        refuse_whole(&media_type, self.store.blobs().file(hash).as_deref())?;
+        refuse_whole(&media_type, self.store.blobs().size(hash))?;
         let bytes = self.blob(self.threads[&thread].family, hash).await?;
         Ok(ArtifactContent { media_type, data: BASE64.encode(bytes) })
     }
@@ -900,8 +900,8 @@ impl Core {
 
 /// Refuses to read a video, or anything over [`ARTIFACT_BYTES`], whole into
 /// one answer: it's read by range from its blob (ADR 0121).
-fn refuse_whole(media_type: &str, file: Option<&Path>) -> Result<(), CoreError> {
-    let large = file.and_then(|file| std::fs::metadata(file).ok()).is_some_and(|meta| meta.len() > ARTIFACT_BYTES);
+fn refuse_whole(media_type: &str, size: Option<u64>) -> Result<(), CoreError> {
+    let large = size.is_some_and(|size| size > ARTIFACT_BYTES);
     if silt_media::is_video(media_type) || large {
         return Err(CoreError::Invalid("this file is read by range from its blob, not whole".into()));
     }
