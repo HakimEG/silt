@@ -3937,8 +3937,11 @@ mod tests {
             let mtime_ns = silt_git::mtime_ns(&std::fs::metadata(repo.path().join(path)).expect("stats"));
             assert_eq!(core.checkout(created.checkout_id).expect("held").bridge.entries()[path].mtime_ns, mtime_ns);
         }
-        // A watcher names the file; a rescan finds it in git's listing.
-        core.ingest_paths(created.checkout_id, vec![repo.path().join("build.sh")]).await.expect("ingests");
+        // A watcher names the file under the checkout's root, which is the
+        // canonical path (macOS's temporary folders are behind a link); a
+        // rescan finds it in git's listing.
+        let root = core.checkout(created.checkout_id).expect("held").record.path.clone();
+        core.ingest_paths(created.checkout_id, vec![root.join("build.sh")]).await.expect("ingests");
         assert!(executable(&core, "build.sh"), "a named file's new mode is recorded");
         core.rescan(created.checkout_id).await.expect("rescans");
         assert!(executable(&core, "deploy.sh"), "and so is a listed one's");
