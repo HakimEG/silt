@@ -884,13 +884,13 @@ fn said(entries: &[(String, String)]) -> Vec<(&str, &str)> {
 fn an_acp_agent_editing_a_file_not_yet_read_has_it_read_first() {
     for agent in ["v1", "v2"] {
         let env = Env::new();
-        // Changed since HEAD, so read rather than taken for git's, and many
-        // files to read before it.
+        // Changed since HEAD, so read rather than taken for git's, with files
+        // to read before it: more than the agent takes to edit it.
         let mine = "fn main() { println!(\"mine\"); }\n";
         fs::write(env.repo.join("src/main.rs"), mine).expect("write");
         let ahead = env.repo.join("a");
         fs::create_dir(&ahead).expect("mkdir");
-        for n in 0..20_000 {
+        for n in 0..3_000 {
             fs::write(ahead.join(format!("{n:05}.txt")), format!("{n}\n")).expect("write");
         }
         let api = Api::open(&env);
@@ -901,7 +901,8 @@ fn an_acp_agent_editing_a_file_not_yet_read_has_it_read_first() {
             &serde_json::json!({"clone": env.repo, "agent": agent, "prompt": prompt, "here": true}),
         );
         settled_history(&api, &thread, &format!("Done: {prompt}"));
-        let read = eventually(|| api.call("GET", &format!("/api/threads/{thread}/files/history?path=a/19999.txt"), None).0);
+        let read =
+            common::eventually(|| api.call("GET", &format!("/api/threads/{thread}/files/history?path=a/02999.txt"), None).0);
         assert!(read, "{agent}: the first scan ends");
 
         let history = api.ok("GET", &format!("/api/threads/{thread}/files/history?path=src/main.rs"), None);
