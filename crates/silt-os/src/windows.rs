@@ -159,6 +159,11 @@ pub fn is_executable(_metadata: &fs::Metadata) -> bool {
     false
 }
 
+/// A stat's mode here is the file's attributes, which say nothing of it.
+pub fn mode_is_executable(_mode: u32) -> bool {
+    false
+}
+
 /// Windows' file index needs an open handle, and its change time isn't in
 /// `Metadata`, so only the creation time is compared.
 pub fn stat_extra(metadata: &fs::Metadata) -> (i64, u64, u32) {
