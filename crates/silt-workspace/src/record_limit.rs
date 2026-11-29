@@ -14,6 +14,9 @@ pub struct RecordLimit(u64);
 impl RecordLimit {
     pub const DEFAULT_MIB: u32 = 100;
     pub const DEFAULT: Self = Self::from_mib(Self::DEFAULT_MIB);
+    /// The least that can be set: a file at or under it was never over a
+    /// limit, so it's never unrecorded.
+    pub const MIN: Self = Self::from_mib(1);
 
     pub const fn from_mib(mib: u32) -> Self {
         Self((mib as u64) << 20)
