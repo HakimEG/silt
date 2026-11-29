@@ -876,6 +876,43 @@ fn said(entries: &[(String, String)]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// An ACP agent asked to edit a file a new thread's first scan hasn't read
+/// yet has it read before it's answered (#376): what the file held is the
+/// thread's base, recorded once, and the edit is the agent's. v1 names the
+/// file when it announces the call, v2 in its permission request.
+#[test]
+fn an_acp_agent_editing_a_file_not_yet_read_has_it_read_first() {
+    for agent in ["v1", "v2"] {
+        let env = Env::new();
+        // Changed since HEAD, so read rather than taken for git's, and many
+        // files to read before it.
+        let mine = "fn main() { println!(\"mine\"); }\n";
+        fs::write(env.repo.join("src/main.rs"), mine).expect("write");
+        let ahead = env.repo.join("a");
+        fs::create_dir(&ahead).expect("mkdir");
+        for n in 0..20_000 {
+            fs::write(ahead.join(format!("{n:05}.txt")), format!("{n}\n")).expect("write");
+        }
+        let api = Api::open(&env);
+        let prompt = "add acp Ahead";
+        let thread = start_fake_acp_in(&env, &api, &serde_json::json!({"clone": env.repo, "agent": agent, "prompt": prompt, "here": true}));
+        settled_history(&api, &thread, &format!("Done: {prompt}"));
+        let read = eventually(|| api.call("GET", &format!("/api/threads/{thread}/files/history?path=a/19999.txt"), None).0);
+        assert!(read, "{agent}: the first scan ends");
+
+        let history = api.ok("GET", &format!("/api/threads/{thread}/files/history?path=src/main.rs"), None);
+        let touches = history.as_array().expect("touches");
+        let (agents, others): (Vec<_>, Vec<_>) = touches.iter().partition(|touch| touch["by_agent"] == true);
+        assert_eq!(others.len(), 1, "{agent}: the file's base is recorded once: {history}");
+        let added = "fn acp() {}\n".chars().count();
+        assert_eq!(
+            (agents.len(), agents[0]["inserted"].as_u64(), agents[0]["deleted"].as_u64()),
+            (1, Some(added as u64), Some(0)),
+            "{agent}: the agent's edit, on what the file held: {history}"
+        );
+    }
+}
+
 /// Claude goes on by itself once a background task it started ends: an
 /// agent speaking v2 says when that work starts and stops, so it is a turn
 /// of its own, shown working, and a prompt sent meanwhile waits for it.

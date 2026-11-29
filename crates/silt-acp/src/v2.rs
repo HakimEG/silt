@@ -24,7 +24,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
 
 use crate::host::{
-    Changing, Command, Event, HostError, Permission, Question, Shared, StopReason, TaskNews, Update, answered, label,
+    Changing, Command, Event, HostError, Located, Permission, Question, Shared, StopReason, TaskNews, Update, answered,
+    label,
 };
 use crate::modes::{Setting, commands_v2, modes_in, settings_v2, with_change};
 use crate::prompt::{Accepts, blocks_v2};
@@ -39,6 +40,8 @@ impl ConnectTo<Agent> for V2 {
     async fn connect_to(self, agent: impl ConnectTo<Client>) -> Result<(), agent_client_protocol::Error> {
         let Shared { start, events, commands } = self.0;
         let reading: Arc<Mutex<Reading>> = Arc::default();
+        let located: Arc<Located> = Arc::default();
+        let locating = located.clone();
         let waiting: Waiting = Arc::default();
         let asking: Asking = Arc::default();
         let next_id = Arc::new(AtomicU64::new(1));
@@ -63,6 +66,17 @@ impl ConnectTo<Agent> for V2 {
             .name(crate::host::NAME)
             .on_receive_notification(
                 async move |notification: UpdateSessionNotification, _connection: ConnectionTo<Agent>| {
+                    if let SessionUpdate::ToolCallUpdate(call) = &notification.update {
+                        let named = match &call.locations {
+                            MaybeUndefined::Value(locations) => Some(locations.iter().map(|at| at.path.0.clone()).collect()),
+                            _ => None,
+                        };
+                        let ended = matches!(
+                            &call.status,
+                            MaybeUndefined::Value(ToolCallStatus::Completed | ToolCallStatus::Failed | ToolCallStatus::Cancelled)
+                        );
+                        locating.note(&call.tool_call_id.to_string(), named, ended);
+                    }
                     for event in read.lock().expect("lock").read(&notification.session_id, notification.update) {
                         let _ = updates.send(event);
                     }
@@ -73,7 +87,8 @@ impl ConnectTo<Agent> for V2 {
             .on_receive_request(
                 async move |request: RequestPermissionRequest, responder, _connection: ConnectionTo<Agent>| {
                     let id = next_id.fetch_add(1, Ordering::SeqCst);
-                    let permission = permission(id, request);
+                    let mut permission = permission(id, request);
+                    permission.locations = located.take(&permission.tool_call_id, std::mem::take(&mut permission.locations));
                     parked.lock().expect("lock").insert(id, responder);
                     let _ = asked.send(Event::Permission(permission));
                     Ok(())
@@ -356,21 +371,27 @@ impl ConnectTo<Agent> for V2 {
 fn permission(id: u64, request: RequestPermissionRequest) -> Permission {
     let options = request.options.iter().map(|option| (option.option_id.to_string(), option.name.clone())).collect();
     let option_kinds = request.options.iter().map(|option| (option.option_id.to_string(), label(&option.kind))).collect();
-    let (tool_call_id, tool_kind) = match &request.subject {
+    let (tool_call_id, tool_kind, locations) = match &request.subject {
         Some(RequestPermissionSubject::ToolCall(subject)) => {
             let call = &subject.tool_call;
             let kind = match &call.kind {
                 MaybeUndefined::Value(kind) => Some(label(kind)),
                 _ => None,
             };
-            (call.tool_call_id.to_string(), kind)
+            let locations = match &call.locations {
+                MaybeUndefined::Value(locations) => locations.iter().map(|at| at.path.0.clone()).collect(),
+                _ => Vec::new(),
+            };
+            (call.tool_call_id.to_string(), kind, locations)
         }
-        Some(RequestPermissionSubject::Command(command)) => {
-            (command.tool_call_id.as_ref().map(ToString::to_string).unwrap_or_default(), Some("execute".to_owned()))
-        }
-        _ => (String::new(), None),
+        Some(RequestPermissionSubject::Command(command)) => (
+            command.tool_call_id.as_ref().map(ToString::to_string).unwrap_or_default(),
+            Some("execute".to_owned()),
+            Vec::new(),
+        ),
+        _ => (String::new(), None, Vec::new()),
     };
-    Permission { id, title: request.title, options, tool_kind, tool_call_id, option_kinds }
+    Permission { id, title: request.title, options, tool_kind, tool_call_id, option_kinds, locations }
 }
 
 /// What the agent said of its session so far, to read v2's updates as
