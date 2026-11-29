@@ -2691,7 +2691,7 @@ impl Core {
 
     /// A file as a new thread's listing found it, `stat`, and never read.
     fn found_unrecorded(&self, checkout_id: CheckoutId, path: &str, stat: silt_os::FileStat) -> Result<DiskFile, CoreError> {
-        let executable = self.executable(checkout_id, path, stat.mode & 0o111 != 0)?;
+        let executable = self.executable(checkout_id, path, stat.is_executable())?;
         let content = DiskContent::Unrecorded { size: stat.size };
         Ok(DiskFile { content, executable, hash: None, size: stat.size, mtime_ns: stat.mtime_ns })
     }

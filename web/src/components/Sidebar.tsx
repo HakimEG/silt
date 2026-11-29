@@ -30,7 +30,7 @@ import { type Section, inListOrder, needsYou, old, section, sections, unread } f
 import { hosted, serverName } from '../served'
 import { formatKeys } from '../shortcuts'
 import { WAIT_KINDS, inProgress, threadDoing, waitKind } from '../threadLook'
-import { ago } from '../time'
+import { ago, agoWithSuffix } from '../time'
 import {
   Button,
   ContextMenu,
@@ -59,12 +59,11 @@ import { SnowDrift } from './Seasonal'
 const ROW = 'flex min-w-0 items-center gap-2 rounded-sm px-2 text-fg-1 hover:bg-surface-2 max-md:min-h-11'
 const ACTIVE = 'bg-accent-tint text-accent-fg shadow-[inset_2px_0_0_var(--accent)] hover:bg-accent-tint'
 
-/** What a thread is at, in words, for the line under its title: "Working", "Review requested · 3m". */
 /** What a thread is at, in words, and since when; the time stands apart, as it changes on its own. */
 function stateLine(thread: ThreadSummary, now: number): { said: string | null; when: string | null } {
   const doing = threadDoing(thread) ?? (thread.merged ? 'merged' : thread.mine.settled ? 'settled' : null)
-  const when = ago(thread.last_ms, now)
-  if (!doing) return { said: null, when: /^\d/.test(when) ? `${when} ago` : when }
+  const when = doing ? ago(thread.last_ms, now) : agoWithSuffix(thread.last_ms, now)
+  if (!doing) return { said: null, when }
   const said = doing[0]!.toUpperCase() + doing.slice(1)
   return { said, when: inProgress(thread) ? null : when }
 }
