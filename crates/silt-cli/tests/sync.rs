@@ -209,7 +209,8 @@ fn a_file_waiting_for_its_content_is_written_after_the_daemon_restarts() {
     assert!(eventually(|| home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))), "{}", home.stdout(&["log"]));
     let checkout = checkout_from(&home.silt(&["resume", &thread]).stderr);
     let waiting = || home.web("GET", &format!("/api/threads/{thread}/waiting"), None);
-    let waits = |files: &serde_json::Value| files.as_array().is_some_and(|files| files.len() == 1 && files[0]["path"] == "assets.bin");
+    let waits =
+        |files: &serde_json::Value| files.as_array().is_some_and(|files| files.len() == 1 && files[0]["path"] == "assets.bin");
     assert!(eventually(|| waits(&waiting())), "the file waits: {}", waiting());
 
     home.silt(&["daemon", "stop"]);

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use silt_crdt::{InodeKind, Parent};
 use silt_log::{Author, Content, Family, Op};
 use silt_store::{
-    AgentMessageKind, AgentRunRecord, BlobStore, DiskFile, FolderFile, SearchHit, SearchRow, SessionFileOffset, SessionRead,
-    ParkedWrite, SessionRecord, Snapshot, Store, ThreadRecord, ThreadSeenRecord,
+    AgentMessageKind, AgentRunRecord, BlobStore, DiskFile, FolderFile, ParkedWrite, SearchHit, SearchRow, SessionFileOffset,
+    SessionRead, SessionRecord, Snapshot, Store, ThreadRecord, ThreadSeenRecord,
 };
 use silt_types::{ActorId, BlobHash, DeltaId, FamilyId, Frontier, Lamport, ThreadId};
 
