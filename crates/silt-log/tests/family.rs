@@ -241,6 +241,59 @@ fn missing_base_text_rejects_without_changes() {
 }
 
 #[test]
+fn an_admitted_edit_without_its_base_leaves_the_file_as_its_base_and_what_follows_applies() {
+    let mut family = Family::new();
+    let main = create_main(&mut family);
+    let edit = family.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Text { inode: main, op: TextOp::Insert { pos: 0, content: "x".into() } },
+    );
+    assert_eq!(family.apply_admitting_missing_bases(edit.clone(), &mut HashMap::new()), Ok(Applied::New));
+    assert!(family.graph().contains(edit.span.first()));
+    assert_eq!(family.file(main).and_then(|file| file.base()), Some(Base::Git(oid(1))));
+
+    let later = family.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Create {
+            kind: InodeKind::File,
+            parent: Parent::Root,
+            name: "notes.md".into(),
+            content: Content::Empty,
+            executable: false,
+        },
+    );
+    assert_eq!(family.apply_admitting_missing_bases(later.clone(), &mut HashMap::new()), Ok(Applied::New));
+    assert_eq!(text(&family, InodeId(later.span.first())), "");
+}
+
+#[test]
+fn admitting_missing_bases_still_refuses_an_invalid_delta() {
+    let mut family = Family::new();
+    create_main(&mut family);
+    let stray = family.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Text {
+            inode: InodeId(silt_types::DeltaId::new(ActorId(99), silt_types::Lamport(1))),
+            op: TextOp::Insert { pos: 0, content: "x".into() },
+        },
+    );
+    assert!(family.apply_admitting_missing_bases(stray.clone(), &mut HashMap::new()).is_err());
+    assert!(!family.graph().contains(stray.span.first()));
+}
+
+#[test]
 fn replaying_the_log_reproduces_the_family() {
     let mut family = Family::new();
     let main = create_main(&mut family);
