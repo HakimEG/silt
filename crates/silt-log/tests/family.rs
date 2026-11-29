@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use silt_crdt::{InodeId, InodeKind, Parent, TextOp};
-use silt_log::{Applied, Author, Content, ConvOp, Delta, Family, FileView, LogError, Op, SessionFile, SessionRef, TurnMark};
+use silt_log::{
+    Applied, Author, Base, Content, ConvOp, Delta, Family, FileView, LogError, Op, SessionFile, SessionRef, TurnMark,
+};
 use silt_types::{ActorId, BlobHash, Frontier, GitOid, ThreadId};
 
 const DAEMON: ActorId = ActorId(1);
@@ -13,8 +15,8 @@ fn oid(byte: u8) -> GitOid {
     GitOid([byte; 20])
 }
 
-fn bases() -> HashMap<GitOid, String> {
-    HashMap::from([(oid(1), "fn main() {}\n".to_owned())])
+fn bases() -> HashMap<Base, String> {
+    HashMap::from([(Base::Git(oid(1)), "fn main() {}\n".to_owned())])
 }
 
 /// Applies `op` by `actor` on top of `parents` and returns the new delta.
@@ -232,10 +234,63 @@ fn missing_base_text_rejects_without_changes() {
         family.thread_head(THREAD),
         Op::Text { inode: main, op: TextOp::Insert { pos: 0, content: "x".into() } },
     );
-    assert_eq!(family.apply(delta.clone(), &mut HashMap::new()), Err(LogError::MissingBase(oid(1))));
+    assert_eq!(family.apply(delta.clone(), &mut HashMap::new()), Err(LogError::MissingBase(silt_log::Base::Git(oid(1)))));
     assert_eq!(family.log().len(), before);
     assert!(!family.graph().contains(delta.span.first()));
     assert_eq!(family.apply(delta, &mut bases()), Ok(Applied::New));
+}
+
+#[test]
+fn an_admitted_edit_without_its_base_leaves_the_file_as_its_base_and_what_follows_applies() {
+    let mut family = Family::new();
+    let main = create_main(&mut family);
+    let edit = family.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Text { inode: main, op: TextOp::Insert { pos: 0, content: "x".into() } },
+    );
+    assert_eq!(family.apply_admitting_missing_bases(edit.clone(), &mut HashMap::new()), Ok(Applied::New));
+    assert!(family.graph().contains(edit.span.first()));
+    assert_eq!(family.file(main).and_then(|file| file.base()), Some(Base::Git(oid(1))));
+
+    let later = family.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Create {
+            kind: InodeKind::File,
+            parent: Parent::Root,
+            name: "notes.md".into(),
+            content: Content::Empty,
+            executable: false,
+        },
+    );
+    assert_eq!(family.apply_admitting_missing_bases(later.clone(), &mut HashMap::new()), Ok(Applied::New));
+    assert_eq!(text(&family, InodeId(later.span.first())), "");
+}
+
+#[test]
+fn admitting_missing_bases_still_refuses_an_invalid_delta() {
+    let mut family = Family::new();
+    create_main(&mut family);
+    let stray = family.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Text {
+            inode: InodeId(silt_types::DeltaId::new(ActorId(99), silt_types::Lamport(1))),
+            op: TextOp::Insert { pos: 0, content: "x".into() },
+        },
+    );
+    assert!(family.apply_admitting_missing_bases(stray.clone(), &mut HashMap::new()).is_err());
+    assert!(!family.graph().contains(stray.span.first()));
 }
 
 #[test]
@@ -890,4 +945,122 @@ fn pulling_an_upstream_revert_keeps_the_forks_own_page_data() {
     }
     on_thread(&mut family, CHECKOUT_B, FORK, parents, Op::Merge { from: THREAD, mr: None });
     assert!(family.page_documents(FORK, artifact).contains_key("votes/fork"));
+}
+
+const BLOB_BASE: BlobHash = BlobHash([4; 32]);
+
+fn create_untracked(family: &mut Family, content: Content) -> InodeId {
+    let created = write_on_head(
+        family,
+        DAEMON,
+        Op::Create { kind: InodeKind::File, parent: Parent::Root, name: "notes.txt".into(), content, executable: false },
+    );
+    InodeId(created.span.first())
+}
+
+fn blob_bases() -> HashMap<Base, String> {
+    HashMap::from([(Base::Blob(BLOB_BASE), "one\ntwo\n".to_owned())])
+}
+
+#[test]
+fn a_text_blob_stays_lazy_until_edited_and_then_reads_its_base() {
+    let mut family = Family::new();
+    let notes = create_untracked(&mut family, Content::TextBlob(BLOB_BASE));
+    assert_eq!(family.file(notes), Some(FileView::TextBlob(BLOB_BASE)));
+    assert_eq!(family.file(notes).and_then(|view| view.base()), Some(Base::Blob(BLOB_BASE)));
+    assert_eq!(family.log().last().and_then(Delta::blob), Some(BLOB_BASE), "a text base is a blob the delta names");
+
+    let edit = family.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Text { inode: notes, op: TextOp::Insert { pos: 0, content: "zero\n".into() } },
+    );
+    assert_eq!(family.apply(edit.clone(), &mut bases()), Err(LogError::MissingBase(Base::Blob(BLOB_BASE))));
+    assert_eq!(family.file(notes), Some(FileView::TextBlob(BLOB_BASE)), "left as it was");
+    assert_eq!(family.apply(edit, &mut blob_bases()), Ok(Applied::New));
+    assert_eq!(text(&family, notes), "zero\none\ntwo\n");
+
+    let vv = family.graph().version_vector(family.graph().frontier());
+    let lines = family.lines_at("notes.txt", &vv, &mut HashMap::new()).expect("text");
+    let created = notes.0;
+    let origins = silt_log::Origins::new(family.log());
+    assert_eq!(lines[1], ("one".to_owned(), Some(created)), "the base's lines are the delta's that set it");
+    assert!(origins.of(created).is_some());
+}
+
+#[test]
+fn an_unedited_text_blob_has_its_base_lines() {
+    let mut family = Family::new();
+    let notes = create_untracked(&mut family, Content::TextBlob(BLOB_BASE));
+    let vv = family.graph().version_vector(family.graph().frontier());
+    assert_eq!(family.lines_at("notes.txt", &vv, &mut HashMap::new()), None, "no base, no lines");
+    let lines = family.lines_at("notes.txt", &vv, &mut blob_bases()).expect("from the base");
+    assert_eq!(lines, [("one".to_owned(), Some(notes.0)), ("two".to_owned(), Some(notes.0))]);
+}
+
+#[test]
+fn a_refused_edit_leaves_a_text_blob_as_it_found_it() {
+    let mut family = Family::new();
+    let notes = create_untracked(&mut family, Content::TextBlob(BLOB_BASE));
+    let past_the_end = family.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Text { inode: notes, op: TextOp::Insert { pos: 1000, content: "x".into() } },
+    );
+    assert!(family.apply(past_the_end, &mut blob_bases()).is_err());
+    assert_eq!(family.file(notes), Some(FileView::TextBlob(BLOB_BASE)));
+}
+
+#[test]
+fn replacing_a_text_blob_wins_over_concurrent_edits_in_any_order() {
+    let mut original = Family::new();
+    let notes = create_untracked(&mut original, Content::TextBlob(BLOB_BASE));
+    let base = original.thread_head(THREAD);
+    let replaced = BlobHash([5; 32]);
+
+    let mut a = original.clone();
+    let edit = a.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        base.clone(),
+        Op::Text { inode: notes, op: TextOp::Insert { pos: 0, content: "x".into() } },
+    );
+    a.apply(edit.clone(), &mut blob_bases()).expect("applies");
+    let mut b = original.clone();
+    let replace =
+        b.delta(CHECKOUT_B, THREAD, Author::User, 0, base, Op::SetContent { inode: notes, content: Content::TextBlob(replaced) });
+    b.apply(replace.clone(), &mut blob_bases()).expect("applies");
+    assert_eq!(replace.blob(), Some(replaced));
+
+    a.apply(replace, &mut blob_bases()).expect("applies");
+    b.apply(edit, &mut blob_bases()).expect("applies");
+    assert_eq!(a.file(notes), b.file(notes));
+    assert_eq!(a.file(notes), Some(FileView::TextBlob(replaced)));
+}
+
+#[test]
+fn an_unrecorded_file_takes_no_text_edits() {
+    let mut family = Family::new();
+    let large = create_untracked(&mut family, Content::Unrecorded { size: 1 << 40 });
+    assert_eq!(family.log().last().and_then(Delta::blob), None, "it names no blob");
+    let edit = family.delta(
+        CHECKOUT_A,
+        THREAD,
+        Author::User,
+        0,
+        family.thread_head(THREAD),
+        Op::Text { inode: large, op: TextOp::Insert { pos: 0, content: "x".into() } },
+    );
+    family.apply(edit, &mut blob_bases()).expect("kept, but not applied to the file");
+    assert_eq!(family.file(large), Some(FileView::Unrecorded { size: 1 << 40 }));
+    let vv = family.graph().version_vector(family.graph().frontier());
+    assert_eq!(family.lines_at("notes.txt", &vv, &mut blob_bases()), None);
 }

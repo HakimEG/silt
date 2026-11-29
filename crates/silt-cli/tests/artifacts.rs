@@ -735,8 +735,26 @@ fn the_hosted_app_asks_a_pages_question_of_the_persons_computer() {
 /// where the server has their text (ADR 0078).
 #[test]
 fn the_hosted_app_reads_a_threads_files_with_no_device_online() {
+    reads_a_threads_files_with_no_device_online(true);
+}
+
+/// Without a laptop-only commit, the mirror never gets the commit the agent's
+/// edit of `src/main.rs` is based on. What came after that edit still shows.
+#[test]
+fn the_hosted_app_lists_files_after_an_edit_whose_git_base_its_mirror_lacks() {
+    reads_a_threads_files_with_no_device_online(false);
+}
+
+fn reads_a_threads_files_with_no_device_online(laptop_only_commit: bool) {
     let world = world();
     let laptop = &world.laptop;
+    // A commit only the laptop has, which it pushes to the server's mirror with what it's built on.
+    let wip = laptop_only_commit.then(|| {
+        fs::write(laptop.repo.join("src/lib.rs"), "pub fn wip() {}\n").expect("write");
+        common::git(&laptop.repo, &["add", "."]);
+        common::git(&laptop.repo, &["commit", "-q", "-m", "wip, not pushed"]);
+        common::git(&laptop.repo, &["rev-parse", "HEAD"]).trim().to_owned()
+    });
     let started = laptop.web(
         "POST",
         "/api/agents/start",
@@ -757,8 +775,34 @@ fn the_hosted_app_reads_a_threads_files_with_no_device_online() {
     );
     let grant = serde_json::json!({"capability": "files", "state": "granted"});
     browser.call("PUT", &format!("/threads/{thread}/artifacts/{id}/grants"), Some(grant));
-    laptop.silt(&["daemon", "stop"]);
     let files = format!("/threads/{thread}/artifacts/{id}/files");
+    if let Some(wip) = &wip {
+        let mirrored = || {
+            let Some(mirror) =
+                fs::read_dir(world.server.data.join("git")).ok().and_then(|mut dirs| dirs.next()).and_then(Result::ok)
+            else {
+                return false;
+            };
+            common::git(&mirror.path(), &["for-each-ref", "--format=%(objectname)", "refs/silt/"]).contains(wip)
+        };
+        assert!(eventually(mirrored), "the laptop's commit is on the server's mirror");
+    }
+    // Not in git: its text is a base the laptop uploads before its deltas (ADR 0146).
+    let checkouts = laptop.repo.join(".silt/checkouts");
+    let checkout = fs::read_dir(&checkouts).expect("checkouts").flatten().next().expect("the thread's checkout").path();
+    let text = common::long_text("untracked notes");
+    fs::write(checkout.join("src/notes.md"), &text).expect("write");
+    let thread_id: silt_types::ThreadId = thread.parse().expect("an id");
+    // Pulled through the server, so the server has it.
+    let pulled = || {
+        let known = world.home.web_answer("GET", &format!("/api/threads/{thread}/replica?after=0"), None).0 == "200";
+        known && {
+            let deltas = common::replica_deltas(|path| world.home.web("GET", path, None), &thread);
+            !common::file_ops(&deltas, thread_id, "src/notes.md").is_empty()
+        }
+    };
+    assert!(eventually(pulled), "the new file reaches the server: {}", laptop.daemon_log());
+    laptop.silt(&["daemon", "stop"]);
     let mut listed = serde_json::Value::Null;
     assert!(
         eventually(|| {
@@ -767,6 +811,11 @@ fn the_hosted_app_reads_a_threads_files_with_no_device_online() {
         }),
         "the server lists the thread's files itself: {listed}"
     );
+    let notes_listed = || {
+        listed = browser.call("POST", &files, Some(serde_json::json!({"op": "list", "recursive": true})));
+        listed["entries"].as_array().is_some_and(|entries| entries.iter().any(|entry| entry["path"] == "src/notes.md"))
+    };
+    assert!(eventually(notes_listed), "a file made after the agent's edit is listed: {listed}");
     let paths: Vec<&str> =
         listed["entries"].as_array().expect("entries").iter().filter_map(|entry| entry["path"].as_str()).collect();
     assert!(paths.iter().all(|path| path.starts_with("src/")), "only what the page declares: {paths:?}");
@@ -775,6 +824,8 @@ fn the_hosted_app_reads_a_threads_files_with_no_device_online() {
         read["text"].as_str().is_some_and(|text| text.contains("fn main")) || read.to_string().contains("isn't on the server"),
         "read from the mirror, or said why not: {read}"
     );
+    let notes = browser.call("POST", &files, Some(serde_json::json!({"op": "read", "path": "src/notes.md"})));
+    assert_eq!(notes["text"].as_str(), Some(text.as_str()), "read from the server's own blobs: {notes}");
     let outside = browser.call("POST", &files, Some(serde_json::json!({"op": "read", "path": "README.md"})));
     assert!(outside["text"].is_null(), "outside its globs: {outside}");
 }

@@ -1,8 +1,12 @@
 mod blobs;
 mod chunks;
+mod file_states;
+mod folder_files;
 mod named;
+mod packed;
 mod plugin_calls;
 mod queue;
+mod rows;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -14,9 +18,12 @@ use silt_types::{ActorId, BlobHash, DeltaId, FamilyId, Frontier, Lamport, Thread
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
 
-pub use blobs::{BlobStore, ChunkError, Chunked, hash_file};
+pub use blobs::{Blob, BlobStore, ChunkError, Chunked, hash_file};
+pub use file_states::FileStates;
+pub use folder_files::FolderFile;
 pub use plugin_calls::{GrantRecord, PluginCallRecord};
 pub use queue::{QueuedFile, QueuedPrompt};
+pub use rows::ROW_MAX;
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
@@ -148,9 +155,12 @@ pub struct CheckoutRecord {
 pub struct DiskFile {
     /// The id of the delta that created the file's inode.
     pub inode: DeltaId,
-    pub hash: BlobHash,
+    /// `None` for a file not read: listed as matching its version and not
+    /// read yet (#333), or over the record limit (ADR 0146).
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
+    pub executable: bool,
     pub version: Frontier,
 }
 
@@ -269,14 +279,22 @@ const CHECKPOINT_BUSY: std::time::Duration = std::time::Duration::from_millis(50
 const CHECKPOINT_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Copies what commits leave in the WAL into the database file once they
-/// pause, until the pool closes. Copying while a batch is still being
-/// written would compete with it for the disk.
+/// pause, and empties the WAL, until the pool closes. Copying while a batch
+/// is still being written would compete with it for the disk. SQLite never
+/// shrinks a WAL it reuses, so without emptying it a daemon would keep the
+/// largest WAL it ever wrote, up to [`AUTOCHECKPOINT_PAGES`].
 pub fn checkpoint_in_background(pool: SqlitePool) {
     tokio::spawn(async move {
         let Ok(connection) = pool.acquire().await else {
             return;
         };
         let mut connection = connection.detach();
+        // Emptying the WAL needs every reader off it. Without a busy timeout
+        // it tries once, rather than holding back the writers that queue
+        // behind it while a reader finishes, and the next look tries again.
+        if sqlx::query("PRAGMA busy_timeout = 0").execute(&mut connection).await.is_err() {
+            return;
+        }
         let (mut seen, mut copied) = (None, true);
         while !pool.is_closed() {
             // Pragmas, which sqlx's macros can't describe.
@@ -284,12 +302,29 @@ pub fn checkpoint_in_background(pool: SqlitePool) {
                 if seen.replace(version) != Some(version) {
                     copied = false;
                 } else if !copied {
-                    copied = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)").execute(&mut connection).await.is_ok();
+                    copied = copy_then_empty(&mut connection).await;
                 }
             }
             tokio::time::sleep(if copied { CHECKPOINT_IDLE } else { CHECKPOINT_BUSY }).await;
         }
     });
+}
+
+/// Whether the WAL was copied into the database and emptied. TRUNCATE holds
+/// the writers' lock while it copies, so PASSIVE copies first, leaving it
+/// only the emptying to do.
+async fn copy_then_empty(connection: &mut sqlx::SqliteConnection) -> bool {
+    // Pragmas, which sqlx's macros can't describe. Each answers whether it
+    // was kept from finishing, the WAL's frames, and those copied.
+    let checkpoint = async |connection: &mut sqlx::SqliteConnection, pragma: &'static str| {
+        sqlx::query_as::<_, (i64, i64, i64)>(pragma).fetch_one(connection).await.ok()
+    };
+    match checkpoint(&mut *connection, "PRAGMA wal_checkpoint(PASSIVE)").await {
+        Some((0, frames, copied)) if frames == copied => {
+            checkpoint(connection, "PRAGMA wal_checkpoint(TRUNCATE)").await.is_some_and(|(busy, _, _)| busy == 0)
+        }
+        _ => false,
+    }
 }
 
 /// Plain chunks compressed in one transaction while compacting.
@@ -442,8 +477,9 @@ pub struct RunToken {
 pub struct Store {
     pool: SqlitePool,
     blobs: BlobStore,
-    /// Families' files' states, kept apart from their snapshots (ADR 0116).
-    files: BlobStore,
+    /// Families' files' states, kept apart from their snapshots (ADR 0116,
+    /// ADR 0151).
+    file_states: FileStates,
     watch: Arc<tokio::sync::Mutex<Watch>>,
 }
 
@@ -499,8 +535,8 @@ impl Store {
         let watch = Watch { connection: sqlx::ConnectOptions::connect(&options).await?, seen: None };
         Ok(Self {
             pool,
-            blobs: BlobStore::new(dir.join("blobs")),
-            files: BlobStore::recoverable(dir.join("files")),
+            blobs: BlobStore::with_rows(dir.join("blobs"), dir.join("silt.sqlite")),
+            file_states: FileStates::new(dir.join("silt.sqlite"), dir.join("files")),
             watch: Arc::new(tokio::sync::Mutex::new(watch)),
         })
     }
@@ -700,10 +736,6 @@ impl Store {
 
     pub fn blobs(&self) -> &BlobStore {
         &self.blobs
-    }
-
-    pub fn files(&self) -> &BlobStore {
-        &self.files
     }
 
     pub async fn create_thread(&self, thread: &ThreadRecord) -> Result<(), StoreError> {
@@ -1551,19 +1583,8 @@ impl Store {
     }
 
     pub async fn put_snapshot(&self, family: FamilyId, snapshot: &Snapshot) -> Result<(), StoreError> {
-        let family = id_bytes(family.0);
-        let covers = i64::try_from(snapshot.covers).unwrap_or(i64::MAX);
-        sqlx::query!(
-            "INSERT INTO family_snapshots (family_id, format, covers, data) VALUES (?, ?, ?, ?)
-             ON CONFLICT (family_id) DO UPDATE SET format = excluded.format, covers = excluded.covers, data = excluded.data",
-            family,
-            snapshot.format,
-            covers,
-            snapshot.data,
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut connection = self.pool.acquire().await?;
+        put_snapshot_in(&mut connection, family, snapshot).await
     }
 
     /// About how many bytes the store holds of the family: its deltas as
@@ -1704,30 +1725,35 @@ impl Store {
         // As one row: a large checkout's rows one by one take a hook capturing
         // on its own a quarter of its budget (ADR 0018).
         let rows = sqlx::query_scalar!(
-            r#"SELECT json_group_array(json_array(path, hex(inode), hex(hash), size, mtime_ns, hex(version))) AS "rows!: String"
+            r#"SELECT json_group_array(json_array(path, hex(inode), hex(hash), size, mtime_ns, executable, hex(version))) AS "rows!: String"
                FROM disk_files WHERE checkout_id = ?"#,
             checkout
         )
         .fetch_one(&self.pool)
         .await?;
         // Hex has nothing to unescape, so it's read in place.
-        let rows: Vec<(String, &str, &str, i64, i64, &str)> =
+        let rows: Vec<(String, &str, &str, i64, i64, i64, &str)> =
             serde_json::from_str(&rows).map_err(|_| StoreError::Corrupt { what: "disk state" })?;
         let mut buffer = Vec::new();
         rows.into_iter()
-            .map(|(path, inode, hash, size, mtime_ns, version)| {
-                let mut hash_bytes = [0; 32];
-                if hash.len() != 64 {
-                    return Err(StoreError::Corrupt { what: "hash" });
-                }
-                unhex_into(hash, &mut hash_bytes)?;
+            .map(|(path, inode, hash, size, mtime_ns, executable, version)| {
+                let hash = match hash.len() {
+                    0 => None,
+                    64 => {
+                        let mut bytes = [0; 32];
+                        unhex_into(hash, &mut bytes)?;
+                        Some(BlobHash(bytes))
+                    }
+                    _ => return Err(StoreError::Corrupt { what: "hash" }),
+                };
                 Ok((
                     path,
                     DiskFile {
                         inode: postcard::from_bytes(unhex_reused(inode, &mut buffer)?)?,
-                        hash: BlobHash(hash_bytes),
+                        hash,
                         size: u64::try_from(size).unwrap_or_default(),
                         mtime_ns,
+                        executable: executable != 0,
                         version: postcard::from_bytes(unhex_reused(version, &mut buffer)?)?,
                     },
                 ))
@@ -1740,25 +1766,64 @@ impl Store {
         put_disk_file_in(&mut connection, checkout, path, file).await
     }
 
+    /// [`Self::put_disk_file`] for many files, in one transaction.
+    pub async fn put_disk_files(&self, checkout: CheckoutId, files: &[(&str, DiskFile)]) -> Result<(), StoreError> {
+        let encoded = files
+            .iter()
+            .map(|(path, file)| Ok((*path, postcard::to_allocvec(&file.inode)?, file, postcard::to_allocvec(&file.version)?)))
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let mut tx = self.write_transaction().await?;
+        for batch in encoded.chunks(ROWS_PER_INSERT) {
+            // Built at runtime: sqlx's macros take a fixed number of values.
+            let mut insert = sqlx::QueryBuilder::new(
+                "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, executable, version) ",
+            );
+            insert.push_values(batch, |mut values, (path, inode, file, version)| {
+                values
+                    .push_bind(checkout.0)
+                    .push_bind(*path)
+                    .push_bind(inode.as_slice())
+                    .push_bind(file.hash.as_ref().map_or(&[][..], |hash| hash.0.as_slice()))
+                    .push_bind(i64::try_from(file.size).unwrap_or(i64::MAX))
+                    .push_bind(file.mtime_ns)
+                    .push_bind(file.executable)
+                    .push_bind(version.as_slice());
+            });
+            insert.push(
+                " ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode, hash = excluded.hash,
+                  size = excluded.size, mtime_ns = excluded.mtime_ns, executable = excluded.executable,
+                  version = excluded.version",
+            );
+            insert.build().execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn remove_disk_file(&self, checkout: CheckoutId, path: &str) -> Result<(), StoreError> {
         let mut connection = self.pool.acquire().await?;
         remove_disk_file_in(&mut connection, checkout, path).await
     }
 
     /// Appends deltas recorded from a checkout's files with the checkout's
-    /// records of those files (`None`: no longer recorded), in one
-    /// transaction, so a batch of files costs one.
+    /// records of those files (`None`: no longer recorded) and the small
+    /// blobs they name (`blobs`, each up to [`ROW_MAX`]), in one
+    /// transaction, so a batch of files costs one and no delta is stored
+    /// without its blobs.
     pub async fn append_captured(
         &self,
         family: FamilyId,
         deltas: &[Delta],
         checkout: CheckoutId,
         files: &[(&str, Option<DiskFile>)],
+        blobs: &[&[u8]],
     ) -> Result<(), StoreError> {
-        if deltas.is_empty() && files.is_empty() {
+        if deltas.is_empty() && files.is_empty() && blobs.is_empty() {
             return Ok(());
         }
+        debug_assert!(blobs.iter().all(|blob| blob.len() <= ROW_MAX));
         let mut tx = self.write_transaction().await?;
+        rows::insert_in(&mut tx, blobs).await?;
         append_deltas_in(&mut tx, family, deltas).await?;
         for (path, file) in files {
             match file {
@@ -1985,19 +2050,26 @@ async fn put_disk_file_in(
     file: &DiskFile,
 ) -> Result<(), StoreError> {
     let checkout = checkout.0;
-    let (inode, hash, version) =
-        (postcard::to_allocvec(&file.inode)?, file.hash.0.as_slice(), postcard::to_allocvec(&file.version)?);
+    // Unread is an empty hash, as the column was made `NOT NULL`.
+    let (inode, hash, version) = (
+        postcard::to_allocvec(&file.inode)?,
+        file.hash.as_ref().map_or(&[][..], |hash| hash.0.as_slice()),
+        postcard::to_allocvec(&file.version)?,
+    );
     let size = i64::try_from(file.size).unwrap_or(i64::MAX);
     sqlx::query!(
-        "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, version) VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode,
-                 hash = excluded.hash, size = excluded.size, mtime_ns = excluded.mtime_ns, version = excluded.version",
+        "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, executable, version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode, hash = excluded.hash,
+                 size = excluded.size, mtime_ns = excluded.mtime_ns, executable = excluded.executable,
+                 version = excluded.version",
         checkout,
         path,
         inode,
         hash,
         size,
         file.mtime_ns,
+        file.executable,
         version,
     )
     .execute(&mut *connection)
@@ -2212,4 +2284,25 @@ fn lamport_i64(lamport: Lamport) -> i64 {
 
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// Stores a family's snapshot on `connection`, in a transaction or not.
+pub(crate) async fn put_snapshot_in(
+    connection: &mut sqlx::SqliteConnection,
+    family: FamilyId,
+    snapshot: &Snapshot,
+) -> Result<(), StoreError> {
+    let family = id_bytes(family.0);
+    let covers = i64::try_from(snapshot.covers).unwrap_or(i64::MAX);
+    sqlx::query!(
+        "INSERT INTO family_snapshots (family_id, format, covers, data) VALUES (?, ?, ?, ?)
+             ON CONFLICT (family_id) DO UPDATE SET format = excluded.format, covers = excluded.covers, data = excluded.data",
+        family,
+        snapshot.format,
+        covers,
+        snapshot.data,
+    )
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
 }

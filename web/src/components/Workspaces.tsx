@@ -20,6 +20,8 @@ import { serverName } from '../served'
 import { SETTINGS_HEADING } from '../settingsContext'
 import { Button, EmptyState, Input, Select, cx, toast } from '../ui'
 import { settingLabel } from '../agentSettings'
+import { parseLimit } from '../recordLimit'
+import { WorkspaceRecordLimit } from './RecordLimit'
 import { ReachSettings, WorkspacePlugins } from './Sandbox'
 import { WorkspaceBadge } from './WorkspaceSwitcher'
 import { AgentMarks, AgentToggles, CapText, PresetSteps } from './PolicyControls'
@@ -50,6 +52,9 @@ export function WorkspacesSettings() {
   const [picked, setPicked] = useState<string>()
   const [draft, setDraft] = useState<WorkspacesFile>()
   const [error, setError] = useState<string>()
+  // A record limit as typed, by workspace, while it isn't one the draft can take.
+  const [limitTexts, setLimitTexts] = useState<Record<string, string>>({})
+  const limitInvalid = Object.values(limitTexts).some((text) => !parseLimit(text).ok)
   const [newName, setNewName] = useState('')
   if (!view.data)
     return (
@@ -75,7 +80,9 @@ export function WorkspacesSettings() {
     api.setWorkspaces(draft).then(
       () => {
         setDraft(undefined)
+        setLimitTexts({})
         void queries.invalidateQueries({ queryKey: keys.workspaces })
+        void queries.invalidateQueries({ queryKey: keys.recordLimits })
         void queries.invalidateQueries({ queryKey: keys.threads })
         void queries.invalidateQueries({ queryKey: keys.projects })
         toast('Workspaces saved', 'ok')
@@ -311,6 +318,20 @@ export function WorkspacesSettings() {
         />
       </Section>
 
+      <WorkspaceRecordLimit
+        name={workspace.name}
+        mib={workspace.defaults.record_limit_mib ?? null}
+        projects={(shown?.projects ?? []).map((project) => project.repo)}
+        text={limitTexts[workspace.id]}
+        onText={(text) =>
+          setLimitTexts((was) => {
+            const { [workspace.id]: _, ...rest } = was
+            return text === undefined ? rest : { ...rest, [workspace.id]: text }
+          })
+        }
+        onChange={(mib) => change({ defaults: { ...workspace.defaults, record_limit_mib: mib } })}
+      />
+
       <Section title="Agent accounts">
         {Object.entries(workspace.env).map(([name, value]) => (
           <div key={name} className="flex items-center gap-2 border-b border-line-subtle px-4 py-2.5 last:border-b-0">
@@ -492,16 +513,22 @@ export function WorkspacesSettings() {
         {rulesLine(effective) && <p className="text-xs">In effect: {rulesLine(effective)}</p>}
       </section>
 
-      {(draft || error) && (
+      {(draft || error || limitInvalid) && (
         <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-line bg-bg py-3">
           {error && <p className="flex-1 text-xs text-danger">{error}</p>}
-          {draft && (
+          {(draft || limitInvalid) && (
             <>
               <span className="flex-1 text-xs text-fg-2">Unsaved changes</span>
-              <Button variant="ghost" onClick={() => setDraft(undefined)}>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setDraft(undefined)
+                  setLimitTexts({})
+                }}
+              >
                 Discard
               </Button>
-              <Button variant="primary" onClick={save}>
+              <Button variant="primary" onClick={save} disabled={limitInvalid}>
                 Save workspaces
               </Button>
             </>

@@ -395,17 +395,17 @@ Teams within an org, for `team:<name>` visibility
 
 ## `silt project`
 
-The project (repository) this clone belongs to
+The project (repository, or folder without git) here
 
 ### `silt project move`
 
-Move this clone's project into an org
+Move the project here into an org; one without a remote needs a server home first
 
 - `<ORG>`
 
 ### `silt project set`
 
-Name this clone's project and say what its new threads start with; an empty value clears a setting
+Name the project here and say what its new threads start with; an empty value clears a setting
 
 - `--name <NAME>`
 - `--agent <AGENT>`: The agent's registry id, such as claude-acp
@@ -415,7 +415,7 @@ Name this clone's project and say what its new threads start with; an empty valu
 
 ### `silt project home`
 
-Choose where this clone's project's new threads sync: a server this machine is signed in to, or `local` to keep them on this machine. Threads kept here move to the server chosen
+Choose where the project here syncs its new threads: a server this machine is signed in to, or `local` to keep them on this machine. Threads kept here move to the server chosen
 
 - `<HOME>`
 
@@ -496,6 +496,15 @@ Put this clone's project, or `--project`'s, in a workspace; `--rules` puts it ba
 ### `silt workspace which`
 
 Say which workspace this clone is in, and the rules in effect there
+
+### `silt workspace record-limit`
+
+Show or set the record limit: files over it are recorded by path and size, never read. This clone's project's, by default
+
+- `--set <SET>`: The limit in MiB; shows it when neither this nor `--clear` is given
+- `--clear`: Drop it, for the workspace's or the default (100 MiB) to apply
+- `--workspace <WORKSPACE>`: A workspace's own limit, which its projects take unless they set one
+- `--project <PROJECT>`: The project, by its normalized remote; this clone's by default
 
 ### `silt workspace policy`
 

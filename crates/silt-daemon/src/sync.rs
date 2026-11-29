@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use silt_crdt::InodeId;
-use silt_log::{Applied, ConvOp, Delta, LogError, Op};
+use silt_log::{Applied, Base, Content, ConvOp, Delta, FileView, LogError, Op};
 use silt_proto::{Listing, ThreadInfo};
 use silt_store::{CheckoutId, SearchRow, Store, SyncState, ThreadRecord};
 use silt_sync::{ClientSync, Effect, Outcome};
@@ -350,16 +350,26 @@ impl Core {
         let mut heads_before = HashMap::new();
         if self.families.contains_key(&family_id) {
             let repo = self.family_repo(family_id)?;
-            let family = self.families.get_mut(&family_id).expect("checked above");
             for checkout in self.checkouts.values().filter(|checkout| checkout.family == family_id) {
-                heads_before.insert(checkout.record.thread, family.thread_head(checkout.record.thread));
+                heads_before.insert(checkout.record.thread, self.families[&family_id].thread_head(checkout.record.thread));
             }
-            for (index, delta) in deltas.into_iter().enumerate() {
-                match family.apply(delta.clone(), &mut RepoBases(&repo)) {
-                    Ok(Applied::New) => fresh.push(delta),
+            let mut index = 0;
+            while let Some(delta) = deltas.get(index) {
+                let family = self.families.get_mut(&family_id).expect("checked above");
+                match family.apply(delta.clone(), &mut RepoBases::new(&repo, self.store.blobs())) {
+                    Ok(Applied::New) => fresh.push(delta.clone()),
                     Ok(Applied::AlreadyKnown) => {}
-                    Err(LogError::MissingBase(oid)) => {
-                        warn!(%oid, family = %family_id, "a delta from the server needs a git blob this clone doesn't have yet");
+                    // A text base is fetched as any blob is, then the delta is tried again (ADR 0146).
+                    Err(LogError::MissingBase(Base::Blob(hash))) if !self.store.blobs().contains(hash) => {
+                        if let Err(error) = self.blob(family_id, hash).await {
+                            warn!(%error, %hash, family = %family_id, "a delta from the server needs a text base that couldn't be fetched");
+                            stopped = Some(index);
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(LogError::MissingBase(base)) => {
+                        warn!(%base, family = %family_id, "a delta from the server needs a base this machine doesn't have yet");
                         stopped = Some(index);
                         break;
                     }
@@ -368,6 +378,7 @@ impl Core {
                         warn!(%error, id = %delta.span.first(), thread = %delta.thread, op, "skipping a delta from the server that can't apply here");
                     }
                 }
+                index += 1;
             }
         } else {
             let raw = self.families.raw_entry(family_id);
@@ -444,11 +455,42 @@ impl Core {
             } else {
                 deltas.iter().filter(|delta| !checkout.bridge.is_own(delta)).filter_map(touched_inode).collect()
             };
-            let actions = checkout.bridge.reconcile(&self.families[&family_id], &mut RepoBases(&checkout.repo), inodes);
+            let thread = checkout.record.thread;
+            self.fetch_bases_of(family_id, thread, &inodes).await;
+            let checkout = &self.checkouts[&id];
+            let actions = checkout.bridge.reconcile(
+                &self.families[&family_id],
+                &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+                inodes,
+            );
             let again = self.perform(id, actions).await?;
             self.ingest_changed_meanwhile(id, again).await?;
         }
         Ok(())
+    }
+
+    /// Fetches the text bases of `inodes` in `thread` that this machine
+    /// lacks, so the checkout writes them through git's filters at once. One
+    /// that can't be fetched now waits, parked, and is retried (ADR 0146).
+    pub(crate) async fn fetch_bases_of(&mut self, family_id: FamilyId, thread: ThreadId, inodes: &[InodeId]) {
+        let Some(family) = self.families.get(&family_id) else {
+            return;
+        };
+        let view = family.thread_view(thread);
+        let mut missing: Vec<BlobHash> = inodes
+            .iter()
+            .filter_map(|inode| match view.file(*inode) {
+                Some(FileView::TextBlob(hash)) if !self.store.blobs().contains(hash) => Some(hash),
+                _ => None,
+            })
+            .collect();
+        missing.sort_unstable_by_key(|hash| hash.0);
+        missing.dedup();
+        for hash in missing {
+            if let Err(error) = self.blob(family_id, hash).await {
+                warn!(%error, %hash, family = %family_id, "a file's text base couldn't be fetched yet; trying again shortly");
+            }
+        }
     }
 
     /// A repository to read the family's git blobs from.
@@ -673,28 +715,28 @@ impl Core {
         Ok(bytes)
     }
 
-    /// Where a checkout write finds blob `hash`: stored here, or fetched now
-    /// when the server has it whole and it's small. `None` when it's large
-    /// or not on the server yet; the write then waits for it
+    /// Whether a checkout write finds blob `hash` here: stored, or fetched
+    /// now when the server has it whole and it's small. `false` when it's
+    /// large or not on the server yet; the write then waits for it
     /// ([`Self::wait_for_blob`]).
-    pub(crate) async fn local_blob(&self, family: FamilyId, hash: BlobHash) -> Result<Option<std::path::PathBuf>, CoreError> {
-        if let Some(path) = self.store.blobs().file(hash) {
-            return Ok(Some(path));
+    pub(crate) async fn local_blob(&self, family: FamilyId, hash: BlobHash) -> Result<bool, CoreError> {
+        if self.store.blobs().contains(hash) {
+            return Ok(true);
         }
         let remote = self.remote_of(family).ok_or_else(|| CoreError::Invalid(format!("blob {hash} is missing")))?;
         let state = match remote.blob_state(hash).await {
             Ok(state) => state,
             Err(error) => {
                 warn!(%hash, %error, "could not ask the server for a file; trying again shortly");
-                return Ok(None);
+                return Ok(false);
             }
         };
         if !state.stored || state.size.is_none_or(|size| size > silt_proto::BLOB_CHUNK) {
-            return Ok(None);
+            return Ok(false);
         }
         let bytes = remote.get_blob(hash).await.map_err(|source| CoreError::Server { doing: "fetch a file", source })?;
         self.store.blobs().put(&bytes).await?;
-        Ok(self.store.blobs().file(hash))
+        Ok(self.store.blobs().contains(hash))
     }
 
     /// Notes that a checkout's file waits for blob `hash`, and starts
@@ -761,7 +803,7 @@ impl Core {
                 continue;
             };
             // As the thread has it now, which may have moved on meanwhile.
-            let actions = checkout.bridge.reconcile(family, &mut RepoBases(&checkout.repo), vec![inode]);
+            let actions = checkout.bridge.reconcile(family, &mut RepoBases::new(&checkout.repo, self.store.blobs()), vec![inode]);
             let written = match self.perform_with(checkout_id, actions, force).await {
                 Ok(again) => self.ingest_changed_meanwhile(checkout_id, again).await,
                 Err(error) => Err(error),
@@ -778,7 +820,8 @@ const DOWNLOADS: &str = "downloads";
 /// How soon a blob the server lacks yet is asked for again.
 const FETCH_RETRY: Duration = Duration::from_secs(2);
 
-/// Checkout writes waiting for a blob this machine lacks (ADR 0121).
+/// Checkout writes waiting for a blob this machine lacks: a large file's
+/// content (ADR 0121) or a file's text base (ADR 0146).
 #[derive(Debug, Default)]
 pub(crate) struct BlobFetches {
     waiting: HashMap<BlobHash, (FamilyId, Vec<Parked>)>,
@@ -796,7 +839,7 @@ struct Parked {
 /// Streams blob `hash` from the server into the store, going on from what
 /// an earlier try left. `false` when the server doesn't have it whole yet.
 async fn fetch_blob(remote: &Remote, store: &Store, downloads: &std::path::Path, hash: BlobHash) -> Result<bool, RemoteError> {
-    if store.blobs().file(hash).is_some() {
+    if store.blobs().contains(hash) {
         return Ok(true);
     }
     if !remote.blob_state(hash).await?.stored {
@@ -924,10 +967,15 @@ fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<Blo
         let Some(hash) = delta.blob() else {
             continue;
         };
-        let deferrable = matches!(delta.op, Op::Create { .. } | Op::SetContent { .. } | Op::Conv(ConvOp::Attachment { .. }));
-        let large = || {
-            blobs.file(hash).and_then(|path| std::fs::metadata(path).ok()).is_some_and(|meta| meta.len() > silt_proto::BLOB_CHUNK)
-        };
+        // A text base always goes first, so every machine can apply the
+        // edits on it and the server's views can read it (ADR 0146).
+        let deferrable = matches!(
+            delta.op,
+            Op::Create { content: Content::Blob(_), .. }
+                | Op::SetContent { content: Content::Blob(_), .. }
+                | Op::Conv(ConvOp::Attachment { .. })
+        );
+        let large = || blobs.size(hash).is_some_and(|size| size > silt_proto::BLOB_CHUNK);
         if deferrable && large() { after.push(hash) } else { before.push(hash) }
     }
     let mut seen = HashSet::new();
@@ -940,12 +988,12 @@ fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<Blo
 /// noted for the next try.
 pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, Remote)>) -> Result<(), String> {
     for (hash, remote) in waiting {
-        let Some(path) = store.blobs().file(hash) else {
+        let Ok(blob) = store.blobs().open(hash) else {
             // Erased since: nothing to send.
             let _ = store.blobs().uploaded(hash).await;
             continue;
         };
-        match remote.upload_blob(hash, &path).await {
+        match remote.upload_blob(hash, blob).await {
             Ok(()) => {
                 let _ = store.blobs().uploaded(hash).await;
             }
@@ -974,10 +1022,10 @@ async fn upload_blobs(
         if uploaded.lock().expect("lock").contains(&hash) {
             continue;
         }
-        let Some(path) = store.blobs().file(hash) else {
+        let Ok(blob) = store.blobs().open(hash) else {
             continue;
         };
-        match remote.upload_blob(hash, &path).await {
+        match remote.upload_blob(hash, blob).await {
             // Over the server's cap: it stays here, and the deltas go, rather
             // than hold up everything after them (ADR 0121).
             Err(RemoteError::TooLarge(message)) => {

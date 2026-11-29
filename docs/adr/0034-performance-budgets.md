@@ -45,6 +45,7 @@ Silt should feel instant at the size people actually use it. That means fixed bu
 | `page.fold` | a page's data folded along its thread: 10,000 writes over 1,000 documents | < 10 ms | page data (ADR 0072) |
 | `doc.replay` | a doc's text replayed from 20,000 edits | < 15 ms | docs (ADR 0077) |
 | `sheet.eval` | a 1,000-row sheet folded from its cells and computed, a SUM on every row | < 20 ms | sheets (ADR 0077) |
+| `blob.size`, `blob.store`, `blob.read`, `blob.range` | the 100 MB transcript as a blob: on disk over raw, stored, read whole, and the slowest of 64 ranges ([ADR 0149](0149-blobs-compressed-in-seekable-frames.md)) | ≤ 0.5×, < 250 ms, < 150 ms, < 5 ms | blobs compressed at rest |
 
 **Hooks.** ADR 0018 gave a hook 200 ms, with no daemon running. Now there are two budgets:
 - **20 ms for a hook as agents run it.** `silt claude` starts the daemon, so a hook is forwarded to it. This is what makes recording a live session add nothing an agent's hooks would notice.
@@ -131,7 +132,7 @@ The sync and hosted app budgets were measured later the same day, once their ben
 - **Durability:** the store runs SQLite at `synchronous=NORMAL` with its WAL. A crash can't corrupt it, but a power cut can lose the last commits. A transcript's offset is stored in the same commit as its lines, so recording takes those lines in again.
 - **The server's durability:** the server runs at `synchronous=NORMAL` too. A power cut there can lose the last pushes it answered, but every start is a new generation, and clients push again what it lacks.
 - **Checkpoints:** in the daemon and the running server, a commit no longer copies the WAL into the database itself, as SQLite does every 4 MB by default.
-  - A background task copies it once commits pause.
+  - A background task copies it once commits pause, and empties it, as SQLite otherwise keeps a WAL at the largest it ever was ([#397](https://github.com/Urcra/silt/issues/397)). It copies first as it did, leaving writers be, and empties the WAL only once all of it is copied, as emptying holds writers back while it copies. Emptying also needs every reader off the WAL, so it tries once without waiting, and again at its next look.
   - A commit still copies it when the WAL passes 64 MB, so it can't grow without bound.
   - The daemon empties the WAL when it stops.
   - So a batch's pages are written once while it's written, rather than twice.

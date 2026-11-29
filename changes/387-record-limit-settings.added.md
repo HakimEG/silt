@@ -1,0 +1,1 @@
+- **Set the record limit in Settings.** Settings › Workspaces has a Large files section for a workspace's record limit. In Settings › Projects, each project cloned here can set its own limit or go back to its workspace's (ADR 0146). The hosted app leaves them out, since workspaces are each machine's.

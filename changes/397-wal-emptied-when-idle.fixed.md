@@ -1,0 +1,1 @@
+- The daemon and the server empty their database's WAL once writes pause, rather than keeping it at the largest it grew to, up to 64 MB, until they stop.

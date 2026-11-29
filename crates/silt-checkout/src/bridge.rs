@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use silt_crdt::{InodeId, InodeKind, Parent};
-use silt_log::{Author, BaseText, Content, Delta, Family, FileView, LogError, Op, ViewKey};
+use silt_log::{Author, Base, BaseText, Content, Delta, Family, FileView, LogError, Op, ViewKey};
 use silt_types::{ActorId, BlobHash, Frontier, GitOid, ThreadId};
 
 use crate::diff::text_edits;
@@ -12,10 +12,15 @@ use crate::policy::TEXT_LIMIT;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskEntry {
     pub inode: InodeId,
-    /// Hash of the bytes on disk, to recognise our own writes.
-    pub hash: BlobHash,
+    /// Hash of the bytes on disk, to recognise our own writes; `None` for a
+    /// file not read: listed as matching `version` and not read yet (#333),
+    /// or over the record limit (ADR 0146).
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
+    /// Whether the file on disk was executable, as `chmod` changes no other
+    /// stat a scan compares.
+    pub executable: bool,
     /// A family version whose content of this file is what's on disk.
     pub version: Frontier,
 }
@@ -25,7 +30,8 @@ pub struct DiskEntry {
 pub struct DiskFile {
     pub content: DiskContent,
     pub executable: bool,
-    pub hash: BlobHash,
+    /// `None` when the bytes weren't read.
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
 }
@@ -38,6 +44,9 @@ pub enum DiskContent {
     Blob(BlobHash),
     /// A git blob that isn't text, written byte for byte.
     GitBlob(GitOid),
+    /// Over the record limit, so never read: its size as found (ADR 0146).
+    /// Never written, as there's nothing to write.
+    Unrecorded { size: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +64,13 @@ pub enum DiskAction {
     Remove {
         path: String,
     },
+    /// The file's text base isn't on this machine: it stays as it is on
+    /// disk until the base arrives, then it's reconciled again (ADR 0146).
+    AwaitBase {
+        path: String,
+        inode: InodeId,
+        base: BlobHash,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,6 +78,21 @@ pub struct Ingested {
     pub deltas: Vec<Delta>,
     /// Writes needed because the family merged in changes the disk lacks.
     pub actions: Vec<DiskAction>,
+    /// The text bases `deltas` name, to store before them (ADR 0146).
+    pub bases: Vec<TextBase>,
+}
+
+/// Text a delta names as `Content::TextBlob(hash)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextBase {
+    pub hash: BlobHash,
+    pub text: String,
+}
+
+/// The hash a text base is stored under: BLAKE3 of its bytes, as the blob
+/// store names every blob.
+pub fn text_base_hash(text: &str) -> BlobHash {
+    BlobHash(*blake3::hash(text.as_bytes()).as_bytes())
 }
 
 /// What [`Bridge::forget`] took out of the thread.
@@ -212,7 +243,7 @@ impl Bridge {
             let Writer { deltas, tree_ops, listed, .. } = writer;
             drop(paths);
             self.patch_paths(family, changes_before, tree_ops, listed);
-            return Ok(Ingested { deltas, actions: Vec::new() });
+            return Ok(Ingested { deltas, ..Ingested::default() });
         };
 
         let inode = match existing {
@@ -233,7 +264,7 @@ impl Bridge {
             }
             None => writer.create(self.actor, &paths, path, &disk)?,
         };
-        let Writer { deltas, tree_ops, listed, .. } = writer;
+        let Writer { deltas, tree_ops, listed, based, .. } = writer;
         drop(paths);
         self.patch_paths(family, changes_before, tree_ops, listed);
 
@@ -251,9 +282,15 @@ impl Bridge {
                 moved_from: None,
             });
         }
-        self.entries
-            .insert(path.to_owned(), DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, version });
-        Ok(Ingested { deltas, actions })
+        self.entries.insert(
+            path.to_owned(),
+            DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, executable: disk.executable, version },
+        );
+        let bases = match (based, disk.content) {
+            (Some(hash), DiskContent::Text(text)) => vec![TextBase { hash, text }],
+            _ => Vec::new(),
+        };
+        Ok(Ingested { deltas, actions, bases })
     }
 
     /// Disk actions that bring the checkout up to date with `inodes`, which
@@ -283,8 +320,17 @@ impl Bridge {
             let content = match view.file(inode) {
                 Some(FileView::Text(text)) => DiskContent::Text(text),
                 Some(FileView::Blob(hash)) => DiskContent::Blob(hash),
-                Some(FileView::GitText(oid)) => bases.text(oid).map_or(DiskContent::GitBlob(oid), DiskContent::Text),
-                None => continue,
+                Some(FileView::GitText(oid)) => bases.text(Base::Git(oid)).map_or(DiskContent::GitBlob(oid), DiskContent::Text),
+                // Never its raw bytes, which skip git's filters (ADR 0146).
+                Some(FileView::TextBlob(hash)) => match bases.text(Base::Blob(hash)) {
+                    Some(text) => DiskContent::Text(text),
+                    None => {
+                        actions.push(DiskAction::AwaitBase { path, inode, base: hash });
+                        continue;
+                    }
+                },
+                // Never read, so there's nothing to write (ADR 0146).
+                Some(FileView::Unrecorded { .. }) | None => continue,
             };
             actions.push(DiskAction::Write {
                 path,
@@ -296,7 +342,9 @@ impl Bridge {
             });
         }
         actions.retain(|action| match action {
-            DiskAction::Write { path, .. } | DiskAction::Remove { path } => crate::is_writable(path),
+            DiskAction::Write { path, .. } | DiskAction::Remove { path } | DiskAction::AwaitBase { path, .. } => {
+                crate::is_writable(path)
+            }
         });
         actions
     }
@@ -332,7 +380,7 @@ impl Bridge {
         self.entries.remove(from);
         self.entries
             .insert(to.to_owned(), DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, ..entry });
-        Ok(Some(Ingested { deltas: writer.deltas, actions: Vec::new() }))
+        Ok(Some(Ingested { deltas: writer.deltas, ..Ingested::default() }))
     }
 
     /// Takes those of `paths` this checkout brought into the thread back out
@@ -383,7 +431,7 @@ fn current_content(family: &Family, thread: ThreadId, inode: InodeId) -> Option<
     match family.thread_view(thread).file(inode)? {
         FileView::Text(text) => Some(DiskContent::Text(text)),
         FileView::Blob(hash) => Some(DiskContent::Blob(hash)),
-        FileView::GitText(_) => None,
+        FileView::GitText(_) | FileView::TextBlob(_) | FileView::Unrecorded { .. } => None,
     }
 }
 
@@ -398,6 +446,8 @@ struct Writer<'a> {
     tree_ops: u64,
     /// The paths those added and removed.
     listed: Vec<Listed>,
+    /// The disk's text, when it became a text base under this hash.
+    based: Option<BlobHash>,
 }
 
 /// A path a `Writer` added to the thread's tree, or removed from it.
@@ -408,7 +458,7 @@ enum Listed {
 
 impl<'a> Writer<'a> {
     fn new(family: &'a mut Family, bases: &'a mut dyn BaseText, thread: ThreadId, author: &'a Author, time_ms: i64) -> Self {
-        Self { family, bases, thread, author, time_ms, deltas: Vec::new(), tree_ops: 0, listed: Vec::new() }
+        Self { family, bases, thread, author, time_ms, deltas: Vec::new(), tree_ops: 0, listed: Vec::new(), based: None }
     }
 
     fn apply(&mut self, actor: ActorId, parents: Frontier, op: Op) -> Result<Frontier, BridgeError> {
@@ -436,18 +486,30 @@ impl<'a> Writer<'a> {
     ) -> Result<InodeId, BridgeError> {
         let (parent, name) = self.parent_for(actor, paths, path)?;
         let content = match &disk.content {
-            DiskContent::Text(_) => Content::Empty,
+            DiskContent::Text(text) => self.text_content(text),
             DiskContent::Blob(hash) => Content::Blob(*hash),
             DiskContent::GitBlob(oid) => Content::GitText(*oid),
+            DiskContent::Unrecorded { size } => Content::Unrecorded { size: *size },
         };
         let created =
             self.tree_op(actor, Op::Create { kind: InodeKind::File, parent, name, content, executable: disk.executable })?;
         let inode = InodeId(created.ids()[0]);
         self.listed.push(Listed::Added(path.to_owned(), inode));
-        if let DiskContent::Text(text) = &disk.content {
-            self.edit_text(actor, inode, "", text, created)?;
-        }
         Ok(inode)
+    }
+
+    /// New text as content: a base held once in the blob store rather than
+    /// an insert of all of it, which the log, the snapshot and each thread
+    /// finding the file would keep again (ADR 0146), however short: the
+    /// store keeps a small one as a row (ADR 0152). An empty file has no
+    /// base to hold.
+    fn text_content(&mut self, text: &str) -> Content {
+        if text.is_empty() {
+            return Content::Empty;
+        }
+        let hash = text_base_hash(text);
+        self.based = Some(hash);
+        Content::TextBlob(hash)
     }
 
     /// The directory `path` goes in, creating missing ones, and its name.
@@ -500,8 +562,10 @@ impl<'a> Writer<'a> {
             Some(FileView::Text(_)) => true,
             // A git blob that isn't text (it was binary until now), or is
             // too long to hold as text, isn't edited; the new text replaces it.
-            Some(FileView::GitText(oid)) => self.bases.text(oid).is_some_and(|base| base.len() <= TEXT_LIMIT),
-            _ => false,
+            Some(view @ (FileView::GitText(_) | FileView::TextBlob(_))) => {
+                view.base().and_then(|base| self.bases.text(base)).is_some_and(|base| base.len() <= TEXT_LIMIT)
+            }
+            Some(FileView::Blob(_) | FileView::Unrecorded { .. }) | None => false,
         };
         match &disk.content {
             DiskContent::Text(text) if editable => {
@@ -509,8 +573,8 @@ impl<'a> Writer<'a> {
                 self.edit_text(actor, inode, &base, text, version)?;
             }
             DiskContent::Text(text) => {
-                let replaced = self.tree_op(actor, Op::SetContent { inode, content: Content::Empty })?;
-                self.edit_text(actor, inode, "", text, replaced)?;
+                let content = self.text_content(text);
+                self.tree_op(actor, Op::SetContent { inode, content })?;
             }
             DiskContent::Blob(hash) if self.family.file(inode) == Some(FileView::Blob(*hash)) => {}
             DiskContent::Blob(hash) => {
@@ -520,6 +584,11 @@ impl<'a> Writer<'a> {
             DiskContent::GitBlob(oid) => {
                 self.tree_op(actor, Op::SetContent { inode, content: Content::GitText(*oid) })?;
             }
+            // Its stat moved, which is all that's known: a change, even at
+            // the same size (ADR 0146).
+            DiskContent::Unrecorded { size } => {
+                self.tree_op(actor, Op::SetContent { inode, content: Content::Unrecorded { size: *size } })?;
+            }
         }
         if disk.executable != self.family.thread_view(self.thread).is_executable(inode) {
             self.tree_op(actor, Op::SetExecutable { inode, executable: disk.executable })?;
@@ -528,9 +597,9 @@ impl<'a> Writer<'a> {
     }
 
     fn text_at(&mut self, inode: InodeId, version: &Frontier) -> Result<String, BridgeError> {
-        match self.family.file(inode) {
-            Some(FileView::GitText(oid)) => Ok(self.bases.text(oid).ok_or(LogError::MissingBase(oid))?),
-            _ => Ok(self.family.text_doc(inode).map(|doc| doc.text_at(self.family.graph(), version)).unwrap_or_default()),
+        match self.family.file(inode).and_then(|view| view.base()) {
+            Some(base) => Ok(self.bases.text(base).ok_or(LogError::MissingBase(base))?),
+            None => Ok(self.family.text_doc(inode).map(|doc| doc.text_at(self.family.graph(), version)).unwrap_or_default()),
         }
     }
 
@@ -564,7 +633,7 @@ mod tests {
         DiskFile {
             content: DiskContent::Text(text.to_owned()),
             executable: false,
-            hash: BlobHash(hash),
+            hash: Some(BlobHash(hash)),
             size: text.len() as u64,
             mtime_ns: 0,
         }

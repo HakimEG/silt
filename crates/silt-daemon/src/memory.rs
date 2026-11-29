@@ -281,23 +281,28 @@ impl Core {
                 }
             }
         }
-        let stored = match self.store.files().list().await {
+        let stored = match self.store.stored_file_states().await {
             Ok(stored) => stored,
             Err(error) => {
                 warn!(%error, "could not list files' states");
                 return;
             }
         };
-        let now = SystemTime::now();
-        let mut removed = 0;
-        for (hash, written) in stored {
-            if !named.contains(&hash)
-                && now.duration_since(written).is_ok_and(|age| age > SWEEP_GRACE)
-                && self.store.files().remove(hash).await.is_ok()
-            {
-                removed += 1;
+        let Some(before) = SystemTime::now().checked_sub(SWEEP_GRACE) else {
+            return;
+        };
+        let unnamed: Vec<BlobHash> = stored
+            .into_iter()
+            .filter(|(hash, written)| !named.contains(hash) && *written < before)
+            .map(|(hash, _)| hash)
+            .collect();
+        let removed = match self.store.remove_file_states(&unnamed, before).await {
+            Ok(removed) => removed,
+            Err(error) => {
+                warn!(%error, "could not remove files' states");
+                return;
             }
-        }
+        };
         if removed > 0 {
             debug!(removed, "removed files' states no snapshot names");
         }
@@ -569,15 +574,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_blob_stored_again_since_the_sweep_began_stays() {
-        let (_data, store, _, unnamed) = store_naming(|_| Vec::new()).await;
+        let (_data, store, _, _) = store_naming(|_| Vec::new()).await;
         let cutoff = SystemTime::now() - Duration::from_secs(1);
         let old = SystemTime::now() - Duration::from_secs(10);
+        // Too large for a row and too random to compress, so it's a file
+        // under its hash.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let bytes: Vec<u8> = (0..2 * silt_store::ROW_MAX)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect();
+        let unnamed = store.blobs().put(&bytes).await.expect("put");
+        let hex = unnamed.to_string();
         std::fs::File::options()
             .write(true)
-            .open(store.blobs().file(unnamed).expect("stored"))
+            .open(store.blobs().root().join(&hex[..2]).join(&hex[2..]))
             .and_then(|file| file.set_modified(old))
             .expect("ages");
-        store.blobs().put(b"named by nothing").await.expect("stored again");
+        store.blobs().put(&bytes).await.expect("stored again");
         assert!(!store.blobs().remove_if_older(unnamed, cutoff).await.expect("looks"));
         assert!(store.blobs().contains(unnamed));
     }

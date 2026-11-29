@@ -7,6 +7,8 @@ import { apiUrl, hosted } from './served'
 import { askedServer } from './workspace'
 import type {
   AskView,
+  RecordLimitView,
+  SetRecordLimit,
   Judge,
   AppearanceMode,
   AppearanceSettings,
@@ -553,6 +555,8 @@ export const api = {
   },
   replica: (id: string, after: number) => request<ReplicaDeltas>('GET', `${thread(id)}/replica?after=${after}`),
   gitText: (id: string, oid: string) => request<string>('GET', `${thread(id)}/git/${oid}`),
+  /** A text base of the thread's, by the blob route, as it names its blobs (ADR 0146). */
+  blobText: (id: string, blob: string) => requestBlob(`${thread(id)}/blobs/${blob}`).then((bytes) => bytes.text()),
   sendDeltas: (id: string, deltas: string) => request<number>('POST', `${thread(id)}/replica`, { deltas }),
   presence: (id: string, state: { file: string | null; line: number | null; draft: string; leaving?: boolean }) =>
     // The heartbeat sends again every few seconds, so one that hangs is given up rather than holding a connection.
@@ -655,6 +659,10 @@ export const api = {
   setProjectDesignSystem: (repo: string, design_system: string | null) =>
     request<string>('PUT', '/api/projects/design-systems', { repo, design_system }),
   setWorkspaces: (workspaces: Workspaces) => request<string>('PUT', '/api/workspaces', workspaces),
+  /** A project's record limit and what sets it; without one, the default workspace's (ADR 0146). */
+  recordLimit: (repo?: string) =>
+    request<RecordLimitView>('GET', `/api/projects/record-limit${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`),
+  setRecordLimit: (set: SetRecordLimit) => request<RecordLimitView>('PUT', '/api/projects/record-limit', set),
   /** Puts a project in a workspace, or with none back under the match rules. */
   assignProject: (repo: string, workspace: string | null) =>
     request<string>('POST', '/api/workspaces/assign', { repo, workspace }),

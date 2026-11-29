@@ -530,11 +530,7 @@ async fn artifact_content(
     .ok_or_else(not_found)?;
     let hash: silt_types::BlobHash = blob.parse().map_err(|_| bad_request("invalid blob hash"))?;
     // A video or a large image is read by range from its blob (ADR 0121).
-    let large = server
-        .blobs()
-        .file(hash)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|meta| meta.len() > silt_proto::artifact::ARTIFACT_BYTES);
+    let large = server.blobs().size(hash).is_some_and(|size| size > silt_proto::artifact::ARTIFACT_BYTES);
     if large || silt_media::is_video(&media_type) {
         return Err(bad_request("this file is read by range from its blob, not whole"));
     }
@@ -560,16 +556,20 @@ async fn thread_blob(
     headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
     let hash = readable_blob(&server, &browser, &id, &blob).await?;
-    let path = server.blobs().file(hash).ok_or_else(not_found)?;
-    let (path, etag) = match query.preview {
+    let range = headers.get(axum::http::header::RANGE).and_then(|value| value.to_str().ok());
+    let open = || server.blobs().open(hash).map_err(|_| not_found());
+    match query.preview {
         Some(edge) if silt_media::PREVIEW_EDGES.contains(&edge) => {
-            (silt_media::serve::preview(&path, &server.previews_dir(), &blob, edge).await, format!("{blob}-{edge}"))
+            if let Some(preview) = silt_media::serve::preview(open()?, &server.previews_dir(), &blob, edge).await {
+                return Ok(silt_media::serve::file(&preview, &format!("{blob}-{edge}"), range, query.download.as_deref()).await);
+            }
         }
         Some(_) => return Err(bad_request("a preview is 960 or 2048 px")),
-        None => (path, blob),
-    };
-    let range = headers.get(axum::http::header::RANGE).and_then(|value| value.to_str().ok());
-    Ok(silt_media::serve::file(&path, &etag, range, query.download.as_deref()).await)
+        None => {}
+    }
+    let original = open()?;
+    let size = original.len();
+    Ok(silt_media::serve::source(original, size, &blob, range, query.download.as_deref()).await)
 }
 
 /// How much of a blob of the thread's has arrived, while another machine
@@ -581,9 +581,8 @@ async fn thread_blob_state(
 ) -> Result<Json<silt_proto::BlobState>, ApiError> {
     let hash = readable_blob(&server, &browser, &id, &blob).await?;
     let note = server.blob_note(hash).await;
-    if let Some(path) = server.blobs().file(hash) {
-        let size = tokio::fs::metadata(path).await.ok().map(|meta| meta.len());
-        return Ok(Json(note.state(true, size.unwrap_or_default(), size)));
+    if let Some(size) = server.blobs().size(hash) {
+        return Ok(Json(note.state(true, size, Some(size))));
     }
     let received = server.blobs().received_any(hash).await.map_err(|_| not_found())?;
     Ok(Json(note.state(false, received, None)))
@@ -2277,13 +2276,26 @@ async fn projects(State(server): State<Server>, Extension(browser): Extension<Br
     ))
 }
 
-/// Git's texts read from a family's mirror, for files the server folds.
+/// Git's texts read from a family's mirror, and text bases from the
+/// server's own blobs, for files the server folds (ADR 0146).
 struct MirrorBases {
     git_dir: std::path::PathBuf,
+    blobs: silt_store::BlobStore,
+    // A base found missing stays missing for the fold, even if a push brings it meanwhile:
+    // edits admitted without it would otherwise be checked against it.
+    missing: HashSet<silt_log::Base>,
 }
 
-impl silt_log::BaseText for MirrorBases {
-    fn text(&mut self, oid: silt_types::GitOid) -> Option<String> {
+impl MirrorBases {
+    fn new(git_dir: std::path::PathBuf, blobs: silt_store::BlobStore) -> Self {
+        Self { git_dir, blobs, missing: HashSet::new() }
+    }
+
+    fn read(&self, base: silt_log::Base) -> Option<String> {
+        let oid = match base {
+            silt_log::Base::Git(oid) => oid,
+            silt_log::Base::Blob(hash) => return String::from_utf8(self.blobs.read(hash).ok()?).ok(),
+        };
         let out = std::process::Command::new("git")
             .arg("--git-dir")
             .arg(&self.git_dir)
@@ -2295,6 +2307,31 @@ impl silt_log::BaseText for MirrorBases {
         }
         String::from_utf8(out.stdout).ok()
     }
+}
+
+impl silt_log::BaseText for MirrorBases {
+    fn text(&mut self, base: silt_log::Base) -> Option<String> {
+        if self.missing.contains(&base) {
+            return None;
+        }
+        let text = self.read(base);
+        if text.is_none() {
+            self.missing.insert(base);
+        }
+        text
+    }
+}
+
+/// The server's fold of a family's log. An edit whose base the server lacks
+/// still joins the history, its file left as that base, so what came after
+/// it shows; a device fetches the base or stops instead (ADR 0146).
+fn fold(log: Vec<Delta>, bases: &mut dyn silt_log::BaseText) -> silt_log::Family {
+    let mut family = silt_log::Family::new();
+    for delta in log {
+        // A delta that fails a check is left out, as a device leaves out one it can't apply.
+        let _ = family.apply_admitting_missing_bases(delta, bases);
+    }
+    family
 }
 
 /// A thread's files as the server folds them from the family's deltas, with
@@ -2315,13 +2352,10 @@ pub(crate) async fn projected_files(
     let (thread, family_id) = (row.id, row.family);
     let log = readable.of(row).to_vec();
     let git_dir = server.git_root().join(format!("{family_id}.git"));
+    let blobs = server.blobs().clone();
     tokio::task::spawn_blocking(move || {
-        let mut bases = MirrorBases { git_dir };
-        let mut family = silt_log::Family::new();
-        // A delta whose git text the mirror lacks is left out, as a device leaves out one it can't apply.
-        for delta in log {
-            let _ = family.apply(delta, &mut bases);
-        }
+        let mut bases = MirrorBases::new(git_dir, blobs);
+        let family = fold(log, &mut bases);
         let view = family.thread_view(thread);
         let paths = view.paths();
         match asked {
@@ -2341,10 +2375,16 @@ pub(crate) async fn projected_files(
                 let inode = *paths.get(&path).ok_or_else(|| bad_request(format!("not_found: {path} isn't in the thread")))?;
                 let text = match view.file(inode) {
                     Some(FileView::Text(text)) => text,
-                    Some(FileView::GitText(oid)) => bases.text(oid).ok_or_else(|| {
-                        bad_request(format!("unavailable: {path}'s text isn't on the server, and none of your devices is online"))
-                    })?,
-                    _ => return Err(bad_request(format!("{path} isn't text"))),
+                    Some(view @ (FileView::GitText(_) | FileView::TextBlob(_))) => {
+                        view.base().and_then(|base| bases.text(base)).ok_or_else(|| {
+                            bad_request(format!(
+                                "unavailable: {path}'s text isn't on the server, and none of your devices is online"
+                            ))
+                        })?
+                    }
+                    Some(FileView::Blob(_) | FileView::Unrecorded { .. }) | None => {
+                        return Err(bad_request(format!("{path} isn't text")));
+                    }
                 };
                 if text.len() > 4 << 20 {
                     return Err(bad_request(format!("too_large: {path} is over 4 MiB")));
@@ -2364,6 +2404,42 @@ pub(crate) async fn projected_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fold_keeps_what_follows_an_edit_whose_base_the_server_lacks() {
+        use silt_crdt::{InodeId, InodeKind, Parent, TextOp};
+        use silt_log::{Author, Content, FileView};
+        let thread = ThreadId(1);
+        let base = silt_types::GitOid([1; 20]);
+        let mut device = silt_log::Family::new();
+        let device_bases = HashMap::from([(silt_log::Base::Git(base), "fn main() {}\n".to_owned())]);
+        let mut log = Vec::new();
+        let mut add = |family: &mut silt_log::Family, op: Op| {
+            let delta = family.delta(silt_types::ActorId(1), thread, Author::User, 0, family.thread_head(thread), op);
+            family.apply(delta.clone(), &mut device_bases.clone()).expect("applies on the device");
+            log.push(delta.clone());
+            delta
+        };
+        let create = |name: &str, content| Op::Create {
+            kind: InodeKind::File,
+            parent: Parent::Root,
+            name: name.into(),
+            content,
+            executable: false,
+        };
+        let main = InodeId(add(&mut device, create("main.rs", Content::GitText(base))).span.first());
+        add(&mut device, Op::Text { inode: main, op: TextOp::Insert { pos: 0, content: "// edited\n".into() } });
+        let notes = InodeId(add(&mut device, create("notes.md", Content::Empty)).span.first());
+        add(&mut device, Op::Text { inode: notes, op: TextOp::Insert { pos: 0, content: "later".into() } });
+
+        let family = fold(log, &mut HashMap::new());
+        let view = family.thread_view(thread);
+        let paths = view.paths();
+        assert_eq!(paths.get("notes.md"), Some(&notes));
+        assert_eq!(view.file(notes), Some(FileView::Text("later".into())));
+        assert_eq!(view.file(main).and_then(|file| file.base()), Some(silt_log::Base::Git(base)));
+        assert_eq!(family.thread_head(thread), device.thread_head(thread));
+    }
 
     #[test]
     fn the_index_keeps_a_threads_history_and_turns_as_reading_its_log_finds_them() {

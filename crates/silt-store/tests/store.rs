@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use silt_crdt::{InodeKind, Parent};
 use silt_log::{Author, Content, Family, Op};
 use silt_store::{
-    AgentMessageKind, AgentRunRecord, BlobStore, DiskFile, SearchHit, SearchRow, SessionFileOffset, SessionRead, SessionRecord,
-    Snapshot, Store, ThreadRecord, ThreadSeenRecord,
+    AgentMessageKind, AgentRunRecord, BlobStore, DiskFile, FolderFile, SearchHit, SearchRow, SessionFileOffset, SessionRead,
+    SessionRecord, Snapshot, Store, ThreadRecord, ThreadSeenRecord,
 };
 use silt_types::{ActorId, BlobHash, DeltaId, FamilyId, Frontier, Lamport, ThreadId};
 
@@ -14,6 +14,11 @@ const FAMILY: FamilyId = FamilyId(22);
 async fn store_with_thread() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = Store::open(dir.path()).await.expect("opens");
+    add_thread(&store).await;
+    (dir, store)
+}
+
+async fn add_thread(store: &Store) {
     store
         .create_thread(&ThreadRecord {
             id: THREAD,
@@ -25,7 +30,6 @@ async fn store_with_thread() -> (tempfile::TempDir, Store) {
         })
         .await
         .expect("thread");
-    (dir, store)
 }
 
 #[tokio::test]
@@ -382,15 +386,20 @@ async fn checkouts_and_disk_state() {
     let checkout = store.add_checkout(THREAD, &PathBuf::from("/repo"), ActorId(5), false, 1).await.expect("checkout");
     let file = DiskFile {
         inode: DeltaId::new(ActorId(1), Lamport(1)),
-        hash: BlobHash([1; 32]),
+        hash: Some(BlobHash([1; 32])),
         size: 3,
         mtime_ns: 99,
+        executable: false,
         version: Frontier::single(DeltaId::new(ActorId(5), Lamport(2))),
     };
     store.put_disk_file(checkout.id, "src/main.rs", &file).await.expect("put");
-    let updated = DiskFile { size: 4, ..file };
+    assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], file);
+    let updated = DiskFile { size: 4, executable: true, ..file.clone() };
     store.put_disk_file(checkout.id, "src/main.rs", &updated).await.expect("update");
     assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], updated);
+    let unread = DiskFile { hash: None, ..file };
+    store.put_disk_files(checkout.id, &[("src/main.rs", unread.clone())]).await.expect("unread");
+    assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], unread);
     store.remove_disk_file(checkout.id, "src/main.rs").await.expect("remove");
     assert!(store.disk_files(checkout.id).await.expect("files").is_empty());
     assert_eq!(store.checkouts().await.expect("checkouts"), vec![checkout]);
@@ -581,4 +590,85 @@ async fn an_agents_presence_and_messages_are_kept_once() {
 
     store.remove_thread(THREAD).await.expect("removes");
     assert!(store.take_agent_messages(OTHER).await.expect("taken").is_empty(), "messages from a removed thread go with it");
+}
+
+#[tokio::test]
+async fn a_folders_files_keep_what_still_holds() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = Store::open(dir.path()).await.expect("opens");
+    let folder = PathBuf::from("/repo");
+    let stat = silt_os::FileStat { size: 3, mtime_ns: 100, ctime_ns: 100, ino: u64::MAX, mode: 0o100_644 };
+    let seconds = |count: i64| 100 + count * 1_000_000_000;
+    let hashed = FolderFile { stat, hash: Some(BlobHash([1; 32])), oid: None, observed_ns: seconds(3) };
+    store.put_folder_files(&folder, &[("a", hashed)]).await.expect("put");
+    let oid = silt_types::GitOid([2; 20]);
+    store
+        .put_folder_files(&folder, &[("a", FolderFile { hash: None, oid: Some(oid), observed_ns: seconds(4), ..hashed })])
+        .await
+        .expect("put");
+    let found = store.folder_files(&folder).await.expect("reads")["a"];
+    assert_eq!(
+        found,
+        FolderFile { oid: Some(oid), observed_ns: seconds(4), ..hashed },
+        "the same bytes, as git and as capture saw them"
+    );
+    assert!(found.holds_for(&stat));
+    assert!(!found.holds_for(&silt_os::FileStat { ino: 1, ..stat }), "another file put in its place");
+
+    let racy = FolderFile { stat: silt_os::FileStat { mtime_ns: seconds(5), ..stat }, observed_ns: seconds(6), ..hashed };
+    store.put_folder_files(&folder, &[("a", racy)]).await.expect("put");
+    assert!(
+        !store.folder_files(&folder).await.expect("reads")["a"].holds_for(&racy.stat),
+        "written within 2 s of being looked at"
+    );
+    let later = FolderFile { hash: None, oid: Some(oid), observed_ns: seconds(9), ..racy };
+    store.put_folder_files(&folder, &[("a", later)]).await.expect("put");
+    assert_eq!(store.folder_files(&folder).await.expect("reads")["a"].hash, None, "a racy row's hash isn't trusted");
+
+    store.forget_folder_files(&folder, &["a"]).await.expect("forgets");
+    assert!(store.folder_files(&folder).await.expect("reads").is_empty());
+}
+
+fn wal_bytes(dir: &std::path::Path) -> u64 {
+    std::fs::metadata(dir.join("silt.sqlite-wal")).map_or(0, |metadata| metadata.len())
+}
+
+/// Whether the WAL goes below `limit` within `tenths` of a second; the store
+/// looks at it every half second.
+async fn wal_below(dir: &std::path::Path, limit: u64, tenths: u32) -> bool {
+    for _ in 0..tenths {
+        if wal_bytes(dir) < limit {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_long_lived_store_empties_its_wal_once_writes_pause_and_readers_let_go() {
+    const LIMIT: u64 = 1 << 20;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = Store::open_long_lived(dir.path()).await.expect("opens");
+    add_thread(&store).await;
+    let states: Vec<Vec<u8>> = (0..2_000u32).map(|n| n.to_le_bytes().repeat(2_048)).collect();
+    let states: Vec<&[u8]> = states.iter().map(Vec::as_slice).collect();
+    let snapshot = Snapshot { format: 1, covers: 1, data: b"snapshot".to_vec() };
+    store.put_snapshot_with_states(FAMILY, &snapshot, &states).await.expect("stores");
+    assert!(wal_bytes(dir.path()) > 8 * LIMIT, "the burst went through the WAL");
+
+    // A reader in the middle of a read holds the WAL, as the file states'
+    // reader does, and writers mustn't wait for it.
+    let reader =
+        rusqlite::Connection::open_with_flags(dir.path().join("silt.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("reader opens");
+    reader.execute_batch("BEGIN; SELECT COUNT(*) FROM file_states;").expect("reads");
+    assert!(!wal_below(dir.path(), LIMIT, 25).await, "emptied under a reader");
+    let started = std::time::Instant::now();
+    store.put_snapshot_with_states(FAMILY, &snapshot, &states[..1]).await.expect("stores under a reader");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1), "a write waited {:?}", started.elapsed());
+
+    reader.execute_batch("COMMIT").expect("ends the read");
+    assert!(wal_below(dir.path(), LIMIT, 100).await, "the WAL stayed at {} bytes", wal_bytes(dir.path()));
+    assert_eq!(store.stored_file_states().await.expect("reads").len(), states.len());
 }

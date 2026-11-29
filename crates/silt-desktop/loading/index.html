@@ -73,17 +73,57 @@
         root.setProperty('--muted', `color-mix(in oklab, ${theme.fg} 70%, ${theme.bg})`)
       }
 
-      // December's tree (ADR 0133): a branch graph whose baubles light one
-      // after another while the app connects, and go dark if it can't.
+      // The seasons' touches (ADR 0133): in December a tree whose baubles
+      // light one after another while the app connects, from 31 December
+      // fireworks whose bursts do; either goes dark if it can't.
       const tree = document.getElementById('tree')
       const inSeason = (date) => date.getMonth() === 11 || (date.getMonth() === 0 && date.getDate() <= 6)
+      const newYear = (date) => (date.getMonth() === 11 && date.getDate() === 31) || date.getMonth() === 0
       const decorated =
         theme &&
         Array.isArray(theme.tones) &&
         (theme.seasonal === 'always' || (theme.seasonal === 'auto' && inSeason(new Date())))
       let lit = 0
       let lighting = null
+      function drawFireworks(dark) {
+        const [danger, ok, warn, info, accent] = theme.tones
+        const unlit = `color-mix(in oklab, ${theme.fg} 18%, ${theme.bg})`
+        const mid = 66
+        const today = new Date()
+        const begun = today.getMonth() === 0
+        const year = today.getFullYear() + (begun ? 0 : 1)
+        const bursts = [
+          [32, 50, 124, danger],
+          [66, 30, 104, warn],
+          [100, 46, 114, info],
+        ]
+        let out = `<path d="M${mid} 140 V104" fill="none" stroke="${ok}" stroke-width="2" stroke-linecap="round"/>`
+        bursts.forEach(([x, y, from, tone], at) => {
+          const on = !dark && at < lit
+          const shade = on ? tone : unlit
+          const rise = x === mid ? `M${mid} ${from} V${y + 8}` : `M${mid} ${from} C ${mid} ${from - 22}, ${x} ${y + 34}, ${x} ${y + 8}`
+          out += `<path d="${rise}" fill="none" stroke="${shade}" stroke-opacity="${on ? 0.7 : 1}" stroke-width="2" stroke-linecap="round"/>`
+          out += `<circle cx="${mid}" cy="${from}" r="2.6" fill="${ok}" stroke="${theme.bg}" stroke-width="1.5"/>`
+          for (let ray = 0; ray < 8; ray++) {
+            const angle = (ray / 8) * Math.PI * 2 + at * 0.4
+            const dx = Math.cos(angle)
+            const dy = Math.sin(angle)
+            out += `<line x1="${x + dx * 6}" y1="${y + dy * 6}" x2="${x + dx * 13}" y2="${y + dy * 13}" stroke="${shade}" stroke-width="1.6" stroke-linecap="round" opacity=".6"/>`
+            out += `<circle cx="${x + dx * 17.5}" cy="${y + dy * 17.5}" r="${ray % 2 ? 2.2 : 3}" fill="${on && ray % 2 ? accent : shade}" stroke="${theme.bg}" stroke-width="1.4"/>`
+          }
+          out += `<circle cx="${x}" cy="${y}" r="2.4" fill="${shade}"/>`
+        })
+        const edge = dark ? unlit : begun ? accent : theme.fg
+        out +=
+          `<rect x="${mid - 9}" y="140" width="18" height="12" rx="2" fill="${unlit}" stroke="${theme.fg}" stroke-opacity=".5"/>` +
+          `<path d="M${mid - 22} 161 l5 -5.5 h37 a2 2 0 0 1 2 2 v7 a2 2 0 0 1 -2 2 h-37 z" fill="none" stroke="${edge}" stroke-opacity="${begun ? 1 : 0.5}"${begun ? '' : ' stroke-dasharray="2.4 1.8"'}/>` +
+          `<circle cx="${mid - 15.5}" cy="161" r="1.3" fill="${edge}"/>` +
+          `<text x="${mid + 2}" y="164.4" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="${theme.fg}" fill-opacity=".7">v${year}</text>`
+        tree.innerHTML = out
+        tree.hidden = false
+      }
       function drawTree(dark) {
+        if (newYear(new Date())) return drawFireworks(dark)
         const [danger, ok, warn, info, accent] = theme.tones
         const tones = [danger, ok, warn, info, accent]
         const unlit = `color-mix(in oklab, ${theme.fg} 18%, ${theme.bg})`
@@ -121,11 +161,12 @@
         clearInterval(lighting)
         // With less motion it's lit at once.
         const still = matchMedia('(prefers-reduced-motion: reduce)').matches
-        lit = still ? 8 : 0
+        const all = newYear(new Date()) ? 3 : 8
+        lit = still ? all : 0
         drawTree(false)
         if (still) return
         lighting = setInterval(() => {
-          lit = (lit % 8) + 1
+          lit = (lit % all) + 1
           drawTree(false)
         }, 600)
       }

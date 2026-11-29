@@ -1,0 +1,1 @@
+- Files written in a directory made while the daemon was starting to watch its checkout are recorded. On Linux, such a directory could go unwatched for good, so nothing written in it was recorded, as with the `assets/` of a fork's new checkout.

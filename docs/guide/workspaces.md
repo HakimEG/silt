@@ -39,6 +39,16 @@ A workspace's defaults only preselect. In Settings › Workspaces, under **New t
 
 Rules refuse; they don't just preselect. `silt claude` in a workspace that doesn't allow Claude stops and says which rule, and `silt claude --dangerously-skip-permissions` under a cap does too. So does the web UI, which also greys out what the rules refuse. Silt also passes each agent its own locks: Claude Code gets settings with bypass permissions turned off and its sandbox on, Codex its sandbox and approval modes.
 
+## Files too large to record
+A file over the record limit, 100 MiB unless you set another, is in its thread by its path and size only: Silt never reads it, so it isn't stored, uploaded or written on another machine. When its size or modification time changes, the thread records that it changed. Resumed elsewhere, it's left out of the checkout, and that isn't recorded as deleting it.
+```bash
+silt workspace record-limit                           # this clone's project's limit, and what sets it
+silt workspace record-limit --set 500                 # this project's own, on this machine
+silt workspace record-limit --workspace Work --set 20 # a workspace's, which its projects take unless they set one
+silt workspace record-limit --clear                   # back to the workspace's
+```
+Raising it records the files now under it at the next scan. Lowering it leaves files already recorded as they are; a later change to one over the new limit is recorded by its size.
+
 ## Silt's sandbox
 ```bash
 silt workspace policy Work --silt-sandbox on

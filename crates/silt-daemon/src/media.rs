@@ -16,11 +16,26 @@ use crate::remote::RemoteConfig;
 /// that has it, which it asks by range.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct BlobSource {
-    pub(crate) path: Option<PathBuf>,
+    /// The blob store that holds it, when this machine has it.
+    pub(crate) store: Option<PathBuf>,
+    /// The database its small blobs are rows of (ADR 0152).
+    #[serde(default)]
+    pub(crate) database: Option<PathBuf>,
     pub(crate) remote: Option<RemoteConfig>,
     /// Why the server won't keep it, when it refused it from here.
     #[serde(default)]
     pub(crate) refused: Option<String>,
+}
+
+impl BlobSource {
+    /// The blob store that holds it, when this machine has it.
+    pub(crate) fn blobs(&self) -> Option<silt_store::BlobStore> {
+        let store = self.store.clone()?;
+        Some(match &self.database {
+            Some(database) => silt_store::BlobStore::with_rows(store, database),
+            None => silt_store::BlobStore::new(store),
+        })
+    }
 }
 
 /// Where the files a person sent before their prompt wait for it.
@@ -108,7 +123,8 @@ impl Core {
             return Err(CoreError::Invalid(format!("this thread has no file {blob}")));
         }
         Ok(BlobSource {
-            path: self.store.blobs().file(hash),
+            store: self.store.blobs().contains(hash).then(|| self.store.blobs().root().to_owned()),
+            database: self.store.blobs().database().map(Path::to_owned),
             remote: self.remote_for(thread).map(|remote| remote.config.clone()),
             refused: self.store.blobs().refused(hash),
         })
@@ -193,8 +209,8 @@ impl Core {
                 }
                 silt_media::Kind::Video => {
                     let to = saved_path(&dir, &upload)?;
-                    if let Some(from) = self.store.blobs().file(blob) {
-                        copy_for_agent(&from, &to).await?;
+                    if self.store.blobs().contains(blob) {
+                        copy_for_agent(self.store.blobs(), blob, &to).await?;
                         taken.saved.push((upload.name.clone(), media_type.to_owned(), to));
                     }
                 }
@@ -246,12 +262,19 @@ pub(crate) async fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// A copy of a kept blob for the agent. Not a link: an agent writing to its
 /// copy must not change what the conversation keeps.
-async fn copy_for_agent(from: &Path, to: &Path) -> std::io::Result<()> {
+async fn copy_for_agent(blobs: &silt_store::BlobStore, blob: BlobHash, to: &Path) -> std::io::Result<()> {
     if let Some(dir) = to.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
     if !tokio::fs::try_exists(to).await? {
-        tokio::fs::copy(from, to).await?;
+        let (blobs, to) = (blobs.clone(), to.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let temporary = to.with_extension("partial");
+            std::io::copy(&mut blobs.open(blob)?, &mut std::fs::File::create(&temporary)?)?;
+            std::fs::rename(&temporary, &to)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
     }
     Ok(())
 }

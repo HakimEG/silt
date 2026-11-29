@@ -5384,6 +5384,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reflink-copy"
+version = "0.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20d23b61573e4e96a48e3196327eedc4d50e30ba1ea1eae3f08187b44542e642"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "regalloc2"
 version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6279,6 +6291,7 @@ dependencies = [
 name = "silt-checkout"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "proptest",
  "silt-crdt",
  "silt-log",
@@ -6293,17 +6306,21 @@ version = "0.0.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "blake3",
  "clap",
  "exn",
  "flate2",
  "futures-util",
+ "postcard",
  "qrcode",
  "rpassword",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "silt-agents",
+ "silt-crdt",
  "silt-daemon",
  "silt-design",
  "silt-git",
@@ -6541,11 +6558,11 @@ name = "silt-media"
 version = "0.0.1"
 dependencies = [
  "axum",
+ "futures-util",
  "image",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -6555,6 +6572,7 @@ dependencies = [
  "junction",
  "keyring",
  "libc",
+ "reflink-copy",
  "rustix",
  "seccompiler",
  "serde_json",
@@ -6730,6 +6748,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "postcard",
+ "rusqlite",
  "serde_json",
  "silt-crdt",
  "silt-log",
@@ -6739,7 +6758,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "zstd 0.14.4",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -9417,9 +9436,9 @@ dependencies = [
 
 [[package]]
 name = "zstd"
-version = "0.14.4"
+version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad5020ab8f27bfc0024ad0a07aed6bf022a16208f479686fbed4fdd0c85eb0b3"
+checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
 dependencies = [
  "zstd-safe 8.4.0",
 ]

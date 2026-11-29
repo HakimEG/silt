@@ -374,6 +374,11 @@ impl Repo {
             .collect())
     }
 
+    /// A blob's size, from its header, without reading it.
+    pub fn blob_size(&self, oid: GitOid) -> Result<u64, GitError> {
+        Ok(self.repo.find_header(object_id(oid)).map_err(GitError::gix)?.size())
+    }
+
     pub fn blob(&self, oid: GitOid) -> Result<Vec<u8>, GitError> {
         let blob = self.repo.find_blob(object_id(oid)).map_err(GitError::gix)?;
         Ok(blob.data.clone())
@@ -458,13 +463,45 @@ impl Repo {
             .zip(found)
             .filter_map(|(path, metadata)| {
                 let metadata = metadata?;
-                let stat = metadata.is_file().then(|| (metadata.len(), mtime_ns(&metadata)));
-                Some(ListedFile { path, stat })
+                let stat = metadata.is_file().then(|| silt_os::FileStat::of(&metadata));
+                Some(ListedFile { path, stat, executable: silt_os::is_executable(&metadata) })
             })
             .collect();
         listed.sort_unstable_by(|one, other| one.path.cmp(&other.path));
         listed.dedup_by(|one, other| one.path == other.path);
         Ok(listed)
+    }
+
+    /// The tracked files whose content may differ from `HEAD`'s, staged or
+    /// not, as `git status` finds them: with git's index, the untracked
+    /// files left to Silt's own listing. Files marked `skip-worktree` or
+    /// `assume-unchanged` are among them, as git doesn't look at those. Any
+    /// other tracked file there equals `HEAD`'s, unread. The index isn't
+    /// written, as a `git status` the person runs may be at work on it.
+    pub fn differing_from_head(&self) -> Result<HashSet<String>, GitError> {
+        let output = self.git(
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--untracked-files=no",
+                "--no-renames",
+                "--ignore-submodules=all",
+            ],
+            None,
+        )?;
+        let mut differing = parse_status(&output);
+        let index = self.repo.index_or_empty().map_err(GitError::gix)?;
+        let unlooked = gix::index::entry::Flags::SKIP_WORKTREE | gix::index::entry::Flags::ASSUME_VALID;
+        differing.extend(
+            index
+                .entries()
+                .iter()
+                .filter(|entry| entry.flags.intersects(unlooked))
+                .filter_map(|entry| utf8_path(entry.path(&index).as_bytes())),
+        );
+        Ok(differing)
     }
 
     /// Which of `paths` git ignores. Tracked files are never ignored, even
@@ -688,9 +725,9 @@ pub struct FiltersCheck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedFile {
     pub path: String,
-    /// A regular file's size and `mtime_ns`; `None` for anything else, such
-    /// as a symlink.
-    pub stat: Option<(u64, i64)>,
+    /// A regular file's `stat`; `None` for anything else, such as a symlink.
+    pub stat: Option<silt_os::FileStat>,
+    pub executable: bool,
 }
 
 /// A file's modification time in nanoseconds since the epoch, 0 if unknown.
@@ -700,6 +737,23 @@ pub fn mtime_ns(metadata: &std::fs::Metadata) -> i64 {
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |duration| i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX))
+}
+
+/// The paths `git status --porcelain=v2 -z --no-renames` names: changed
+/// (`1`) and unmerged (`u`) entries.
+fn parse_status(output: &[u8]) -> HashSet<String> {
+    output
+        .split(|byte| *byte == 0)
+        .filter_map(|record| {
+            let fields = match record.first()? {
+                b'1' => 8,
+                b'u' => 10,
+                _ => return None,
+            };
+            let path = record.splitn(fields + 1, |byte| *byte == b' ').nth(fields)?;
+            utf8_path(path)
+        })
+        .collect()
 }
 
 /// Each path's `symlink_metadata` under `root`, if it's there: on several
