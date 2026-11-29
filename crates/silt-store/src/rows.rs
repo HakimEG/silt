@@ -55,7 +55,9 @@ fn open(database: &Path, writes: bool) -> rusqlite::Result<rusqlite::Connection>
         // NORMAL, and the WAL keeps commits in order, so a delta that
         // survives a power cut has its blob, stored before it.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
-        connection.pragma_update(None, "wal_autocheckpoint", crate::AUTOCHECKPOINT_PAGES)?;
+        // The pool's connections own checkpointing: in the background for
+        // the daemon, in their commits otherwise.
+        connection.pragma_update(None, "wal_autocheckpoint", 0)?;
     }
     Ok(connection)
 }
@@ -295,6 +297,41 @@ mod tests {
             .expect("stores");
         assert_eq!(store.blobs().read(BlobStore::hash(b"a base")).expect("read"), b"a base");
         assert_eq!(store.blobs().list().await.expect("lists").len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rows_and_the_pool_write_at_once_and_leave_the_wal_free_to_truncate() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Store::open(dir.path()).await.expect("opens");
+        let writers: Vec<_> = (0..4)
+            .map(|writer| {
+                let blobs = store.blobs().clone();
+                tokio::task::spawn_blocking(move || {
+                    for blob in 0..200 {
+                        blobs.put_blocking(format!("row {writer} {blob}").as_bytes()).expect("stores");
+                    }
+                })
+            })
+            .collect();
+        for batch in 0..50 {
+            let texts: Vec<Vec<u8>> = (0..10).map(|blob| format!("batch {batch} {blob}").into_bytes()).collect();
+            let texts: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
+            store.append_captured(silt_types::FamilyId(1), &[], crate::CheckoutId(1), &[], &texts).await.expect("stores");
+        }
+        for writer in writers {
+            writer.await.expect("joins");
+        }
+        let blobs = store.blobs();
+        assert_eq!(blobs.list().await.expect("lists").len(), 4 * 200 + 50 * 10);
+        assert_eq!(blobs.read(BlobStore::hash(b"row 3 199")).expect("reads"), b"row 3 199");
+
+        // Neither of its connections holds a transaction once idle, so a
+        // checkpoint copies the whole WAL and empties it.
+        let (busy, _, _): (i64, i64, i64) =
+            sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(&store.pool).await.expect("checkpoints");
+        assert_eq!(busy, 0);
+        let wal = std::fs::metadata(dir.path().join("silt.sqlite-wal")).map(|meta| meta.len()).unwrap_or_default();
+        assert_eq!(wal, 0, "the WAL is emptied");
     }
 
     #[tokio::test]
