@@ -40,6 +40,7 @@ pub enum Scan {
         size: u64,
         mtime_ns: i64,
         executable: bool,
+        stat: silt_os::FileStat,
     },
 }
 
@@ -186,7 +187,7 @@ pub fn scan(
     };
     if limit.exceeded_by(metadata.len()) {
         let (size, mtime_ns, executable) = (metadata.len(), mtime_ns(&metadata), silt_os::is_executable(&metadata));
-        return Ok(Scan::Unrecorded { size, mtime_ns, executable });
+        return Ok(Scan::Unrecorded { size, mtime_ns, executable, stat: silt_os::FileStat::of(&metadata) });
     }
     let mut file = match fs::File::open(&full) {
         Ok(file) => file,

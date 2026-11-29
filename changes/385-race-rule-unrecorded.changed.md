@@ -1,0 +1,1 @@
+- A file changed between a new thread's listing and its reading is recorded as there, unread, when the thread started, at the size the listing found, and then changed by whoever changed it, so the thread's history tells what was there from what changed while it was starting (ADR 0146). A thread started without a daemon records the same.
