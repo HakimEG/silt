@@ -9,6 +9,10 @@
 #                                 two rounds of fixes, CI, then a merge commit
 #   /claude gate [notes]          the same without the merge
 #   /claude review [fix] [notes]  a review, and with `fix` the fixes pushed
+#   /claude review dangerously full [notes]
+#                                 the owner only: on a fork's PR, the review
+#                                 with members' token and tools rather than
+#                                 the read-only ones
 # On an issue:
 #   /claude fix [notes]           a pull request that fixes it, or questions
 #   /claude plan [notes]          a plan as a comment, no code
@@ -20,12 +24,13 @@
 #
 # merge and gate run the gate's three parts (scripts/gate.sh --part) as
 # parallel jobs, each on its own runner, with Claude's fix rounds between
-# them; the other commands are one job. Comments are weighed by their
+# them, unless CI's run already passed them on the same head and base; the other commands are one job. Comments are weighed by their
 # author's association: owner, then members, collaborators and contributors;
 # anyone else's only inform. Claude never decides to merge:
 # .github/scripts/claude.sh, taken from the default branch so a PR can't
 # change it, merges only a head that passed every part of the gate and CI
-# with no review left open. Needs the Claude GitHub App on the repository and
+# with no review left open. On a fork's PR only review and ask run, with an
+# app token that can't push or merge. Needs the Claude GitHub App on the repository and
 # the CLAUDE_CODE_OAUTH_TOKEN secret (`claude setup-token`).
 name: Claude
 run-name: "Claude on #${{ github.event.issue.number }}"
@@ -103,6 +108,7 @@ jobs:
       base: ${{ steps.target.outputs.base }}
       sha: ${{ steps.target.outputs.sha }}
       base_sha: ${{ steps.target.outputs.base_sha }}
+      ci_gated: ${{ steps.ci_gated.outputs.ci_gated }}
       status_id: ${{ steps.command.outputs.status_id }}
       status_start: ${{ steps.command.outputs.status_start }}
     steps:
@@ -128,7 +134,14 @@ jobs:
       - name: The issue or pull request
         id: target
         if: steps.command.outputs.command != ''
+        env:
+          ASSOCIATION: ${{ github.event.comment.author_association }}
         run: '"$HELPER" check "${{ steps.command.outputs.command }}" "${{ steps.command.outputs.mode }}"'
+
+      - name: Gated in CI already
+        id: ci_gated
+        if: steps.target.outputs.ok == 'true' && steps.command.outputs.gated == 'true'
+        run: '"$HELPER" ci-gated "${{ steps.target.outputs.sha }}" "${{ steps.target.outputs.base_sha }}"'
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.target.outputs.ok == 'true' && steps.command.outputs.gated != 'true'
@@ -204,10 +217,19 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: ${{ steps.prompt.outputs.text }}
+          # Only review and ask reach here on a fork's PR (claude.sh refuses
+          # the rest). Their app token can't push or merge, as Claude reads
+          # an outsider's text, unless the owner asked for `review dangerously full`.
+          allow_fork_prs: ${{ steps.target.outputs.fork == 'true' && 'true' || 'false' }}
+          additional_permissions: "${{ steps.target.outputs.readonly == 'true' && 'contents: read' || '' }}"
+          # The action denies cargo, pnpm and shells on PRs whose author lacks
+          # write access, dependabot's included. The commands that build refuse
+          # forks, so their head is always a branch of this repository.
+          restrict_untrusted_prs: ${{ steps.command.outputs.build == 'true' && 'false' || 'true' }}
           claude_args: >-
             --max-turns ${{ steps.command.outputs.build == 'true' && '250' || '80' }}
             --permission-mode acceptEdits
-            --allowedTools "${{ steps.command.outputs.build == 'true' && 'Bash,Read,Edit,Write,Glob,Grep,TodoWrite' || 'Read,Glob,Grep,TodoWrite,Bash(gh api:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh issue comment:*),Bash(gh issue edit:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git fetch:*),Bash(git grep:*)' }}"
+            --allowedTools "${{ steps.command.outputs.build == 'true' && 'Bash,Read,Edit,Write,Glob,Grep,TodoWrite' || steps.target.outputs.readonly == 'true' && 'Read,Glob,Grep,TodoWrite,Bash(gh api:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh issue comment:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git fetch:*),Bash(git grep:*)' || 'Read,Glob,Grep,TodoWrite,Bash(gh api:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh issue comment:*),Bash(gh issue edit:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git fetch:*),Bash(git grep:*)' }}"
             --disallowedTools "Bash(gh pr merge:*),Bash(gh pr close:*),Bash(gh pr review:*),Bash(gh issue close:*),Bash(gh issue delete:*),Bash(gh repo:*),Bash(gh release:*),Bash(gh secret:*),Bash(gh variable:*),Bash(gh workflow:*),Bash(gh run:*),Bash(gh label delete:*)"
       - name: The status comment
         if: always() && steps.command.outputs.command != ''
@@ -218,7 +240,7 @@ jobs:
   gate1:
     name: Gate (${{ matrix.part }})
     needs: start
-    if: needs.start.outputs.ok == 'true' && needs.start.outputs.gated == 'true'
+    if: needs.start.outputs.ok == 'true' && needs.start.outputs.gated == 'true' && needs.start.outputs.ci_gated == ''
     strategy:
       fail-fast: false
       matrix:
@@ -387,6 +409,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: ${{ steps.prompt.outputs.text }}
+          restrict_untrusted_prs: "false"
           claude_args: >-
             --max-turns 250 --permission-mode acceptEdits
             --allowedTools "Bash,Read,Edit,Write,Glob,Grep,TodoWrite"
@@ -570,6 +593,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: ${{ steps.prompt.outputs.text }}
+          restrict_untrusted_prs: "false"
           claude_args: >-
             --max-turns 250 --permission-mode acceptEdits
             --allowedTools "Bash,Read,Edit,Write,Glob,Grep,TodoWrite"
@@ -672,6 +696,7 @@ jobs:
       checks: read
     env:
       GH_TOKEN: ${{ github.token }}
+      CI_GATED: ${{ needs.start.outputs.ci_gated }}
       STATUS_ID: ${{ needs.start.outputs.status_id }}
       STATUS_START: ${{ needs.start.outputs.status_start }}
       STATUS_COMMAND: ${{ needs.start.outputs.command }}

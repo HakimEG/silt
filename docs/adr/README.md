@@ -23,10 +23,10 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0015](0015-secret-overlay.md) | Secret redaction with a local overlay | accepted; amended by 0016, 0017, 0019, 0123 |
 | [0016](0016-untrusted-peer-content.md) | Content from other people is untrusted input | accepted; amended by 0017, 0019, 0045 |
 | [0017](0017-acp-agents-only.md) | ACP agents only, no native harness | accepted; amended by 0092, 0093 |
-| [0018](0018-daemon-optional-capture.md) | Capture works without the daemon | accepted; amended by 0034, 0036, 0089 |
+| [0018](0018-daemon-optional-capture.md) | Capture works without the daemon | accepted; amended by 0034, 0036, 0089, 0128 |
 | [0019](0019-redact-to-gits-threat-model.md) | Redact to git's threat model | accepted; amended by 0060 |
 | [0020](0020-next-generation-web-ui.md) | The next-generation web UI | accepted; amended by 0039, 0041 |
-| [0021](0021-browser-event-bus.md) | The browser event bus | accepted; amended by 0101 |
+| [0021](0021-browser-event-bus.md) | The browser event bus | accepted; amended by 0101, 0127 |
 | [0022](0022-agent-runtime.md) | The agent runtime | accepted; amended by 0044, 0093 |
 | [0023](0023-projects.md) | Projects as first-class records | accepted; amended by 0044, 0053, 0059, 0065 |
 | [0024](0024-per-person-state.md) | Per-person state on the server | accepted; amended by 0067 |
@@ -49,7 +49,7 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0041](0041-the-desktop-app.md) | The desktop app | accepted; amended by 0045, 0108 |
 | [0042](0042-git-and-forge-interop.md) | Git notes, the forge bridge and the Agent SDK session store | accepted |
 | [0043](0043-history-from-day-one.md) | Your history from day one: release binaries, importing old sessions, sending them | accepted |
-| [0044](0044-the-standard-agent-workspace.md) | The standard agent workspace: open on the composer, one shell for every screen | accepted; amended by 0054, 0048, 0049, 0053, 0059, 0062, 0067, 0114, 0115 |
+| [0044](0044-the-standard-agent-workspace.md) | The standard agent workspace: open on the composer, one shell for every screen | accepted; amended by 0054, 0048, 0049, 0053, 0059, 0062, 0067, 0114, 0115, 0135 |
 | [0045](0045-windows-natively-and-in-wsl.md) | Windows, natively and in WSL | accepted; amended by 0119, 0046, 0064, 0108, 0115 |
 | [0046](0046-no-server-needed-on-one-computer.md) | No server needed on one computer | accepted |
 | [0047](0047-your-clone-between-agents.md) | Your clone between agents | accepted; amended by 0089 |
@@ -57,7 +57,7 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0049](0049-the-agents-work-grouped-by-turn-or-by-run.md) | The agent's work, grouped by turn or by run | accepted; amended by 0051, 0107 |
 | [0050](0050-acp-v2-and-turns-the-agent-opens.md) | ACP v2 where the agent speaks it, and turns the agent opens itself | accepted |
 | [0051](0051-subagents-and-background-tasks.md) | Subagents and background tasks | accepted; amended by 0057 |
-| [0052](0052-commits-tolerate-a-slower-machine.md) | Commits tolerate a slower machine, and say so | accepted; amended by 0091 |
+| [0052](0052-commits-tolerate-a-slower-machine.md) | Commits tolerate a slower machine, and say so | accepted; amended by 0091, 0131 |
 | [0053](0053-projects-without-a-remote.md) | Projects without a remote | accepted; amended by 0059 |
 | [0054](0054-the-desktop-ui-review.md) | The desktop UI review | accepted; amended by 0058 |
 | [0055](0055-reviewing-a-threads-changes.md) | Reviewing a thread's changes | accepted; amended by 0066, 0077, 0068 |
@@ -96,16 +96,16 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0088](0088-design-systems-in-settings.md) | Design systems in Settings, made by an agent | accepted; amended by 0096 |
 | [0089](0089-a-checkout-per-thread-in-a-shared-clone.md) | A checkout per thread in a shared clone | accepted |
 | [0090](0090-agents-aware-of-each-other.md) | Agents in one project know about each other | accepted |
-| [0091](0091-a-faster-gate-and-a-pass-that-stands.md) | A faster gate, and a pass that stands | accepted |
+| [0091](0091-a-faster-gate-and-a-pass-that-stands.md) | A faster gate, and a pass that stands | accepted; amended by 0131 |
 | [0092](0092-local-models.md) | Local models, run by Silt, and workspaces that stay on the machine | accepted |
-| [0093](0093-silt-sandboxes-the-agents-it-starts.md) | Silt sandboxes the agents it starts, and production is reached through plugins | accepted; amended by 0094, 0102, 0103, 0104, 0106 |
+| [0093](0093-silt-sandboxes-the-agents-it-starts.md) | Silt sandboxes the agents it starts, and production is reached through plugins | accepted; amended by 0094, 0102, 0103, 0104, 0106, 0135 |
 | [0094](0094-silt-s-sandbox-is-its-own-rule.md) | Silt's sandbox is a workspace rule of its own | accepted |
 | [0095](0095-an-agent-s-plan-usage-in-the-composer.md) | An agent's plan usage in the composer | accepted |
 | [0096](0096-design-systems-made-in-a-thread-or-a-chat.md) | Design systems made in a thread's own words, or in a chat | accepted |
 | [0097](0097-wasm-bindings-from-xtask.md) | The browser replica's bindings come from xtask | accepted |
 | [0098](0098-themes-for-silts-ui.md) | Themes for Silt's UI | accepted; amended by 0099, 0107 |
 | [0099](0099-themes-sync-ship-fonts-and-reach-the-window.md) | Themes sync, ship fonts, and reach the desktop window | accepted |
-| [0100](0100-update-channels.md) | Updating from the app, on a stable or a nightly channel | accepted; amended by 0109, 0115 |
+| [0100](0100-update-channels.md) | Updating from the app, on a stable or a nightly channel | accepted; amended by 0109, 0115, 0129 |
 | [0101](0101-the-ui-under-heavy-load.md) | The web UI under heavy load | accepted |
 | [0102](0102-agents-ask-for-folders.md) | A sandboxed agent asks for more folders | accepted; amended by 0104 |
 | [0103](0103-the-github-plugin.md) | The GitHub plugin | accepted; amended by 0104 |
@@ -119,12 +119,12 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0111](0111-steering-without-stopping.md) | Steering without stopping | accepted |
 | [0112](0112-phones-on-the-local-network.md) | Phones on the local network | accepted; amended by 0113 |
 | [0113](0113-pairing-a-phone-without-its-certificate.md) | Pairing a phone without its certificate | accepted |
-| [0114](0114-one-set-of-permissions-and-agents-by-their-marks.md) | One set of permissions, and agents shown by their marks | accepted; amended by 0118 |
+| [0114](0114-one-set-of-permissions-and-agents-by-their-marks.md) | One set of permissions, and agents shown by their marks | accepted; amended by 0118, 0132, 0135 |
 | [0115](0115-the-sidebar-names-the-workspace-and-the-machine.md) | The sidebar names the workspace at its top and the machine at its bottom | accepted |
 | [0116](0116-memory-that-follows-the-work.md) | Memory that follows the work | accepted |
-| [0117](0117-conversations-open-at-their-end.md) | Conversations open at their end | accepted |
+| [0117](0117-conversations-open-at-their-end.md) | Conversations open at their end | accepted; amended by 0127 |
 | [0118](0118-an-agents-own-modes-in-the-permissions-menu.md) | An agent's own modes in the permissions menu | accepted |
-| [0119](0119-no-windows-ci-or-releases.md) | No Windows CI or Windows releases | accepted |
+| [0119](0119-no-windows-ci-or-releases.md) | No Windows CI or Windows releases | accepted; amended by 0129 |
 | [0120](0120-agents-ask-other-agents.md) | Agents ask other agents | accepted |
 | [0121](0121-videos-and-images-without-a-size-limit.md) | Videos, and images without a size limit | accepted |
 | [0122](0122-the-plugin-sdk-is-mit.md) | The plugin SDK is MIT | accepted |
@@ -132,3 +132,14 @@ To add one, copy [0000-template.md](0000-template.md) to the next free number, a
 | [0124](0124-an-agents-own-allow-all-follows-the-preset.md) | An agent's own allow-all follows the preset | accepted; amended by 0118 |
 | [0125](0125-antigravity-resumes-from-its-own-store.md) | Antigravity CLI resumes from its own store, and starts primed elsewhere | accepted |
 | [0126](0126-budgets-for-a-github-actions-runner.md) | Budgets for a GitHub Actions runner | accepted |
+| [0127](0127-switching-threads-waits-for-nothing-else.md) | Switching threads waits for nothing else | accepted; amended by 0128 |
+| [0128](0128-a-pages-views-go-ahead-of-an-agents-capture.md) | A page's views go ahead of an agent's capture | accepted |
+| [0129](0129-nightly-releases-and-three-channels.md) | Nightly releases, and three channels: stable, nightly and dev | accepted |
+| [0130](0130-the-whole-gate-on-every-pull-request.md) | The whole gate on every pull request | accepted |
+| [0131](0131-the-gate-runs-on-the-pull-request.md) | The gate runs on the pull request | accepted |
+| [0132](0132-auto-for-agents-without-an-auto-mode.md) | Auto for agents without an auto mode | accepted |
+| [0133](0133-december-decorations-in-the-desktop-app.md) | December decorations in the desktop app | accepted |
+| [0134](0134-no-telemetry-and-an-offline-switch.md) | No telemetry, an offline switch, and artifacts' libraries through Silt by default | accepted |
+| [0135](0135-a-threads-header-holds-its-title-and-actions.md) | A thread's header holds its title and actions, and its menu is a right-click | accepted |
+| [0136](0136-every-connected-machines-threads-in-one-list.md) | Every connected machine's threads in one list | accepted |
+| [0137](0137-agents-memory-follows-the-person.md) | Agents' memory follows the person, across agents and machines | accepted |

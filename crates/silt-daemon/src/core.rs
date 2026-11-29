@@ -25,6 +25,21 @@ use crate::sessions::{self, PendingSession, Session};
 use crate::views::{Only, TurnRange};
 use crate::watch::{Watched, Watchers};
 
+/// The web UI's requests that only read what a page shows
+/// ([`Request::is_view`]), apart from every other event: the core takes them
+/// first, and answers those waiting between the steps of long work.
+pub(crate) struct Views {
+    pub(crate) sender: mpsc::UnboundedSender<Event>,
+    pub(crate) receiver: mpsc::UnboundedReceiver<Event>,
+}
+
+impl Default for Views {
+    fn default() -> Self {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        Self { sender, receiver }
+    }
+}
+
 pub enum Event {
     Request(Request, oneshot::Sender<Response>),
     /// Time to take the next stale family digest (ADR 0116).
@@ -34,6 +49,15 @@ pub enum Event {
         family: FamilyId,
         result: Box<Result<crate::load::Loaded, CoreError>>,
         size: Option<u64>,
+        histories: Vec<crate::history::WholeRead>,
+    },
+    /// A thread's history read whole off the core, or nothing if that
+    /// failed (ADR 0127); `copy` if read in a copy of its family the loader
+    /// loaded.
+    HistoryRead {
+        thread: ThreadId,
+        whole: Option<Box<crate::history::WholeRead>>,
+        copy: bool,
     },
     /// Paths in a checkout may have changed, as the watcher noticed at
     /// `noticed`; `settled` once the agents' transcripts have had time to
@@ -100,6 +124,13 @@ pub enum Event {
         thread: ThreadId,
         run: u64,
         event: crate::acp::AcpEvent,
+    },
+    /// What a judge of Auto's check answered (ADR 0132).
+    Judged(Box<crate::judges::Judged>),
+    /// An agent's `silt_escalate` waited as long as it may.
+    EscalationWaited {
+        thread: ThreadId,
+        id: u64,
     },
     /// What an agent offers, as a session opened only to ask said; none
     /// where it couldn't be asked.
@@ -245,6 +276,8 @@ pub struct Core {
     /// Agents the web UI started, by thread.
     pub(crate) acp: HashMap<ThreadId, crate::acp::AcpRun>,
     pub(crate) events: mpsc::UnboundedSender<Event>,
+    /// The web UI's requests that only read what a page shows.
+    pub(crate) views: Views,
     pub(crate) data_dir: PathBuf,
     /// The servers this machine is signed in to, the default first (ADR 0032).
     pub(crate) remotes: Vec<Remote>,
@@ -351,6 +384,8 @@ pub struct Core {
     pub(crate) agent_runs: HashMap<ThreadId, silt_store::AgentRunRecord>,
     /// Agents asking other agents (ADR 0120).
     pub(crate) asks: crate::asks::Asks,
+    /// The judges threads chose for Auto's check (ADR 0132).
+    pub(crate) judges: crate::judges::Judges,
     /// What each thread's summary reads from its log, with the family's log
     /// length it was read at.
     pub(crate) summary_folds: Mutex<HashMap<FamilyId, crate::views::FamilyFold>>,
@@ -646,12 +681,14 @@ impl Core {
             bus,
             agent_runs: HashMap::new(),
             asks: crate::asks::Asks::load(data_dir),
+            judges: crate::judges::Judges::load(data_dir),
             summary_folds: Mutex::new(HashMap::new()),
             personal: crate::personal::Personal::default(),
             control: crate::control::Control::default(),
             rename_waits: HashMap::new(),
             draining: HashSet::new(),
             history_cache: Mutex::default(),
+            views: Views::default(),
             watchers: Watchers::new(),
             themes_watch: None,
             prelisted: None,
@@ -746,6 +783,16 @@ impl Core {
                 // An agent the web UI runs asks for its own thread only.
                 match self.run_thread(&token).await.and_then(|thread| self.find_thread(&thread)) {
                     Ok(thread) => self.ask_request(Some(thread), *asking, reply).await,
+                    Err(error) => {
+                        let _ = reply.send(to_response::<()>(Err(error)));
+                    }
+                }
+                return;
+            }
+            if let Request::Escalate { call, why, .. } = &*asking {
+                // An agent asks for its own thread only.
+                match self.run_thread(&token).await.and_then(|thread| self.find_thread(&thread)) {
+                    Ok(thread) => self.escalate(thread, call, why, reply).await,
                     Err(error) => {
                         let _ = reply.send(to_response::<()>(Err(error)));
                     }
@@ -892,8 +939,26 @@ impl Core {
             }
             return;
         }
+        if let Request::Escalate { thread, call, why } = &request {
+            match self.find_thread(thread) {
+                Ok(thread) => self.escalate(thread, call, why, reply).await,
+                Err(error) => {
+                    let _ = reply.send(to_response::<()>(Err(error)));
+                }
+            }
+            return;
+        }
         let response = match request {
             Request::OnServer { .. } => Response::error("a request names one server at a time"),
+            Request::Escalate { .. } => Response::error("an escalation is answered above"),
+            Request::EscalationAnswer { thread, id, allow, words } => match self.find_thread(&thread) {
+                Ok(thread) => to_response(self.escalation_answer(thread, id, allow, words.as_deref()).await),
+                Err(error) => Response::error(error),
+            },
+            Request::SetJudge { thread, judge } => match self.find_thread(&thread) {
+                Ok(thread) => to_response(self.set_judge(thread, judge).await),
+                Err(error) => Response::error(error),
+            },
             Request::Asks => Response::ok(self.asks_view()),
             Request::Askable { .. }
             | Request::Ask { .. }
@@ -1023,6 +1088,10 @@ impl Core {
                 let motion = text.as_ref().unwrap_or(&appearance.text).motion_attribute();
                 let css = crate::theme::css(&self.data_dir, light, dark, text);
                 Response::ok(serde_json::json!({ "css": css, "mode": appearance.mode, "motion": motion }))
+            }
+            Request::NetworkSettings => to_response(crate::network::view(&self.data_dir)),
+            Request::SetNetworkSettings { settings } => {
+                to_response(crate::network::save(&self.data_dir, settings).map(|()| "saved"))
             }
             Request::ArtifactSettings => Response::ok(crate::design::artifact_settings(&self.data_dir)),
             Request::SetArtifactSettings { settings } => {
@@ -1451,7 +1520,8 @@ impl Core {
                 // A thread's folder may be in a workspace whose agents sign in apart; a thread not here asks as this machine.
                 let cwd = thread.and_then(|thread| self.find_thread(&thread).and_then(|thread| self.clone_of(thread)).ok());
                 let usage = self.usage.clone();
-                return answer_later(reply, Ok(async move { usage.of(&agent, cwd.as_deref()).await }));
+                let off = crate::network::allowed(&self.data_dir).no_plan_usage();
+                return answer_later(reply, Ok(async move { usage.of(&agent, cwd.as_deref(), off).await }));
             }
             Request::AcpStart { thread, clone, agent, options } => {
                 to_response(self.acp_start(thread.as_deref(), clone.as_deref(), &agent, options).await)
@@ -1577,8 +1647,6 @@ impl Core {
             Request::AcpSignIn { thread, method } => to_response(self.acp_sign_in(&thread, &method).await),
             Request::AcpSignInCode { thread, code } => to_response(self.acp_sign_in_code(&thread, &code).await),
             Request::AcpSignInCancel { thread } => to_response(self.acp_sign_in_cancel(&thread).await),
-            Request::OpenPullRequest { thread } => to_response(self.open_pull_request(&thread).await),
-            Request::PullRequestBlocker { thread } => to_response(self.pull_request_blocker(&thread).await),
             Request::Shutdown => Response::ok("shutting down"),
         };
         let _ = reply.send(response);
@@ -1824,7 +1892,7 @@ impl Core {
             };
             let relative = relative.to_string_lossy().replace('\\', "/");
             probes.push(if path.is_dir() {
-                let files = self.files_under(checkout_id, &relative)?;
+                let files = self.files_under(checkout_id, &relative).await?;
                 if relative.is_empty() { Probe::Root(files) } else { Probe::Dir(files) }
             } else if relative.is_empty() {
                 continue;
@@ -1879,6 +1947,7 @@ impl Core {
                     Ok(again) => retry.extend(again),
                     Err(error) => warn!(%error, path, "could not record a change to a file"),
                 }
+                self.answer_views().await;
             }
             worklist = self.trackable(checkout_id, retry, &HashSet::new())?;
         }
@@ -1998,17 +2067,55 @@ impl Core {
         held
     }
 
-    fn files_under(&mut self, checkout: CheckoutId, relative: &str) -> Result<Vec<ListedFile>, CoreError> {
+    /// The files under `relative`, listed on a blocking thread: walking a
+    /// large worktree and looking at each file takes long, longer on Windows
+    /// or a drive WSL reaches through Windows. The core answers pages' views
+    /// meanwhile, and the walks the checkout keeps go with the listing.
+    async fn files_under(&mut self, checkout: CheckoutId, relative: &str) -> Result<Vec<ListedFile>, CoreError> {
         let prelisted = self.prelisted.take_if(|(listed, _)| *listed == checkout && relative.is_empty());
         if let Some(Ok(files)) = prelisted.map(|(_, listing)| listing.join()) {
             return Ok(files?);
         }
-        let files = self.checkout(checkout)?.repo.worktree_listing_under(relative)?;
+        let held = self.checkout(checkout)?;
+        let (root, walks) = (held.record.path.clone(), held.repo.take_walks());
+        let dir = relative.to_owned();
+        let listing = tokio::task::spawn_blocking(move || match Repo::discover(&root) {
+            Ok(repo) => {
+                repo.give_walks(walks);
+                let files = repo.worktree_listing_under(&dir);
+                (Some(files), repo.take_walks())
+            }
+            Err(_) => (None, walks),
+        });
+        let listed = self.answering_views(listing).await;
+        let (files, walks) = listed.unwrap_or((None, silt_git::Walks::default()));
+        let held = self.checkout(checkout)?;
+        held.repo.give_walks(walks);
+        let files = match files {
+            Some(files) => files?,
+            None => held.repo.worktree_listing_under(relative)?,
+        };
         let prefix = format!("{relative}/");
         Ok(files
             .into_iter()
             .filter(|file| relative.is_empty() || file.path.starts_with(&prefix) || file.path == relative)
             .collect())
+    }
+
+    /// Waits for `work`, answering pages' views meanwhile.
+    pub(crate) async fn answering_views<T>(&mut self, work: tokio::task::JoinHandle<T>) -> Result<T, tokio::task::JoinError> {
+        let mut work = work;
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut work => return done,
+                Some(event) = self.views.receiver.recv() => {
+                    if let Some(Event::Request(request, reply)) = self.unless_loading(event) {
+                        Box::pin(self.request(request, reply)).await;
+                    }
+                }
+            }
+        }
     }
 
     /// Records one file's disk state. Returns paths that changed again
@@ -2744,7 +2851,7 @@ impl Core {
         if self.web.is_none() {
             crate::media::drop_stale_uploads(&self.data_dir);
             crate::media::prune_previews(&self.data_dir, self.store.blobs());
-            self.web = Some(crate::web::start(self.events.clone(), self.bus.clone()).await?);
+            self.web = Some(crate::web::start(self.events.clone(), self.views.sender.clone(), self.bus.clone()).await?);
         }
         Ok(self.web.as_ref().expect("started above"))
     }

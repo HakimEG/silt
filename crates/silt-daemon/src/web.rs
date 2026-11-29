@@ -27,6 +27,8 @@ use crate::voice::{self, Voice};
 #[derive(Clone)]
 pub(crate) struct Web {
     events: mpsc::UnboundedSender<Event>,
+    /// Where requests that only read what a page shows go, ahead of the rest.
+    views: mpsc::UnboundedSender<Event>,
     /// Set on the network listener's copy: requests come from paired
     /// phones, each checked against what it may do (ADR 0112).
     lan: Option<Arc<crate::lan::Shared>>,
@@ -104,7 +106,11 @@ fn project_query(project: Option<&std::path::Path>) -> String {
 }
 
 /// Starts the web server on 127.0.0.1 (`SILT_WEB_PORT`, or any free port).
-pub(crate) async fn start(events: mpsc::UnboundedSender<Event>, bus: broadcast::Sender<BusEvent>) -> std::io::Result<WebInfo> {
+pub(crate) async fn start(
+    events: mpsc::UnboundedSender<Event>,
+    views: mpsc::UnboundedSender<Event>,
+    bus: broadcast::Sender<BusEvent>,
+) -> std::io::Result<WebInfo> {
     let port = std::env::var("SILT_WEB_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(0);
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
     let port = listener.local_addr()?.port();
@@ -112,6 +118,7 @@ pub(crate) async fn start(events: mpsc::UnboundedSender<Event>, bus: broadcast::
     let codes = OneTimeCodes::default();
     let web = Web {
         events,
+        views,
         lan: None,
         bus,
         token: token.clone(),
@@ -279,6 +286,7 @@ fn api_routes() -> Router<Web> {
         .route("/api/design-systems/keep", post(keep_design_system))
         .route("/api/threads/{id}/design-system", get(thread_design))
         .route("/api/artifact-settings", get(artifact_settings).put(set_artifact_settings))
+        .route("/api/network-settings", get(network_settings).put(set_network_settings))
         .route("/api/themes", get(themes))
         .route("/api/themes/detail", get(theme_detail))
         .route("/api/themes/css", get(theme_css))
@@ -293,10 +301,11 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/agent/tasks/{call}/stop", post(agent_stop_task))
         .route("/api/threads/{id}/agent/answer", post(agent_answer))
         .route("/api/threads/{id}/agent/reply", post(agent_reply))
+        .route("/api/threads/{id}/agent/escalation", post(agent_escalation))
+        .route("/api/threads/{id}/agent/judge", post(agent_judge))
         .route("/api/threads/{id}/agent/sign-in", post(agent_sign_in))
         .route("/api/threads/{id}/agent/sign-in/code", post(agent_sign_in_code))
         .route("/api/threads/{id}/agent/sign-in/cancel", post(agent_sign_in_cancel))
-        .route("/api/threads/{id}/pull-request", post(pull_request).get(pull_request_blocker))
         .route("/api/threads/{id}/agent/stop", post(agent_stop))
         .route("/api/threads/{id}/agent/steer", post(agent_steer))
         .route("/api/threads/{id}/agent/preset", post(agent_preset))
@@ -498,7 +507,8 @@ async fn answer(web: &Web, request: Request) -> Result<serde_json::Value, Failed
     }
     let unavailable = |message: &str| Failed { status: StatusCode::SERVICE_UNAVAILABLE, message: message.to_owned() };
     let (reply, answer) = oneshot::channel();
-    if web.events.send(Event::Request(request, reply)).is_err() {
+    let to = if request.is_view() { &web.views } else { &web.events };
+    if to.send(Event::Request(request, reply)).is_err() {
         return Err(unavailable("the daemon is stopping"));
     }
     match answer.await {
@@ -1214,6 +1224,14 @@ async fn set_appearance(State(web): State<Web>, Json(settings): Json<silt_proto:
     ask(&web, Request::SetAppearance { settings }).await
 }
 
+async fn network_settings(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::NetworkSettings).await
+}
+
+async fn set_network_settings(State(web): State<Web>, Json(settings): Json<crate::protocol::NetworkSettings>) -> HttpResponse {
+    ask(&web, Request::SetNetworkSettings { settings }).await
+}
+
 async fn artifact_settings(State(web): State<Web>) -> HttpResponse {
     ask(&web, Request::ArtifactSettings).await
 }
@@ -1593,7 +1611,9 @@ async fn serve_frame(State(web): State<Web>, Path(key): Path<String>, request: H
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&read.data) else {
         return not_found();
     };
-    let proxied = answer(&web, Request::ArtifactSettings).await.is_ok_and(|settings| settings["proxy"] == true);
+    // Offline, a page loads only what Silt kept, never from the CDNs.
+    let proxied = crate::network::allowed(&crate::paths::data_dir()).offline
+        || answer(&web, Request::ArtifactSettings).await.is_ok_and(|settings| settings["proxy"] == true);
     let host = request.headers().get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or("127.0.0.1");
     let vendor = proxied.then(|| format!("http://{host}/vendor/"));
     let parts = silt_design::frame::FrameParts {
@@ -1674,7 +1694,8 @@ fn framed_response(page: String, policy: &str) -> HttpResponse {
 /// A CDN file an artifact's frame loads through Silt (ADR 0071).
 async fn vendor_file(State(web): State<Web>, Path((host, path)): Path<(String, String)>, request: HttpRequest) -> HttpResponse {
     let query = request.uri().query().map(str::to_owned);
-    match web.vendor.get(&host, &format!("/{path}"), query.as_deref()).await {
+    let reach = crate::network::allowed(&crate::paths::data_dir()).vendor_reach();
+    match web.vendor.get(reach, &host, &format!("/{path}"), query.as_deref()).await {
         Ok(fetched) => vendor_response(fetched),
         Err(silt_vendor::VendorError::Refused(why)) => (StatusCode::FORBIDDEN, why).into_response(),
         Err(error) => (StatusCode::BAD_GATEWAY, error.to_string()).into_response(),
@@ -2136,6 +2157,36 @@ async fn agent_answer(State(web): State<Web>, Path(thread): Path<String>, Json(b
 }
 
 #[derive(Deserialize)]
+struct EscalationAnswer {
+    id: u64,
+    allow: bool,
+    #[serde(default)]
+    words: Option<String>,
+}
+
+/// The person's answer to a call Auto refused that the agent asks them to
+/// allow (ADR 0132).
+async fn agent_escalation(
+    State(web): State<Web>,
+    Path(thread): Path<String>,
+    Json(body): Json<EscalationAnswer>,
+) -> HttpResponse {
+    ask(&web, Request::EscalationAnswer { thread, id: body.id, allow: body.allow, words: body.words }).await
+}
+
+#[derive(Deserialize)]
+struct JudgeChoice {
+    #[serde(default)]
+    judge: Option<silt_workspace::Judge>,
+}
+
+/// Who checks the thread's commands on Auto; the workspace's default when
+/// none (ADR 0132).
+async fn agent_judge(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<JudgeChoice>) -> HttpResponse {
+    ask(&web, Request::SetJudge { thread, judge: body.judge }).await
+}
+
+#[derive(Deserialize)]
 struct AgentReply {
     id: u64,
     /// Each field's chosen values; none declines the question.
@@ -2172,14 +2223,6 @@ async fn agent_sign_in_code(
 
 async fn agent_sign_in_cancel(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
     ask(&web, Request::AcpSignInCancel { thread }).await
-}
-
-async fn pull_request(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
-    ask(&web, Request::OpenPullRequest { thread }).await
-}
-
-async fn pull_request_blocker(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
-    ask(&web, Request::PullRequestBlocker { thread }).await
 }
 
 async fn agent_steer(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<AgentPrompt>) -> HttpResponse {
@@ -2658,6 +2701,7 @@ mod tests {
         let codes = OneTimeCodes::default();
         let bus = broadcast::channel(1).0;
         let web = Web {
+            views: events.clone(),
             events,
             lan: None,
             bus,

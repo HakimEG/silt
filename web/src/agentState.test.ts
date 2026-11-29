@@ -7,7 +7,7 @@ import {
   ownModeSays,
   ownModes,
   presetForOwnMode,
-  presetUnavailable,
+  checkedBySilt,
   restartChoices,
   threadAgent,
 } from './agentState'
@@ -57,6 +57,17 @@ describe('restartChoices', () => {
     expect(restart.value(setting!, 'gpt-6.2-sol')).toBe('gpt-6.2-sol')
   })
 
+  it("keeps the thread's own model once the daemon restarted, over the workspace's and as it last ran anywhere", () => {
+    const kept = { agent: 'GitHub Copilot', settings: { model: 'claude-sonnet-5.5' } }
+    const restart = restartChoices('github-copilot-cli', null, copilot, { model: 'claude-opus-5.5' }, kept)
+    expect(restart.value(restart.settings[0]!, undefined)).toBe('claude-sonnet-5.5')
+    expect(restart.value(restart.settings[0]!, 'gpt-6.2-sol')).toBe('gpt-6.2-sol')
+    const another = restartChoices('github-copilot-cli', null, copilot, { model: 'claude-opus-5.5' }, { ...kept, agent: 'Codex' })
+    expect(another.value(another.settings[0]!, undefined)).toBe('claude-opus-5.5')
+    const gone = restartChoices('github-copilot-cli', null, copilot, undefined, { ...kept, settings: { model: 'retired' } })
+    expect(gone.value(gone.settings[0]!, undefined)).toBe('gpt-6.2-sol')
+  })
+
   it("starts an agent new to the thread on the workspace's default, else as it last ran", () => {
     const restart = restartChoices('github-copilot-cli', null, copilot, { model: 'claude-opus-5.5' })
     expect(restart.value(restart.settings[0]!, undefined)).toBe('claude-opus-5.5')
@@ -77,13 +88,12 @@ describe('presets', () => {
     expect(nextPreset('plan', () => 'all refused')).toBeUndefined()
   })
 
-  it('offer Auto only to an agent with an auto mode, once its modes are known', () => {
-    expect(presetUnavailable('auto', modes('default', 'acceptEdits', 'auto'), 'Claude Code')).toBeUndefined()
-    expect(presetUnavailable('auto', modes('read-only', 'auto', 'full-access'), 'Codex')).toBeUndefined()
+  it('have Silt check for an agent without an auto mode of its own', () => {
+    expect(checkedBySilt(modes('default', 'acceptEdits', 'auto'))).toBe(false)
+    expect(checkedBySilt(modes('read-only', 'auto', 'full-access'))).toBe(false)
     const copilot = modes('#agent', '#plan', '#autopilot').map((mode) => ({ ...mode, id: `https://x/session-modes${mode.id}` }))
-    expect(presetUnavailable('auto', copilot, 'GitHub Copilot')).toBe('GitHub Copilot has no auto mode')
-    expect(presetUnavailable('auto', undefined, 'GitHub Copilot')).toBeUndefined()
-    expect(presetUnavailable('full_access', copilot, 'GitHub Copilot')).toBeUndefined()
+    expect(checkedBySilt(copilot)).toBe(true)
+    expect(checkedBySilt(undefined)).toBe(true)
   })
 
   it('move an agent without an auto mode to the one for Ask before commands', () => {

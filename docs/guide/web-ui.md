@@ -20,12 +20,12 @@ Every page shares the sidebar:
 
 What changed since you last looked is marked unread.
 
-From a thread's menu in the sidebar, or the palette:
+Right-click a thread in the sidebar or on All threads for its menu; its **⋯** on hover, or a long press on a phone, opens the same one. From there, or the palette:
 - **Pin** a thread to keep it at the top.
 - **Snooze** it for an hour, until tomorrow, or until something happens in it.
 - **Settle** it once it needs nothing more.
 
-These are yours alone, and follow you to your other machines through the server.
+These are yours alone, and follow you to your other machines through the server. The same menu has **Copy thread ID**, the id `silt resume` and `silt fork` take in a terminal, **Fork**, **History of this thread**, which opens the history graph on the thread's family, **History graph** and **Join live**.
 
 The top of the sidebar is the workspace you're looking at: its name and its server. Pick it to narrow everything to one server, one org, or this machine (see [several servers](servers.md)); its menu also shows which account you're signed in as on each server.
 
@@ -56,7 +56,7 @@ A chat is a thread that belongs to no project: a question, some research, a quic
 - **Its folder.** Each chat works in a folder of its own, a small git repository under `chats/` in Silt's data directory, where the agent can save what it finds. The chat's **Files** panel shows them. Settings › Chats can put new chats' folders somewhere you browse, outside any repository that would take them in.
 - **Private, and on your other devices.** A chat is visible only to you until you share it, and it syncs to your server like any thread, with its files: **Resume** on another machine makes a folder there with them, and **Fork** gives the fork a folder of its own.
 - **Full access.** A chat starts with full access, as its folder holds only what its agent wrote. Settings › Chats changes the default; each chat can pick another.
-- **Into a project.** The thread's More menu has **Make it a project…**, which makes the chat's folder a project of its own, with the chat in it, and **Continue in a project…**, which starts a thread in one of your projects from the chat's conversation, with its files copied to a folder there.
+- **Into a project.** Right-click the chat in the sidebar for **Move to a project…**: **Make it a project** makes the chat's folder a project of its own, with the chat in it, and **Continue in a project** starts a thread in one of your projects from the chat's conversation, with its files copied to a folder there.
 
 From a terminal, `silt chat` runs Claude Code (or another agent CLI, `silt chat codex`) in a new chat; `--about` names its folder. `silt claude` run outside any repository says so and points to `silt chat`. The design is in [ADR 0059](../adr/0059-chats-without-a-project.md).
 
@@ -67,11 +67,11 @@ Commands stand on their own, as `$ command` with the last lines of their output,
 
 **Subagents and background commands.** A subagent, or a command the agent left running in the background, is a card of its own that says how it stands, and what still runs is listed above the composer. While the agent runs on this machine, **Stop** on a running command's card or line ends the command and what it started; the agent then hears it ended, and Silt keeps it from going on about it. A command Copilot left running is marked done once its process is gone, as Copilot may never say so. What an agent the web UI started leaves running ends with it: when you stop the agent, when the daemon stops, and after the machine went down, its threads say so (ADR 0057).
 
-**Grouping and detail.** The agent's work between two things it says to you is a run: one closed line that counts what it did ("Edited 2 files, ran 3 commands · thought for 12s"), with its thoughts, commands and edits inside. A question, a plan and a failed command stand on their own. The thread's More menu sets, for this browser, how the work is grouped: **By turn**, the default, folds a finished turn under one "Worked for" line and leaves its reply, and **By run** shows every run. It also sets how much each step shows: **Normal** keeps them closed and **Verbose** opens every fold. **Shift+T** opens every thought, and closes them again.
+**Grouping and detail.** The agent's work between two things it says to you is a run: one closed line that counts what it did ("Edited 2 files, ran 3 commands · thought for 12s"), with its thoughts, commands and edits inside. A question, a plan and a failed command stand on their own. Settings › Text and layout sets, for this machine, how the work is grouped, and so does the palette: **By turn**, the default, folds a finished turn under one "Worked for" line and leaves its reply, and **By run** shows every run. It also sets how much each step shows: **Normal** keeps them closed and **Verbose** opens every fold. **Shift+T** opens every thought, and closes them again.
 
 **Messages.** Hovering a message copies it. On a prompt after the first, the pencil forks the thread from the turn before it and puts the prompt in the fork's composer, to edit and send again.
 
-**Changes.** Over the composer, once the thread changed files, a bar says how many, with **Review**, **Create PR**, and on a fork, **Offer as merge request**. Create PR pushes the branch the thread's checkout is on to `origin`, with your own git credentials, and opens the forge's page for a new pull request of it (GitHub, GitLab, Forgejo or Gitea); the thread needs commits on a branch of its own. The header names the branch the thread's latest commit went on.
+**Changes.** The panel's toggle in the header counts what the thread changed, and opens the changes beside the conversation; **Expand** in the panel's header shows them across the page. On a fork, the header has **Offer as merge request**. Details names the branch the thread's latest commit went on, beside its commits.
 
 **Prompting.** ⏎ sends and ⇧⏎ starts a new line. There's no send arrow, except on a touch screen, where ⏎ starts a new line and the arrow sends.
 - **Send** prompts the agent now.
@@ -89,7 +89,7 @@ Commands stand on their own, as `$ command` with the last lines of their output,
 - **Plan:** every new prompt gets a plan to approve before the agent changes anything. Approving it picks the preset the thread moves to.
 - **Ask for everything.**
 - **Ask before commands**, the default: edits, reads and searches are allowed, and anything else asks.
-- **Auto:** the agent's own auto mode lets safe actions through and asks about risky ones. Only agents with an auto mode offer it, Claude Code among them.
+- **Auto:** what's safe goes through and the rest asks. An agent with an auto mode of its own, such as Claude Code, uses it; for any other, Silt checks each command first, and what it refuses goes back to the agent with why. **Checked by**, under Auto, says which agent checks. See [Auto for every agent](auto.md).
 - **Full access**, for a machine you trust.
 
 When the agent waits on you, the header says so and the composer turns amber.
@@ -107,7 +107,7 @@ Once it's signed in, the agent starts again and goes on with the prompt it refus
 - **Sharing.** **Share** makes a read-only link to the artifact alone (see [sharing](sharing.md)), copies a link to it in the thread, or downloads it, as its file or as one HTML file that opens anywhere.
 - **Problems.** If your browser blocks something the page loads, a script in it fails, or it's wider than the panel, a notice under the page says so, and **Send to the agent** asks for a version that fixes it.
 - **Images and videos.** Neither has a size limit. An image shows as a small preview, and opens in a viewer over the whole window. There you zoom with the wheel, a pinch, + and − or a double-click, pan by dragging or with the arrows, press 0 to fit it and 1 for actual size, and **Full resolution** (or F) loads the original. A video plays where it is, with play, seek, volume, speed and full screen; its expand button opens it in the viewer with loop and picture in picture too, and **?** lists its keys. A video plays as it arrives, so a long one starts at once. One another machine made shows how much of it has arrived until it's all here.
-- **Safety.** An HTML artifact runs in a sandbox that reaches nothing of Silt's. It may load scripts from a few public CDNs (cdnjs, jsDelivr, unpkg, Tailwind's and jQuery's) and fonts from Google Fonts, so opening one can contact those hosts; it can't send anything anywhere else. SVG, Mermaid and images show as images, so nothing in them runs.
+- **Safety.** An HTML artifact runs in a sandbox that reaches nothing of Silt's. It may load scripts from a few public CDNs (cdnjs, jsDelivr, unpkg, Tailwind's and jQuery's) and fonts from Google Fonts, which Silt fetches once and keeps, so opening one contacts no CDN; it can't send anything anywhere else. SVG, Mermaid and images show as images, so nothing in them runs.
 
 Artifacts are kept in the thread's history, so they hand off, fork and sync with it, and are found by their titles in search. [Artifacts](artifacts.md) covers the kinds there are, what a page can do, and the Artifacts page. An agent in a terminal (`silt claude`) isn't offered these tools, as nobody is looking at the web UI for it ([ADR 0068](../adr/0068-artifacts.md)).
 
@@ -122,32 +122,31 @@ Artifacts are kept in the thread's history, so they hand off, fork and sync with
 - **Changing one.** **Change it with an agent** on a system's page starts a new thread for that change, so each change has its own review. The agent reads the system first and changes only what you ask.
 - **Your own follow you.** The design systems in your data folder sync through each server you use, so a system made on one machine is there on the others, and one removed is removed everywhere.
 - **Each version keeps its copy** of the tokens it was made with, so it looks the same after a handoff, in the hosted app and behind a read-only link.
-- **Libraries and fonts through Silt.** Settings › Appearance can load artifacts' libraries and fonts through Silt, which fetches each file once and keeps it, so opening an artifact never contacts a CDN and pages you've opened before work offline. A server has the same setting for the hosted app and its links.
+- **Libraries and fonts through Silt.** Artifacts' libraries and fonts load through Silt, which fetches each file once and keeps it, so opening an artifact never contacts a CDN and pages you've opened before work offline. Settings › Network can turn it off, so each page loads them from the CDNs itself. A server has the same setting for the hosted app and its links ([What Silt sends over the network](network.md)).
 - **The agent checks its pages.** Where Node and Playwright are installed, the agent renders a page at a phone's width and a desktop's, in light and dark, before telling you about it, and reads an earlier version back to revise it after a handoff.
 
-**Questions.** An agent run from the web UI can ask you a question with choices. It waits in the conversation where it was asked: pick a choice, by click or by its number, type your own answer under the choices, which goes to the agent as a steer, or **Skip** it (Esc). The hosted app and your other devices answer it as well, through the server. A question a terminal session asks is answered in the terminal; the thread shows it, and the answer once given.
+**Questions.** An agent run from the web UI can ask you a question with choices. It waits in the conversation where it was asked: pick a choice, by click or by its number, type your own answer under the choices, which goes to the agent as a steer, or **Skip** it (Esc). The hosted app and your other devices answer it as well, through the server. A question a terminal session asks is answered in the terminal; the thread shows it, and the answer once given. An agent you run in a terminal shows as **Working in a terminal** while it's in a turn, here, in the hosted app and on your other devices; prompts and stops go to it from its terminal, not from a page.
 
 ## A thread's page
-- **Header.** Fork, Share, and Changes, which opens the panel beside the conversation. Its menu sets the transcript's detail, copies the commands that resume or fork the thread in a terminal, joins live, and opens the details.
+- **Header.** The title, then Fork, Share, and the panel's toggle, which opens Changes, Artifacts and Details beside the conversation. The rest is on the thread's right-click in the sidebar.
 - **Composer.** With no agent running, pick one from the composer's chip and send: the agent starts in the thread with your draft as its first prompt.
 - **Turns.** The conversation, by turn, with what each turn changed. Each turn also has "fork from turn N", "revert to turn N" and "copy link".
-- **Changes.** The changes panel diffs against the last turn, the thread's start or `main`. **Hide git's changes** leaves out what git rewrote when the agent, or you between turns, ran a pull, checkout, rebase, reset or stash, here, in the expanded review, in the turns' changes and in merge requests, until you untick it. On a thread another agent worked beside, **Hide other agents' changes** does the same for that agent's edits. Comments made with either on land on the right lines. To review it, the "+" beside a line comments on it, a drag from it takes several lines, and deleted lines take comments too. Add single comment keeps one at once; Start a review keeps comments pending, in this browser. A pending comment follows its text as the agent edits the file; one whose lines are deleted shows apart, with the lines it was on. **Finish review** opens over the diff with a note and asks what the agent gets:
+- **Changes.** Under the panel's tabs, a toolbar says how many files the diff shows and how much changed, and what it compares: the last turn, the thread's start or `main`. Its view button sets the layout, Unified or Split, and what the diff leaves out. **Hide git's changes** leaves out what git rewrote when the agent, or you between turns, ran a pull, checkout, rebase, reset or stash, here, in the expanded review, in the turns' changes and in merge requests, until you untick it. On a thread another agent worked beside, **Hide other agents' changes** does the same for that agent's edits. Comments made with either on land on the right lines. To review it, the "+" beside a line comments on it, a drag from it takes several lines, and deleted lines take comments too. Add single comment keeps one at once; Start a review keeps comments pending, in this browser. A pending comment follows its text as the agent edits the file; one whose lines are deleted shows apart, with the lines it was on. **Finish review** opens over the diff with a note and asks what the agent gets:
   - **Request changes**: the note and every comment as one prompt, sent now or once the running turn ends;
   - **Request changes, stopping the turn**, while the agent works;
   - **Mark reviewed**, in the expanded review: nothing to change, and the next review starts after this turn;
   - **Keep as comments**.
 
   With no agent running from Silt, the review is copied to paste into the agent's terminal. A sent comment says Sent and stays open until you resolve it.
-- **The expanded review.** ⇧D, the expand button in the header, or **Review** over the composer opens the changes across the page, at `/t/<id>/review`; Esc or **Conversation** goes back. On the left are the files, with Seen to tick each off as you look at it: a file ticked off comes back half-ticked when the agent changes it again, and the lines new since are marked at their edge. The diff is split, follows the agent's edits as they land, and each hunk names the turn that wrote it, a link to it in the conversation. **Turns** shows one turn's changes, or a range of them with shift-click; it starts after the turn you last marked reviewed. Its keys: j and k for files, n and p for hunks, ] for the next file not seen, c to comment, v for Seen, t for the hunk's turn, s for the layout, / to filter and ⌘⏎ to finish. Seen and the turn reviewed through are yours, and follow you to your other machines.
+- **The expanded review.** ⇧D, or the expand button in the panel's header, opens the changes across the page, at `/t/<id>/review`; Esc or **Conversation** goes back. On the left are the files, with Seen to tick each off as you look at it: a file ticked off comes back half-ticked when the agent changes it again, and the lines new since are marked at their edge. The diff is split, follows the agent's edits as they land, and each hunk names the turn that wrote it, a link to it in the conversation. **Turns** shows one turn's changes, or a range of them with shift-click; it starts after the turn you last marked reviewed. Its keys: j and k for files, n and p for hunks, ] for the next file not seen, c to comment, v for Seen, t for the hunk's turn, s for the layout, / to filter and ⌘⏎ to finish. Seen and the turn reviewed through are yours, and follow you to your other machines.
 - **Artifacts.** What agents made for you in the thread, and the images and videos they showed; each artifact opens beside the conversation. The tab shows once there is something in it.
-- **Details.** The handoff, files, commits and comments on code.
-- **Lineage.** What the thread was forked from, and its forks.
+- **Details.** The handoff; the thread's lineage, what it was forked from and its forks, when it has any; its commits and branch; comments on code; and what its agent's sandbox reaches, the grants in force and the plugin calls made.
 
-On a phone, the list of threads is the home page and New thread opens from it; the menu at the left of each page's header opens the sidebar.
+On a phone, the list of threads is the home page and New thread opens from it; the menu at the left of each page's header opens the sidebar. A long press on a thread opens the menu a right-click does.
 
 [History and search](history-and-search.md) and [forks and merge requests](forks-and-merge-requests.md) have the details.
 
 ## Settings
-Settings, the cog at the sidebar's bottom right, holds **Projects** (with their defaults and adding one), **Devices**, **Sync**, **Orgs**, **Chats**, **Notifications**, **Appearance** and **Text and layout**. Appearance picks a light and a dark theme from Silt's own and yours, imported from VS Code or Zed or written yourself; Text and layout sets the zoom, text sizes, fonts and spacing over it; see [Themes](themes.md).
+Settings, the cog at the sidebar's bottom right, holds **Projects** (with their defaults and adding one), **Devices**, **Sync**, **Orgs**, **Chats**, **Notifications**, **Appearance**, **Text and layout**, **Updates** and **Network**. Appearance picks a light and a dark theme from Silt's own and yours, imported from VS Code or Zed or written yourself; Text and layout sets the zoom, text sizes, fonts and spacing over it; see [Themes](themes.md). Network has a switch for each thing Silt connects to on its own, and **Offline** for all of them; see [What Silt sends over the network](network.md).
 
 The design is in [ADR 0044](../adr/0044-the-standard-agent-workspace.md), [ADR 0022](../adr/0022-agent-runtime.md) and [ADR 0024](../adr/0024-per-person-state.md).

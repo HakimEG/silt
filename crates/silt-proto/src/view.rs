@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use crate::theme::{
-    AppearanceMode, AppearanceSettings, ThemeCatalog, ThemeCheckView, ThemeColorView, ThemeCss, ThemeDetail, ThemeProblem,
-    ThemeSaved, ThemeSource, ThemeSummary, ThemeSyntaxView,
+    AppearanceMode, AppearanceSettings, SeasonalSettings, SeasonalShow, ThemeCatalog, ThemeCheckView, ThemeColorView, ThemeCss,
+    ThemeDetail, ThemeProblem, ThemeSaved, ThemeSource, ThemeSummary, ThemeSyntaxView,
 };
 use crate::{AgentState, Capabilities, InboxAction, Snooze, Startable, ThreadStatus, Visibility};
 
@@ -77,6 +77,24 @@ pub struct ThreadSummary {
     /// the one answering: the device of its lease.
     #[serde(default)]
     pub machine: Option<String>,
+    /// Its agent works in a terminal, which answers it, not this page
+    /// (ADR 0026).
+    #[serde(default)]
+    pub terminal: bool,
+    /// The settings the agent the web UI last ran in it here ran with, for
+    /// it to start again with; none from a server.
+    #[serde(default)]
+    pub agent_settings: Option<KeptSettings>,
+}
+
+/// The settings a thread's agent ran with, such as its model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct KeptSettings {
+    /// The agent, by its name.
+    pub agent: String,
+    /// Each setting's value, by its id.
+    pub settings: std::collections::BTreeMap<String, String>,
 }
 
 /// The cloud session among a thread's own deltas.
@@ -399,6 +417,9 @@ pub struct HistoryEntry {
     /// On a `task`: news of a subagent or background command.
     #[serde(default)]
     pub task: Option<TaskView>,
+    /// On an `auto`: Auto's verdict on a call (ADR 0132).
+    #[serde(default)]
+    pub auto: Option<AutoView>,
     /// What a page of history left out of the entry, read whole with `whole`:
     /// an image's data, or a long output's start.
     #[serde(default)]
@@ -462,6 +483,25 @@ pub struct TaskView {
     pub side: Option<String>,
     /// What the agent said of how it went.
     pub summary: Option<String>,
+}
+
+/// Auto's verdict on a call of an agent without an auto mode of its own
+/// (ADR 0132).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AutoView {
+    /// The tool call it's on.
+    pub call: String,
+    /// `allow`, `refuse`, `unchecked` (left to the person), `before` (the
+    /// same call was allowed earlier) or `granted` (the person allowed it).
+    pub verdict: String,
+    pub reason: String,
+    /// The agent and model that judged, where one did.
+    #[serde(default)]
+    pub judge: Option<String>,
+    /// How long the check took.
+    #[serde(default)]
+    pub ms: Option<i64>,
 }
 
 /// A step of an agent's plan.
@@ -1074,6 +1114,9 @@ pub struct GraphQuery {
     pub project: Option<String>,
     /// Only this family's threads.
     pub family: Option<String>,
+    /// Only the threads of this thread's family, by its id; none when it
+    /// isn't one the reader may see.
+    pub thread: Option<String>,
     /// Only the person's own threads.
     pub mine: bool,
     /// Comma-separated kinds to show; all by default.
@@ -1427,6 +1470,7 @@ mod cut_tests {
             plan: None,
             side: None,
             task: None,
+            auto: None,
             cut: None,
         }
     }

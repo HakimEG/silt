@@ -2,15 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AgentMark } from './AgentMark'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { useEffect, useId, useRef, useState } from 'react'
-import {
-  PRESETS,
-  nextPermission,
-  ownModes,
-  presetForOwnMode,
-  presetUnavailable,
-  startSettings,
-  startingValue,
-} from '../agentState'
+import { PRESETS, checkedBySilt, nextPermission, ownModes, presetForOwnMode, startSettings, startingValue } from '../agentState'
 import {
   type AgentSetting,
   api,
@@ -44,6 +36,8 @@ import { UsageRing } from './UsageRing'
 import { CloudLaunches } from './Cloud'
 import { ImportOffer } from './ImportOffer'
 import { hosted } from '../served'
+import { type Backend, newThreadOn, useBackends, useListings, useMachinesView } from '../desktop'
+import { countsOf, machineName } from '../elsewhere'
 import { ComposerBox } from './Composer'
 import { Page } from './Page'
 import { CloneHere } from './Projects'
@@ -51,6 +45,7 @@ import { ThreadMark } from './ThreadMark'
 import { addSending } from '../sending'
 import { useTypeahead } from '../typeahead'
 import { usePathCompletion, withoutTrailingSeparator } from '../pathCompletion'
+import { SeasonalTree, Snowfall } from './Seasonal'
 
 interface Draft {
   text: string
@@ -713,7 +708,10 @@ export function NewThread() {
   const clones = choices.data?.clones ?? []
   const known = (path: string | undefined) => (path && clones.some((clone) => clone.path === path) ? path : undefined)
   const [picked, setPicked] = useState<string>()
-  const project = known(picked) ?? known(search.project) ?? known(stored<string>(LAST_PROJECT_KEY, '')) ?? clones[0]?.path ?? ''
+  // Another machine's New thread names its project by origin (ADR 0136).
+  const fromOrigin = search.origin ? clones.find((candidate) => candidate.repo === search.origin)?.path : undefined
+  const project =
+    known(picked) ?? known(search.project) ?? fromOrigin ?? known(stored<string>(LAST_PROJECT_KEY, '')) ?? clones[0]?.path ?? ''
   const clone = clones.find((candidate) => candidate.path === project)
   const repo = clone?.repo ?? ''
   const defaults = projectsQuery.data?.find((candidate) => candidate.clone === project)
@@ -734,6 +732,13 @@ export function NewThread() {
     setChosenMode(mode)
   }
   const [prompt, setPrompt] = useDraft(NEW_THREAD_DRAFT)
+  // What was typed on another machine's New thread comes along once, then leaves the address.
+  useEffect(() => {
+    if (search.draft === undefined) return
+    if (search.draft) setPrompt(search.draft)
+    void navigate({ to: '.', search: { ...search, draft: undefined }, replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search.draft])
   const [drafts, setDrafts] = useState(() => stored<Draft[]>(DRAFTS_KEY, []))
   const [error, setError] = useState<string>()
   const [starting, setStarting] = useState(false)
@@ -770,8 +775,8 @@ export function NewThread() {
   const settingValue = (setting: AgentSetting) =>
     startingValue(setting, chosenSettings[setting.id], agentDefaults?.settings?.[setting.id])
   // The preset is the one control for every agent; the agent starts in the mode that does what it says (ADR 0114).
-  // One without an auto mode asks as for Ask before commands.
-  const refusedPreset = (id: Preset) => presetRefused(workspace, id) ?? presetUnavailable(id, modes, agentName)
+  // One without an auto mode has Silt check its commands on Auto (ADR 0132).
+  const refusedPreset = (id: Preset) => presetRefused(workspace, id)
   const preset: Preset = refusedPreset(capped) && capped === 'auto' ? 'ask_before_commands' : capped
   const own = ownModes(seen?.modes)
   const inOwn = own.find((mode) => mode.id === chosenMode)?.id
@@ -901,8 +906,11 @@ export function NewThread() {
 
   return (
     <Page title="New thread" flush label="new thread">
-      <div className="mx-auto flex w-full max-w-[760px] flex-1 flex-col justify-center gap-[18px] px-4 pt-10 pb-16 md:px-6 md:pt-14">
-        <h2 className="flex flex-wrap items-center justify-center gap-2.5 text-center text-display font-medium tracking-[-0.015em] max-md:text-xl">
+      {/* Snow falls behind the screen, so what's on it is drawn after, over it (ADR 0133). */}
+      <Snowfall />
+      <div className="relative mx-auto flex w-full max-w-[760px] flex-1 flex-col justify-center gap-[18px] px-4 pt-10 pb-16 md:px-6 md:pt-14">
+        <h2 className="relative flex flex-wrap items-center justify-center gap-2.5 text-center text-display font-medium tracking-[-0.015em] max-md:text-xl">
+          <SeasonalTree />
           What should we work on in
           {choices.isPending ? (
             <Skeleton className="h-8 w-24" />
@@ -912,9 +920,10 @@ export function NewThread() {
               projects={projectsQuery.data ?? []}
               value={project}
               onPick={pick}
-              opening={search.pick}
+              opening={search.pick ?? (search.origin && choices.isSuccess && !fromOrigin ? 'folder' : undefined)}
             />
           )}
+          <MachinePicker draft={prompt} origin={repo} />
           <span className="-ml-1.5">?</span>
         </h2>
         <form
@@ -971,6 +980,7 @@ export function NewThread() {
                     choices.isSuccess && <span className="px-2 text-xs text-fg-2">No agent found</span>
                   )}
                   <PermissionChip
+                    checked={checkedBySilt(modes)}
                     value={preset}
                     onChange={setPreset}
                     refused={refusedPreset}
@@ -1075,5 +1085,75 @@ export function NewThread() {
         <ImportOffer />
       </div>
     </Page>
+  )
+}
+
+/** "on [machine]" in New thread's headline, in All machines (ADR 0136): picking another machine starts the thread there. */
+function MachinePicker({ draft, origin }: { draft: string; origin: string }) {
+  const view = useMachinesView()
+  const { backends, current } = useBackends()
+  const listings = useListings()
+  const connected = backends.filter(
+    (backend) => backend.kind !== 'ssh' || backend.state === 'connected' || backend.id === current,
+  )
+  const shown = backends.find((backend) => backend.id === current)
+  if (view.list !== 'all' || connected.length < 2 || !shown) return null
+  const said = (backend: Backend) => {
+    const kind = backend.kind === 'ssh' ? 'over SSH' : backend.kind === 'wsl' ? 'WSL' : 'this computer'
+    const listing = listings.find((each) => each.id === backend.id)
+    const { running } = countsOf(listing)
+    return [kind, running > 0 && `${running} running`].filter(Boolean).join(' · ')
+  }
+  return (
+    <>
+      <span>on</span>
+      <Popover
+        label="Pick a machine"
+        triggerLabel={`machine: ${machineName(shown)}`}
+        triggerValue={shown.id}
+        triggerClassName="inline-flex items-center gap-1.5 rounded-sm border border-line px-2.5 py-0.5 text-display-sm font-medium text-fg-1 hover:bg-surface-2 aria-expanded:border-accent aria-expanded:bg-accent-tint"
+        panelClassName="w-[300px] max-w-[calc(100vw-20px)] p-1.5"
+        trigger={
+          <>
+            <Icon name={shown.kind === 'ssh' ? 'terminal' : 'laptop'} className="h-4 w-4" />
+            {machineName(shown)}
+            <Icon name="chevronDown" className="h-4 w-4 text-fg-2" />
+          </>
+        }
+      >
+        {(close) => (
+          <div className="flex flex-col gap-0.5 text-ui font-normal tracking-normal">
+            <p className="px-2.5 pt-1 pb-1.5 text-left text-2xs text-fg-2">
+              Starts the thread there. The window switches to it, and what you typed goes along.
+            </p>
+            {connected.map((backend) => {
+              const chosen = backend.id === current
+              return (
+                <button
+                  key={backend.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={chosen}
+                  onClick={() => {
+                    close()
+                    if (!chosen) newThreadOn(backend.id, draft, origin)
+                  }}
+                  className={cx(
+                    'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-left text-fg-1 hover:bg-surface-2 max-md:min-h-11',
+                    chosen && 'bg-accent-tint',
+                  )}
+                >
+                  <span className="flex min-w-0 flex-col">
+                    <b className="truncate font-medium">{machineName(backend)}</b>
+                    <span className="truncate font-mono text-2xs text-fg-2">{said(backend)}</span>
+                  </span>
+                  {chosen ? <Icon name="check" className="text-accent-fg" /> : <span />}
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </Popover>
+    </>
   )
 }

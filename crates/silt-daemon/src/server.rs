@@ -1,9 +1,10 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use silt_store::Store;
 use silt_types::ActorId;
@@ -21,6 +22,9 @@ const TAIL_INTERVAL: Duration = Duration::from_millis(300);
 /// cost nothing.
 const IDLE_TICK: Duration = Duration::from_secs(2);
 const SHUTDOWN_REPLY_WAIT: Duration = Duration::from_secs(2);
+/// How long one event may hold the core before it's logged: every other
+/// event waits behind it, a thread being opened in the web UI too.
+const SLOW_EVENT: Duration = Duration::from_millis(250);
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -87,9 +91,10 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
 
     // Taking requests before everything is loaded: they wait in the queue
     // for the load, and come before the rescans it queues (ADR 0034).
-    let accept_events = events.clone();
+    let views = crate::core::Views::default();
+    let queues = Queues { events: events.clone(), views: views.sender.clone() };
     let (answered, mut answered_rx) = mpsc::unbounded_channel();
-    listen(socket, accept_events, answered)?;
+    listen(socket, queues, answered)?;
     #[cfg(unix)]
     listen_for_agents(&crate::paths::agents_socket_in(data_dir), events.clone())?;
     // Without a turn, so hooks capturing meanwhile don't wait on a long
@@ -103,6 +108,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     };
     // After the requests that came during the load: rows a crash left
     // unwritten, then a store from an older Silt compacted.
+    core.views = views;
     core.queue_index_pending();
     core.start_lan_if_wanted().await;
     let _ = events.send(Event::Compact);
@@ -119,7 +125,19 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
         }
     });
 
-    while let Some(event) = inbox.recv().await {
+    loop {
+        // What a page shows comes first: a thread switched to waits for no
+        // capture queued before it.
+        let event = tokio::select! {
+            biased;
+            Some(event) = core.views.receiver.recv() => event,
+            event = inbox.recv() => match event {
+                Some(event) => event,
+                None => break,
+            },
+        };
+        let began = Instant::now();
+        let what = label(&event);
         idle.store(core.idle(), Ordering::Relaxed);
         let _turn = capture_lock.turn().await?;
         if let Err(error) = core.catch_up_with_store().await {
@@ -147,7 +165,8 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             }
             Event::Request(request, reply) => core.request(request, reply).await,
             Event::Changed { checkout, paths, noticed, settled } => core.changed(checkout, paths, noticed, settled).await,
-            Event::Loaded { family, result, size } => core.loaded(family, *result, size),
+            Event::Loaded { family, result, size, histories } => core.loaded(family, *result, size, histories),
+            Event::HistoryRead { thread, whole, copy } => core.history_read(thread, whole.map(|whole| *whole), copy),
             Event::Digests => core.take_stale_digest().await,
             Event::Tick => {
                 core.tick().await;
@@ -168,6 +187,8 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             }
             Event::Acp { thread, run, event } => core.acp_event(thread, run, event).await,
             Event::AgentProbed { agent, offered } => core.agent_probed(agent, offered),
+            Event::Judged(judged) => core.judged(*judged).await,
+            Event::EscalationWaited { thread, id } => core.escalation_waited(thread, id),
             Event::Pushed { family, epoch, generation, outcome, error } => {
                 core.pushed(family, epoch, generation, outcome, error).await
             }
@@ -183,10 +204,61 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
         if let Err(error) = core.end_turn().await {
             warn!(%error, "could not note what the store holds");
         }
+        let took = began.elapsed();
+        if took >= SLOW_EVENT {
+            warn!(event = %what, ms = took.as_millis(), "an event held the daemon; everything else waited");
+        }
     }
     remove_sockets(socket, data_dir);
     hold_until_exit(lock);
     Ok(())
+}
+
+/// What kind of event it is, to log. Only a request's name: its fields
+/// may hold a secret, or a hook's whole payload.
+fn label(event: &Event) -> String {
+    let name = match event {
+        Event::Request(request, _) => {
+            let mut name = Name(String::new());
+            let _ = write!(name, "{request:?}");
+            return name.0;
+        }
+        Event::Digests => "Digests",
+        Event::Loaded { .. } => "Loaded",
+        Event::HistoryRead { .. } => "HistoryRead (whole)",
+        Event::Changed { paths, .. } => return format!("Changed ({} paths)", paths.len()),
+        Event::Tick => "Tick",
+        Event::Pushed { .. } => "Pushed",
+        Event::Pulled { .. } => "Pulled",
+        Event::Listed { .. } => "Listed",
+        Event::OrgPolicies { .. } => "OrgPolicies",
+        Event::Personal(_) => "Personal",
+        Event::Discovered { .. } => "Discovered",
+        Event::Importing { .. } => "Importing",
+        Event::Snapshotted { .. } => "Snapshotted",
+        Event::Drain { .. } => "Drain",
+        Event::Compact => "Compact",
+        Event::IndexPending => "IndexPending",
+        Event::Acp { .. } => "Acp",
+        Event::AgentProbed { .. } => "AgentProbed",
+        Event::Judged(_) => "Judged",
+        Event::EscalationWaited { .. } => "EscalationWaited",
+        Event::Control(_) => "Control",
+        Event::NotesSettings { .. } => "NotesSettings",
+    };
+    name.to_owned()
+}
+
+/// A value's `Debug` up to its variant's name, and no further: formatting
+/// stops there, so a large request costs nothing to name.
+struct Name(String);
+
+impl std::fmt::Write for Name {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let end = text.find(|char: char| !char.is_alphanumeric() && char != '_').unwrap_or(text.len());
+        self.0.push_str(&text[..end]);
+        if end < text.len() { Err(std::fmt::Error) } else { Ok(()) }
+    }
 }
 
 /// Keeps the daemon's lock until the process exits. A free lock tells
@@ -209,7 +281,7 @@ fn hold_until_exit(lock: fs::File) {
 /// Takes connections on the socket, from this user's own processes only:
 /// whoever reaches it controls the daemon.
 #[cfg(unix)]
-fn listen(socket: &Path, events: mpsc::UnboundedSender<Event>, answered: mpsc::UnboundedSender<()>) -> Result<(), RunError> {
+fn listen(socket: &Path, queues: Queues, answered: mpsc::UnboundedSender<()>) -> Result<(), RunError> {
     use std::os::unix::fs::PermissionsExt as _;
     if socket.exists() {
         fs::remove_file(socket)?;
@@ -221,7 +293,7 @@ fn listen(socket: &Path, events: mpsc::UnboundedSender<Event>, answered: mpsc::U
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             if stream.peer_cred().is_ok_and(|peer| peer.uid() == me) {
-                tokio::spawn(serve(stream, events.clone(), answered.clone()));
+                tokio::spawn(serve(stream, queues.clone(), answered.clone()));
             }
         }
     });
@@ -245,7 +317,9 @@ fn listen_for_agents(socket: &Path, events: mpsc::UnboundedSender<Event>) -> Res
         while let Ok((stream, _)) = listener.accept().await {
             if stream.peer_cred().is_ok_and(|peer| peer.uid() == me) {
                 let (answered, _) = mpsc::unbounded_channel();
-                tokio::spawn(serve_as(stream, events.clone(), answered, Authority::Run));
+                // A sandboxed run's requests get no place ahead of the rest.
+                let queues = Queues { events: events.clone(), views: events.clone() };
+                tokio::spawn(serve_as(stream, queues, answered, Authority::Run));
             }
         }
     });
@@ -255,7 +329,7 @@ fn listen_for_agents(socket: &Path, events: mpsc::UnboundedSender<Event>) -> Res
 /// Takes connections on the pipe, which only this user can open. Each
 /// client gets the waiting instance, and a new one waits for the next.
 #[cfg(windows)]
-fn listen(socket: &Path, events: mpsc::UnboundedSender<Event>, answered: mpsc::UnboundedSender<()>) -> Result<(), RunError> {
+fn listen(socket: &Path, queues: Queues, answered: mpsc::UnboundedSender<()>) -> Result<(), RunError> {
     let listen_error = |source| RunError::Listen { path: socket.display().to_string(), source };
     let name = socket.as_os_str().to_owned();
     let mut waiting = silt_os::pipe::serve(&name, true).map_err(listen_error)?;
@@ -268,7 +342,7 @@ fn listen(socket: &Path, events: mpsc::UnboundedSender<Event>, answered: mpsc::U
                     break;
                 }
             };
-            tokio::spawn(serve(std::mem::replace(&mut waiting, next), events.clone(), answered.clone()));
+            tokio::spawn(serve(std::mem::replace(&mut waiting, next), queues.clone(), answered.clone()));
         }
     });
     Ok(())
@@ -285,17 +359,21 @@ enum Authority {
 
 /// Serves one connection. `answered` hears when a shutdown request has been
 /// answered, since the daemon exits, and drops this task, right after.
-async fn serve(
-    stream: impl AsyncRead + AsyncWrite + Send + 'static,
+async fn serve(stream: impl AsyncRead + AsyncWrite + Send + 'static, queues: Queues, answered: mpsc::UnboundedSender<()>) {
+    serve_as(stream, queues, answered, Authority::Person).await;
+}
+
+/// Where a connection's requests go: those that only read what a page shows
+/// ahead of the rest (ADR 0127).
+#[derive(Clone)]
+struct Queues {
     events: mpsc::UnboundedSender<Event>,
-    answered: mpsc::UnboundedSender<()>,
-) {
-    serve_as(stream, events, answered, Authority::Person).await;
+    views: mpsc::UnboundedSender<Event>,
 }
 
 async fn serve_as(
     stream: impl AsyncRead + AsyncWrite + Send + 'static,
-    events: mpsc::UnboundedSender<Event>,
+    queues: Queues,
     answered: mpsc::UnboundedSender<()>,
     authority: Authority,
 ) {
@@ -314,7 +392,8 @@ async fn serve_as(
             Ok(request) => {
                 let hook = matches!(request, Request::Hook { .. });
                 let (reply, response) = oneshot::channel();
-                if events.send(Event::Request(request, reply)).is_err() {
+                let to = if request.is_view() { &queues.views } else { &queues.events };
+                if to.send(Event::Request(request, reply)).is_err() {
                     break;
                 }
                 let answer = if hook {

@@ -19,6 +19,18 @@
   initial-value: 360px;
 }
 
+/* Machines' colours (ADR 0136), kept apart from amber, rust and olive, which
+   mark a thread's state, and apart in lightness. Each reads as text on
+   --bg-elevated and under it. */
+:root {
+  --machine-teal: light-dark(#23706b, #6cc0b8);
+  --machine-plum: light-dark(#7d4a8c, #c49ad2);
+  --machine-blue: light-dark(#3a5f9e, #93b1e6);
+  --machine-rose: light-dark(#a3405f, #e594ae);
+  --machine-sand: light-dark(#7a6a3a, #cdbb84);
+  --machine-ink: light-dark(#4a3f2e, #d8ccb6);
+}
+
 /* Components use the Nous tokens through Tailwind's names for them, so a
    theme changes only nous.css. */
 
@@ -239,4 +251,29 @@
 /* A doc's commented text, in its read view (ADR 0082). */
 ::highlight(silt-doc-comments) {
   background-color: var(--color-accent-tint);
+}
+
+/* The desktop app's December lights (ADR 0133): each bulb fades in and out,
+   out of step; with less motion they stay lit rather than flicker at the
+   0.01ms nous.css sets. */
+@keyframes silt-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.silt-twinkle {
+  animation: silt-twinkle 3.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion='full']) .silt-twinkle {
+    animation: none;
+  }
+}
+
+:root[data-motion='reduced'] .silt-twinkle {
+  animation: none;
 }
