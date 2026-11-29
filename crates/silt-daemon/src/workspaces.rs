@@ -9,8 +9,8 @@ use silt_proto::view::RecordLimitView;
 use silt_store::CheckoutId;
 use silt_types::FamilyId;
 use silt_workspace::{
-    InvalidWorkspaces, MatchRule, OrgPolicy, Policy, ProjectsSettings, RecordLimit, Rules, SandboxChoice, ServerBinding, Source,
-    Why, Workspace, WorkspaceId, Workspaces, check_record_limit, record_limit,
+    InvalidWorkspaces, MatchRule, OrgPolicy, Policy, ProjectSettings, ProjectsSettings, RecordLimit, Rules, SandboxChoice,
+    ServerBinding, Source, Why, Workspace, WorkspaceId, Workspaces, check_record_limit, record_limit,
 };
 
 use crate::core::{Core, CoreError};
@@ -33,6 +33,16 @@ pub fn load(data_dir: &Path) -> Option<Workspaces> {
             tracing::warn!(%error, "ignoring {FILE}");
             None
         }
+    }
+}
+
+fn limit_view(workspace: &Workspace, project: Option<&ProjectSettings>) -> RecordLimitView {
+    RecordLimitView {
+        workspace: workspace.id.to_string(),
+        workspace_mib: workspace.defaults.record_limit_mib,
+        project_mib: project.and_then(|project| project.record_limit_mib),
+        effective_mib: u32::try_from(record_limit(Some(workspace), project).bytes() >> 20).unwrap_or(u32::MAX),
+        default_mib: RecordLimit::DEFAULT_MIB,
     }
 }
 
@@ -463,20 +473,14 @@ impl Core {
         Ok(record_limit(Some(&workspace), project.and_then(|project| self.project_settings.get(project))))
     }
 
-    /// The record limit of `repo`, with what sets it.
+    /// The record limit of `repo`, or of the default workspace, with what
+    /// sets it.
     pub(crate) fn record_limit_view(&self, repo: Option<&str>) -> RecordLimitView {
         let workspace = match repo {
             Some(repo) => self.project_workspace(repo, None).0,
             None => self.workspaces().default_workspace().clone(),
         };
-        let project = repo.and_then(|repo| self.project_settings.get(repo));
-        RecordLimitView {
-            workspace: workspace.id.to_string(),
-            workspace_mib: workspace.defaults.record_limit_mib,
-            project_mib: project.and_then(|project| project.record_limit_mib),
-            effective_mib: u32::try_from(record_limit(Some(&workspace), project).bytes() >> 20).unwrap_or(u32::MAX),
-            default_mib: RecordLimit::DEFAULT_MIB,
-        }
+        limit_view(&workspace, repo.and_then(|repo| self.project_settings.get(repo)))
     }
 
     /// Sets `repo`'s own record limit on this machine, or drops it.
@@ -495,18 +499,12 @@ impl Core {
 
     /// Sets a workspace's record limit, or drops it for the default.
     pub(crate) fn set_workspace_record_limit(&mut self, workspace: &str, mib: Option<u32>) -> Result<RecordLimitView, CoreError> {
-        let mut all = self.workspaces();
         let id = WorkspaceId::new(workspace).map_err(|error| CoreError::Invalid(error.to_string()))?;
+        let mut all = self.workspaces();
         let found = all.get_mut(&id).ok_or_else(|| CoreError::Invalid(format!("there's no workspace {id}")))?;
         found.defaults.record_limit_mib = mib;
+        let view = limit_view(found, None);
         self.set_workspaces(all)?;
-        let mut view = self.record_limit_view(None);
-        if let Some(workspace) = self.workspaces().get(&id) {
-            view.workspace = id.to_string();
-            view.workspace_mib = workspace.defaults.record_limit_mib;
-            view.project_mib = None;
-            view.effective_mib = u32::try_from(record_limit(Some(workspace), None).bytes() >> 20).unwrap_or(u32::MAX);
-        }
         Ok(view)
     }
 

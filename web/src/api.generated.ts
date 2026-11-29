@@ -1218,6 +1218,26 @@ judge: string | null,
  */
 ms: number | null, };
 
+export type RecordLimitView = { 
+/**
+ * The workspace it's in.
+ */
+workspace: string, 
+/**
+ * The workspace's own limit; `None` takes the default.
+ */
+workspace_mib: number | null, 
+/**
+ * The project's own, above the workspace's.
+ */
+project_mib: number | null, 
+/**
+ * What capture holds to.
+ */
+effective_mib: number, default_mib: number, };
+
+export type SetRecordLimit = { repo: string | null, workspace: string | null, mib: number | null, };
+
 export type ArtifactFile = { blob: string, size: number, media_type: string, };
 
 export type ArtifactListed = { thread: string, thread_title: string | null, repo: string, owner: string, 
@@ -2261,7 +2281,12 @@ design_system?: string | null,
  * Who checks commands on Auto for an agent without an auto mode; the
  * thread's own agent when unset (ADR 0132).
  */
-auto_judge?: Judge | null, };
+auto_judge?: Judge | null, 
+/**
+ * Files over this many MiB are recorded by path and size, never read;
+ * 100 when unset (ADR 0146).
+ */
+record_limit_mib?: number | null, };
 
 export type AgentDefaults = { mode?: string | null, settings?: { [key in string]: string }, };
 
