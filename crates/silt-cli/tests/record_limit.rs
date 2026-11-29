@@ -63,8 +63,8 @@ fn content_of(machine: &Machine, thread: &str, name: &str) -> Option<Content> {
     let deltas = deltas_of(machine, thread);
     let inode = inode_of(&deltas, name)?;
     deltas.iter().rev().find_map(|delta| match &delta.op {
-        Op::SetContent { inode: set, content } if *set == inode => Some(content.clone()),
-        Op::Create { content, .. } if InodeId(delta.span.first()) == inode => Some(content.clone()),
+        Op::SetContent { inode: set, content } if *set == inode => Some(*content),
+        Op::Create { content, .. } if InodeId(delta.span.first()) == inode => Some(*content),
         _ => None,
     })
 }

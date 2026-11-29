@@ -3986,6 +3986,10 @@ mod tests {
         std::io::Write::write_all(&mut &image, b"boot").expect("writes");
         drop(image);
         std::fs::write(repo.path().join("notes.md"), "beside it\n").expect("writes");
+        // Under the record limit, so it's read.
+        let mut workspaces = silt_workspace::Workspaces::single(None);
+        workspaces.workspaces[0].defaults.record_limit_mib = Some(2048);
+        crate::workspaces::save(data.path(), &workspaces).expect("saves");
         let store = Store::open(data.path()).await.expect("opens");
         let (events, _inbox) = mpsc::unbounded_channel();
         let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
