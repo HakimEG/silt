@@ -102,6 +102,7 @@ import type {
   Capabilities,
   LanView,
   BlobState,
+  WaitingFile,
 } from './api.generated'
 
 /** Who views a thread's pages: their id in page data, their level, and the names of the people the thread knows. */
@@ -500,6 +501,7 @@ export const api = {
   commits: (id: string) => request<CommitView[]>('GET', `${thread(id)}/commits`),
   /** The thread's files this machine's checkouts don't write (ADR 0045); a daemon's only. */
   unwritten: (id: string) => request<string[]>('GET', `${thread(id)}/unwritten`),
+  waiting: (id: string) => request<WaitingFile[]>('GET', `${thread(id)}/waiting`),
   fileAt: (id: string, path: string, at?: string) =>
     request<FileAt>('GET', `${thread(id)}/files/at?path=${encodeURIComponent(path)}${at ? `&at=${encodeURIComponent(at)}` : ''}`),
   graph: (query: GraphQuery) => {

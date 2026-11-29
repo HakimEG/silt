@@ -707,7 +707,7 @@ impl Core {
         let fetching = |source| CoreError::Server { doing: "fetch a file", source };
         let state = remote.blob_state(hash).await.map_err(fetching)?;
         if state.stored && state.size.is_some_and(|size| size > silt_proto::BLOB_CHUNK) {
-            fetch_blob(remote, &self.store, &self.data_dir.join(DOWNLOADS), hash).await.map_err(fetching)?;
+            fetch_blob(remote, &self.store, &self.data_dir.join(DOWNLOADS), hash, &self.fetches.told).await.map_err(fetching)?;
             return Ok(self.store.blobs().get(hash).await?);
         }
         let bytes = remote.get_blob(hash).await.map_err(fetching)?;
@@ -728,9 +728,11 @@ impl Core {
             Ok(state) => state,
             Err(error) => {
                 warn!(%hash, %error, "could not ask the server for a file; trying again shortly");
+                self.fetches.tell(hash, Err(error.to_string()));
                 return Ok(false);
             }
         };
+        self.fetches.tell(hash, Ok(state.clone()));
         if !state.stored || state.size.is_none_or(|size| size > silt_proto::BLOB_CHUNK) {
             return Ok(false);
         }
@@ -768,11 +770,57 @@ impl Core {
             };
             self.fetches.fetching.insert(hash);
             let (events, store, downloads) = (self.events.clone(), self.store.clone(), self.data_dir.join(DOWNLOADS));
+            let told = self.fetches.told.clone();
             tokio::spawn(async move {
-                let result = fetch_blob(&remote, &store, &downloads, hash).await.map_err(|error| error.to_string());
+                let result = fetch_blob(&remote, &store, &downloads, hash, &told).await.map_err(|error| {
+                    let error = error.to_string();
+                    told.lock().expect("never poisoned").insert(hash, Err(error.clone()));
+                    error
+                });
                 let _ = events.send(Event::BlobFetched { hash, result });
             });
         }
+    }
+
+    /// The thread's files its checkouts leave as they are on disk until
+    /// their content arrives, and why (ADR 0146).
+    pub(crate) fn waiting_files(&self, thread: ThreadId) -> Vec<silt_proto::view::WaitingFile> {
+        use silt_proto::view::{Waiting, WaitingFile};
+        let told = self.fetches.told.lock().expect("never poisoned");
+        let mut files = Vec::new();
+        let mut paths: Option<HashMap<InodeId, String>> = None;
+        for (hash, (family_id, parked)) in &self.fetches.waiting {
+            let Some(family) = self.families.get(family_id) else {
+                continue;
+            };
+            let view = family.thread_view(thread);
+            for write in parked {
+                if self.checkouts.get(&write.checkout).is_none_or(|checkout| checkout.record.thread != thread) {
+                    continue;
+                }
+                let paths =
+                    paths.get_or_insert_with(|| view.paths().iter().map(|(path, inode)| (*inode, path.clone())).collect());
+                let Some(path) = paths.get(&write.inode) else {
+                    continue;
+                };
+                let text = matches!(view.file(write.inode), Some(FileView::TextBlob(base)) if base == *hash);
+                let (why, size, received) = match told.get(hash) {
+                    None => (Waiting::Asking, None, 0),
+                    Some(Err(error)) => (Waiting::Unreachable { error: error.clone() }, None, 0),
+                    Some(Ok(state)) => {
+                        let why = Waiting::from_state(state);
+                        let received = match why {
+                            Waiting::Arriving => std::fs::metadata(self.data_dir.join(DOWNLOADS).join(hash.to_string()))
+                                .map_or(0, |partial| partial.len()),
+                            _ => state.received,
+                        };
+                        (why, state.size, received)
+                    }
+                };
+                files.push(WaitingFile { path: path.clone(), text, size, received, why });
+            }
+        }
+        silt_proto::view::waiting_listing(files)
     }
 
     /// Writes the files that waited for blob `hash`, now here, or tries
@@ -792,6 +840,7 @@ impl Core {
             }
         }
         self.fetches.next_try.remove(&hash);
+        self.fetches.told.lock().expect("never poisoned").remove(&hash);
         let Some((family_id, parked)) = self.fetches.waiting.remove(&hash) else {
             return;
         };
@@ -827,6 +876,17 @@ pub(crate) struct BlobFetches {
     waiting: HashMap<BlobHash, (FamilyId, Vec<Parked>)>,
     fetching: HashSet<BlobHash>,
     next_try: HashMap<BlobHash, Instant>,
+    /// What the server last said of each, for the thread to show why its
+    /// files wait; written by fetches running off the core.
+    told: Told,
+}
+
+type Told = std::sync::Arc<Mutex<HashMap<BlobHash, Result<silt_proto::BlobState, String>>>>;
+
+impl BlobFetches {
+    fn tell(&self, hash: BlobHash, said: Result<silt_proto::BlobState, String>) {
+        self.told.lock().expect("never poisoned").insert(hash, said);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -838,11 +898,20 @@ struct Parked {
 
 /// Streams blob `hash` from the server into the store, going on from what
 /// an earlier try left. `false` when the server doesn't have it whole yet.
-async fn fetch_blob(remote: &Remote, store: &Store, downloads: &std::path::Path, hash: BlobHash) -> Result<bool, RemoteError> {
+async fn fetch_blob(
+    remote: &Remote,
+    store: &Store,
+    downloads: &std::path::Path,
+    hash: BlobHash,
+    told: &Told,
+) -> Result<bool, RemoteError> {
     if store.blobs().contains(hash) {
         return Ok(true);
     }
-    if !remote.blob_state(hash).await?.stored {
+    let state = remote.blob_state(hash).await?;
+    let stored = state.stored;
+    told.lock().expect("never poisoned").insert(hash, Ok(state));
+    if !stored {
         return Ok(false);
     }
     tokio::fs::create_dir_all(downloads).await?;

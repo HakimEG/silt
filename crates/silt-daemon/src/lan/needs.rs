@@ -59,6 +59,7 @@ impl Request {
             | Self::HistorySearch { .. }
             | Self::Turns { .. }
             | Self::Unwritten { .. }
+            | Self::Waiting { .. }
             | Self::Commits { .. }
             | Self::Graph { .. }
             | Self::FindCommit { .. }

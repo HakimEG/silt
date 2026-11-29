@@ -323,6 +323,84 @@ test("a thread's details", async ({ page }) => {
   }
 })
 
+test("a thread's files waiting for content (ADR 0146)", async ({ page }) => {
+  // Parking a write needs a second machine whose upload is held back; the
+  // page only reads what the daemon says of each file and why.
+  const MB = 1024 * 1024
+  await page.route('**/api/threads/*/waiting', (route) =>
+    route.fulfill({
+      json: [
+        {
+          path: 'assets/audio/farewell.wav',
+          text: false,
+          size: 2150 * MB,
+          received: 640 * MB,
+          why: { state: 'uploading', from: 'desktop' },
+        },
+        {
+          path: 'assets/raw/take3.mov',
+          text: false,
+          size: 940 * MB,
+          received: 0,
+          why: { state: 'not_kept', from: 'desktop' },
+        },
+        {
+          path: 'assets/textures/credits_8k.exr',
+          text: false,
+          size: 388 * MB,
+          received: 0,
+          why: { state: 'not_uploaded', from: 'desktop' },
+        },
+        {
+          path: 'assets/video/farewell-4k.mp4',
+          text: false,
+          size: 1229 * MB,
+          received: 412 * MB,
+          why: { state: 'arriving' },
+        },
+        {
+          path: 'build/game.pak',
+          text: false,
+          size: null,
+          received: 0,
+          why: {
+            state: 'refused',
+            reason: 'this server keeps files of at most 2048 MiB, and this one is 3482 MiB',
+          },
+        },
+        {
+          path: 'locale/farewell.de.ftl',
+          text: true,
+          size: null,
+          received: 0,
+          why: { state: 'not_uploaded', from: 'desktop' },
+        },
+      ],
+    }),
+  )
+  await open(page, `/t/${world.thread}`)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const note = page.getByRole('note').filter({ hasText: 'wait for their content' })
+  await expect(note).toContainText('6 files of this thread wait for their content')
+  await note.getByRole('button', { name: 'See which' }).click()
+  const section = page.getByRole('region', { name: 'waiting for content' })
+  await expect(section).toContainText('Arriving · 412 MB of 1.2 GB')
+  await expect(section).toContainText("Only on desktop until it's handed off there")
+  await expect(section).toContainText("Its text isn't on the server yet: desktop hasn't sent it")
+  await expect(section).toContainText('Not kept: it changed on desktop before it was uploaded')
+  await expect(
+    section.getByRole('progressbar', {
+      name: 'assets/video/farewell-4k.mp4 arrived',
+    }),
+  ).toHaveAttribute('aria-valuenow', '34')
+  await shoot(page, 'thread-waiting-for-content', async (shown) => {
+    const details = shown.getByRole('tab', { name: 'Details' })
+    if (!(await details.isVisible())) await shown.getByRole('button', { name: 'Changes' }).click()
+    await details.click()
+    await expect(shown.getByRole('region', { name: 'waiting for content' })).toBeVisible()
+  })
+})
+
 test("a thread's review, across the page (ADR 0067)", async ({ page }) => {
   // A phone reviews in the panel's sheet, so the review is a desktop's only.
   await page.setViewportSize({ width: 1440, height: 900 })

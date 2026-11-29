@@ -516,3 +516,45 @@ pub fn blob_count(silt_home: &Path) -> usize {
         .filter(|blob| !blob.file_name().to_string_lossy().starts_with('.'))
         .count()
 }
+
+/// The person's browser session on the hosted app, as `curl` keeps it.
+pub struct HostedBrowser {
+    base: String,
+    pub jar: std::path::PathBuf,
+}
+
+impl HostedBrowser {
+    pub fn sign_in(server: &Server, user: &str, jar: std::path::PathBuf) -> Self {
+        use std::io::Write as _;
+        let mut passwd = silt_command()
+            .args(["server", "user", "passwd", user, "--password-stdin", "--data"])
+            .arg(&server.data)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("passwd runs");
+        writeln!(passwd.stdin.take().expect("stdin"), "correct horse battery").expect("writes");
+        assert!(passwd.wait().expect("waits").success());
+        let signed = std::process::Command::new("curl")
+            .args(["-s", "-w", "%{http_code}", "-o"])
+            .arg(jar.with_extension("page"))
+            .arg("-c")
+            .arg(&jar)
+            .args(["--data-urlencode", &format!("user={user}"), "--data-urlencode", "password=correct horse battery"])
+            .args(["--data-urlencode", "next=/app/", &format!("{}/login", server.url)])
+            .output()
+            .expect("curl runs");
+        assert_eq!(String::from_utf8_lossy(&signed.stdout), "303", "signed in");
+        Self { base: server.url.clone(), jar }
+    }
+
+    pub fn call(&self, method: &str, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
+        let mut curl = std::process::Command::new("curl");
+        curl.args(["-s", "-X", method, "-b"]).arg(&self.jar).args(["-H", "x-silt-request: 1"]);
+        if let Some(body) = body {
+            curl.args(["-H", "content-type: application/json", "--data-binary", &body.to_string()]);
+        }
+        let output = curl.arg(format!("{}/app/api{path}", self.base)).output().expect("curl runs");
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&output.stdout).into()))
+    }
+}
