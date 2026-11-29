@@ -113,7 +113,7 @@ impl Core {
         let family = self.families.get_mut(&family_id).expect("checked above");
         let mut fresh = Vec::new();
         for delta in deltas {
-            match family.apply(delta.clone(), &mut RepoBases(&repo)) {
+            match family.apply(delta.clone(), &mut RepoBases::new(&repo, self.store.blobs())) {
                 Ok(Applied::New) => fresh.push(delta),
                 Ok(Applied::AlreadyKnown) => {}
                 Err(error) => warn!(%error, "skipping a delta another writer stored that doesn't apply here"),

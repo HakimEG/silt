@@ -2277,13 +2277,19 @@ async fn projects(State(server): State<Server>, Extension(browser): Extension<Br
     ))
 }
 
-/// Git's texts read from a family's mirror, for files the server folds.
+/// Git's texts read from a family's mirror, and text bases from the
+/// server's own blobs, for files the server folds (ADR 0146).
 struct MirrorBases {
     git_dir: std::path::PathBuf,
+    blobs: silt_store::BlobStore,
 }
 
 impl silt_log::BaseText for MirrorBases {
-    fn text(&mut self, oid: silt_types::GitOid) -> Option<String> {
+    fn text(&mut self, base: silt_log::Base) -> Option<String> {
+        let oid = match base {
+            silt_log::Base::Git(oid) => oid,
+            silt_log::Base::Blob(hash) => return String::from_utf8(self.blobs.read(hash).ok()?).ok(),
+        };
         let out = std::process::Command::new("git")
             .arg("--git-dir")
             .arg(&self.git_dir)
@@ -2315,8 +2321,9 @@ pub(crate) async fn projected_files(
     let (thread, family_id) = (row.id, row.family);
     let log = readable.of(row).to_vec();
     let git_dir = server.git_root().join(format!("{family_id}.git"));
+    let blobs = server.blobs().clone();
     tokio::task::spawn_blocking(move || {
-        let mut bases = MirrorBases { git_dir };
+        let mut bases = MirrorBases { git_dir, blobs };
         let mut family = silt_log::Family::new();
         // A delta whose git text the mirror lacks is left out, as a device leaves out one it can't apply.
         for delta in log {
@@ -2341,10 +2348,16 @@ pub(crate) async fn projected_files(
                 let inode = *paths.get(&path).ok_or_else(|| bad_request(format!("not_found: {path} isn't in the thread")))?;
                 let text = match view.file(inode) {
                     Some(FileView::Text(text)) => text,
-                    Some(FileView::GitText(oid)) => bases.text(oid).ok_or_else(|| {
-                        bad_request(format!("unavailable: {path}'s text isn't on the server, and none of your devices is online"))
-                    })?,
-                    _ => return Err(bad_request(format!("{path} isn't text"))),
+                    Some(view @ (FileView::GitText(_) | FileView::TextBlob(_))) => {
+                        view.base().and_then(|base| bases.text(base)).ok_or_else(|| {
+                            bad_request(format!(
+                                "unavailable: {path}'s text isn't on the server, and none of your devices is online"
+                            ))
+                        })?
+                    }
+                    Some(FileView::Blob(_) | FileView::Unrecorded { .. }) | None => {
+                        return Err(bad_request(format!("{path} isn't text")));
+                    }
                 };
                 if text.len() > 4 << 20 {
                     return Err(bad_request(format!("too_large: {path} is over 4 MiB")));

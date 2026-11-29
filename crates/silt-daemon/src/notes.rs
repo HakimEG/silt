@@ -11,7 +11,7 @@ use silt_proto::GitNotes;
 use silt_types::{DeltaId, FamilyId, Frontier, GitOid, ThreadId};
 use tracing::warn;
 
-use crate::core::{Core, Event};
+use crate::core::{Core, Event, RepoBases};
 
 /// How often each server's project settings are read again.
 const SETTINGS_INTERVAL: Duration = Duration::from_secs(30);
@@ -154,7 +154,9 @@ impl Core {
         let mut files = Vec::new();
         let mut turns = BTreeSet::new();
         for (path, lines) in changed {
-            let (Some(committed), Some(ours)) = (repo.text_at(commit, &path), family.lines_at(&path, &at)) else {
+            let (Some(committed), Some(ours)) =
+                (repo.text_at(commit, &path), family.lines_at(&path, &at, &mut RepoBases::new(repo, self.store.blobs())))
+            else {
                 continue;
             };
             let ours: Vec<_> = ours.into_iter().map(|(text, id)| (text, id.and_then(|id| origins.of(id)))).collect();

@@ -7,7 +7,7 @@ use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use silt_checkout::{Bridge, DiskAction, DiskContent, DiskEntry, DiskFile};
 use silt_crdt::InodeId;
 use silt_git::{ListedFile, Repo};
-use silt_log::{Author, BaseText, ConvOp, Delta, GitOp, Hide, Op, ThreadState, ThreadView};
+use silt_log::{Author, Base, BaseText, ConvOp, Delta, GitOp, Hide, Op, ThreadState, ThreadView};
 use silt_proto::{Listing, Visibility};
 use silt_redact::Redactor;
 use silt_store::{CheckoutId, CheckoutRecord, SearchRow, SessionRead, SessionRecord, Store, ThreadRecord};
@@ -434,12 +434,29 @@ struct RenameWait {
     at: Instant,
 }
 
-/// Reads git blobs for lazily imported files.
-pub(crate) struct RepoBases<'a>(pub(crate) &'a Repo);
+/// Reads the bases of files held by reference: git's objects for lazily
+/// imported files, and text bases from the blob store (ADR 0146).
+pub(crate) struct RepoBases<'a> {
+    repo: Option<&'a Repo>,
+    blobs: &'a silt_store::BlobStore,
+}
+
+impl<'a> RepoBases<'a> {
+    pub(crate) fn new(repo: &'a Repo, blobs: &'a silt_store::BlobStore) -> Self {
+        Self { repo: Some(repo), blobs }
+    }
+
+    pub(crate) fn maybe(repo: Option<&'a Repo>, blobs: &'a silt_store::BlobStore) -> Self {
+        Self { repo, blobs }
+    }
+}
 
 impl BaseText for RepoBases<'_> {
-    fn text(&mut self, oid: GitOid) -> Option<String> {
-        let bytes = self.0.blob(oid).ok()?;
+    fn text(&mut self, base: Base) -> Option<String> {
+        let bytes = match base {
+            Base::Git(oid) => self.repo?.blob(oid).ok()?,
+            Base::Blob(hash) => return String::from_utf8(self.blobs.read(hash).ok()?).ok(),
+        };
         if bytes.contains(&0) {
             return None;
         }
@@ -2118,7 +2135,15 @@ impl Core {
             let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
             // A move that can't be recorded is recorded as a delete and a
             // new file instead, by `ingest_files`.
-            let renamed = checkout.bridge.rename(family, &mut RepoBases(&checkout.repo), from, to, &disk_file, &author, now_ms());
+            let renamed = checkout.bridge.rename(
+                family,
+                &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+                from,
+                to,
+                &disk_file,
+                &author,
+                now_ms(),
+            );
             let ingested = match renamed {
                 Ok(Some(ingested)) => ingested,
                 Ok(None) => continue,
@@ -2336,7 +2361,14 @@ impl Core {
         let author = self.author_for(checkout_id);
         let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
         let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
-        let ingested = checkout.bridge.ingest(family, &mut RepoBases(&checkout.repo), path, disk_file, &author, now_ms())?;
+        let ingested = checkout.bridge.ingest(
+            family,
+            &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+            path,
+            disk_file,
+            &author,
+            now_ms(),
+        )?;
         if !ingested.deltas.is_empty() {
             batch.touched.push(path.to_owned());
         }
@@ -2441,7 +2473,7 @@ impl Core {
             let inodes: Vec<InodeId> =
                 deltas.iter().filter(|delta| !checkout.bridge.is_own(delta)).filter_map(touched_inode).collect();
             let family = &self.families[&family_id];
-            let actions = checkout.bridge.reconcile(family, &mut RepoBases(&checkout.repo), inodes);
+            let actions = checkout.bridge.reconcile(family, &mut RepoBases::new(&checkout.repo, self.store.blobs()), inodes);
             let again = self.perform(other, actions).await?;
             self.ingest_changed_meanwhile(other, again).await?;
         }
@@ -2671,7 +2703,13 @@ impl Core {
         let Some(family) = self.families.get_mut(&family_id) else {
             return Ok(());
         };
-        let forgotten = checkout.bridge.forget(family, &mut RepoBases(&checkout.repo), &ignored, &author, now_ms())?;
+        let forgotten = checkout.bridge.forget(
+            family,
+            &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+            &ignored,
+            &author,
+            now_ms(),
+        )?;
         if forgotten.paths.is_empty() {
             return Ok(());
         }

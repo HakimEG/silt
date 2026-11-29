@@ -39,11 +39,11 @@ impl Core {
         let mut replacement = Family::new();
         let mut kept = Vec::new();
         for (_, delta) in &fetched {
-            match replacement.apply(delta.clone(), &mut RepoBases(&repo)) {
+            match replacement.apply(delta.clone(), &mut RepoBases::new(&repo, self.store.blobs())) {
                 Ok(_) => kept.push(delta.clone()),
-                Err(LogError::MissingBase(oid)) => {
+                Err(LogError::MissingBase(base)) => {
                     return Err(CoreError::Invalid(format!(
-                        "the server's version needs git object {oid}, which this clone lacks; fetch origin and try again"
+                        "the server's version needs the {base}, which this machine lacks; fetch origin and try again"
                     )));
                 }
                 Err(error) => warn!(%error, id = %delta.span.first(), "skipping a delta from the server that can't apply here"),
