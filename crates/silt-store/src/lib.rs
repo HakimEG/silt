@@ -300,15 +300,29 @@ pub fn checkpoint_in_background(pool: SqlitePool) {
                 if seen.replace(version) != Some(version) {
                     copied = false;
                 } else if !copied {
-                    copied = sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
-                        .fetch_one(&mut connection)
-                        .await
-                        .is_ok_and(|(busy, _, _)| busy == 0);
+                    copied = copy_then_empty(&mut connection).await;
                 }
             }
             tokio::time::sleep(if copied { CHECKPOINT_IDLE } else { CHECKPOINT_BUSY }).await;
         }
     });
+}
+
+/// Whether the WAL was copied into the database and emptied. TRUNCATE holds
+/// the writers' lock while it copies, so PASSIVE copies first, leaving it
+/// only the emptying to do.
+async fn copy_then_empty(connection: &mut sqlx::SqliteConnection) -> bool {
+    // Pragmas, which sqlx's macros can't describe. Each answers whether it
+    // was kept from finishing, the WAL's frames, and those copied.
+    let checkpoint = async |connection: &mut sqlx::SqliteConnection, pragma: &'static str| {
+        sqlx::query_as::<_, (i64, i64, i64)>(pragma).fetch_one(connection).await.ok()
+    };
+    match checkpoint(&mut *connection, "PRAGMA wal_checkpoint(PASSIVE)").await {
+        Some((0, frames, copied)) if frames == copied => {
+            checkpoint(connection, "PRAGMA wal_checkpoint(TRUNCATE)").await.is_some_and(|(busy, _, _)| busy == 0)
+        }
+        _ => false,
+    }
 }
 
 /// Plain chunks compressed in one transaction while compacting.
