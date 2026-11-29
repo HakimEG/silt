@@ -30,13 +30,15 @@ How they're used:
 
 **A snapshot's new states and the snapshot are written in one transaction,** the states as multi-row inserts. A crash leaves both or neither, so a snapshot never names a state that wasn't stored; that is stronger than the order `files/` relied on. A state stored again only has its time renewed, which the sweep reads as `files/` read a file's modification time.
 
-**States are read through a connection of their own,** synchronously: a family reads a state where it uses the file, which may be on a runtime's thread, where waiting on sqlx's pool can't be done. `rusqlite`, already in the workspace and linking the same SQLite, opens `silt.sqlite` read-only once, and reads by hash. WAL lets it read while the pool writes.
+**States are read through a connection of their own,** synchronously: a family reads a state where it uses the file, which may be on a runtime's thread, where waiting on sqlx's pool can't be done. `rusqlite`, already in the workspace and linking the same SQLite, opens `silt.sqlite` read-only once, with the pool's busy timeout, and reads by hash. WAL lets it read while the pool writes. There is one SQLite in the process, as both crates link the same `libsqlite3-sys`: two copies on one WAL file could corrupt it.
 
 **Stored raw.** zstd saves nothing on rows this size, and SQLite has no per-row block to round up to. A state that grows large, as one with a long history of contents might, is still one row; SQLite keeps what passes a page in overflow pages.
 
 **The sweep deletes rows**, in the same cases as before: named by no snapshot and no family loaded here, and written over an hour ago. The space is SQLite's to reuse, and `silt daemon compact` gives it back to the disk.
 
 **An existing `files/` is read as a fallback and moved in.** A state not in the table is looked for in `files/` as before, so a store from an earlier build reads its snapshots straight away. The daemon, in the background once it starts, copies every state in `files/` into the table, keeping its modification time as its written time, then removes the directory. Copying is idempotent, so one cut short starts again at the next start. Hooks never write to `files/` any more.
+
+**Other small objects can follow.** Blobs of a few hundred bytes cost a block each too, as text bases do (#396). The table's shape, rows by hash with their bytes and when they were written, and its reader, inserts and sweep fit them as they are: they can take a table of the same shape beside this one, or this one with a kind, without another design.
 
 ### Rejected
 - **Packfiles of states with an index,** as git packs objects. As small, but they need their own index loaded or searched, their own compaction as packs fill with dead states, and a lock or one pack per writer when a hook and the daemon snapshot at once. SQLite already does each.
