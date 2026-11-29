@@ -2305,7 +2305,7 @@ impl Core {
                 }
             };
             let staged = match scan {
-                Ok(scan) => self.stage(checkout_id, &path, entry, scan, &mut batch).await,
+                Ok((scan, stored)) => self.stage(checkout_id, &path, entry, scan, stored, &mut batch).await,
                 Err(error) => Err(error.into()),
             };
             if let Err(error) = staged {
@@ -2321,13 +2321,15 @@ impl Core {
     }
 
     /// Applies what was read of one file to the family in memory, adding the
-    /// deltas to `batch` for [`Self::flush`] to store.
+    /// deltas to `batch` for [`Self::flush`] to store. `stored` is the text
+    /// base already stored as the file was read.
     async fn stage(
         &mut self,
         checkout_id: CheckoutId,
         path: &str,
         entry: Option<DiskEntry>,
         scan: Scan,
+        stored: Option<BlobHash>,
         batch: &mut Captured,
     ) -> Result<(), CoreError> {
         let checkout = self.checkout(checkout_id)?;
@@ -2375,7 +2377,7 @@ impl Core {
         batch.paths.push(path.to_owned());
         batch.deltas.extend(ingested.deltas);
         batch.actions.extend(ingested.actions);
-        batch.bases.extend(ingested.bases);
+        batch.bases.extend(ingested.bases.into_iter().filter(|base| Some(base.hash) != stored));
         Ok(())
     }
 
@@ -2409,9 +2411,10 @@ impl Core {
     }
 
     /// Stores the text bases a batch's deltas name, before the deltas, so
-    /// no stored delta names a base this machine lacks. A base found again,
-    /// as by a second thread in the same folder, is only kept fresh, so a
-    /// sweep running meanwhile leaves it.
+    /// no stored delta names a base this machine lacks. Most were stored as
+    /// their files were read; those, and a base found again, as by a second
+    /// thread in the same folder, are only kept fresh, so a sweep running
+    /// meanwhile leaves them.
     async fn store_bases(&self, bases: Vec<TextBase>) -> Result<(), CoreError> {
         let texts = bases.into_iter().map(|base| base.text.into_bytes()).collect();
         Ok(self.store.blobs().put_all(texts).await?)
@@ -3506,22 +3509,35 @@ fn on_blocking_threads<T: Send + 'static>(
 
 /// What capture finds at `path`, on a blocking thread: a file of the same
 /// size and modification time as recorded is unchanged, without reading
-/// it, which a rescan would do for every file.
+/// it, which a rescan would do for every file. With it, the text base it
+/// stored, if it stored one.
 fn look(
     root: &Path,
     path: &str,
     entry: Option<&DiskEntry>,
     git: Option<GitOid>,
     blobs: &silt_store::BlobStore,
-) -> std::io::Result<Scan> {
+) -> std::io::Result<(Scan, Option<BlobHash>)> {
     if let (Some(entry), Some((size, mtime_ns, _))) = (entry, disk::stat(root, path).ok().flatten())
         && entry.size == size
         && entry.mtime_ns == mtime_ns
         && settled(mtime_ns, now_ms())
     {
-        return Ok(Scan::Known { size, mtime_ns });
+        return Ok((Scan::Known { size, mtime_ns }, None));
     }
-    disk::scan(root, path, entry.map(|entry| entry.hash), git, blobs)
+    let scan = disk::scan(root, path, entry.map(|entry| entry.hash), git, blobs)?;
+    // Text git doesn't track, new to this checkout, becomes a text base: it's
+    // stored here, off the core, as a binary is, rather than when its batch
+    // is stored (ADR 0146). One a clean filter changes is left to the batch.
+    if entry.is_none()
+        && git.is_none()
+        && let Scan::Found(Scanned { body: Body::Text(text), .. }) = &scan
+        && !text.is_empty()
+    {
+        let stored = blobs.put_blocking(text)?;
+        return Ok((scan, Some(stored)));
+    }
+    Ok((scan, None))
 }
 
 /// Files staged at most, and text bytes, before a batch is stored.

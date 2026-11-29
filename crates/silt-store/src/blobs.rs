@@ -114,24 +114,38 @@ impl BlobStore {
         put_reader(&self.root, self.durable, reader)
     }
 
-    /// Stores each of `blobs` as [`Self::put_reader`] does, several at once:
-    /// each is synced on its own, and syncs running together are committed
-    /// together, so a batch of 2,000 small blobs takes a tenth of a second
+    /// Stores `bytes` as [`Self::put`] does, for a caller already on a
+    /// blocking thread: a blob already stored is only made fresh again.
+    pub fn put_blocking(&self, bytes: &[u8]) -> io::Result<BlobHash> {
+        let hash = Self::hash(bytes);
+        match touch(&self.path(hash)) {
+            Ok(()) => Ok(hash),
+            // Not stored, or a sweep removed it just now.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                put_reader(&self.root, self.durable, bytes).map(|(hash, _)| hash)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Stores each of `blobs` as [`Self::put_blocking`] does, several at
+    /// once: each new one is synced on its own, and syncs running together
+    /// are committed together, so 2,000 small blobs take a tenth of a second
     /// rather than ten.
     pub async fn put_all(&self, blobs: Vec<Vec<u8>>) -> io::Result<()> {
         const AT_ONCE: usize = 16;
         if blobs.is_empty() {
             return Ok(());
         }
-        let (root, durable) = (self.root.clone(), self.durable);
+        let store = self.clone();
         tokio::task::spawn_blocking(move || {
             let share = blobs.len().div_ceil(AT_ONCE);
             std::thread::scope(|scope| {
                 let workers: Vec<_> = blobs
                     .chunks(share)
                     .map(|some| {
-                        let root = &root;
-                        scope.spawn(move || some.iter().try_for_each(|bytes| put_reader(root, durable, &bytes[..]).map(drop)))
+                        let store = &store;
+                        scope.spawn(move || some.iter().try_for_each(|bytes| store.put_blocking(bytes).map(drop)))
                     })
                     .collect();
                 workers.into_iter().try_for_each(|worker| worker.join().map_err(|_| io::Error::other("a blob write panicked"))?)
