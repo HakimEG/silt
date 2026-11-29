@@ -42,7 +42,10 @@ impl Core {
             let current = change.old_path.as_deref().map(|path| disk::stat(root, path)).transpose()?.flatten();
             if let Some(new_path) = &change.new_path {
                 let view = change.inode.and_then(|inode| self.families[&family_id].file_at(inode, &then));
-                let bytes = self.worktree_bytes(family_id, root, new_path, view).await?;
+                // An unrecorded file's bytes then were never read, so it's left as it is now (ADR 0146).
+                let Some(bytes) = self.worktree_bytes(family_id, root, new_path, view).await? else {
+                    continue;
+                };
                 let executable = current.is_some_and(|(_, _, executable)| executable);
                 disk::replace(root, new_path, &mut bytes.as_slice(), executable, |_| true)?;
                 touched.push(new_path.clone());
@@ -55,23 +58,26 @@ impl Core {
         Ok(touched)
     }
 
-    /// A file's content as the checkout at `root` holds it on disk.
+    /// A file's content as the checkout at `root` holds it on disk: none for
+    /// one never recorded.
     async fn worktree_bytes(
         &self,
         family_id: FamilyId,
         root: &Path,
         path: &str,
         view: Option<FileView>,
-    ) -> Result<Vec<u8>, CoreError> {
+    ) -> Result<Option<Vec<u8>>, CoreError> {
         // Any checkout at `root` reads git the same way, whichever thread's.
         let checkout = self.checkouts.values().find(|checkout| checkout.record.path == root).expect("checked out above");
         let repo = &checkout.repo;
-        Ok(match view {
+        Ok(Some(match view {
             Some(FileView::Text(text)) => repo.filters()?.to_worktree(path, text.as_bytes())?,
             Some(FileView::GitText(oid)) => repo.filters()?.to_worktree(path, &repo.blob(oid)?)?,
+            Some(FileView::TextBlob(hash)) => repo.filters()?.to_worktree(path, &self.blob(family_id, hash).await?)?,
             Some(FileView::Blob(hash)) => self.blob(family_id, hash).await?,
+            Some(FileView::Unrecorded { .. }) => return Ok(None),
             None => Vec::new(),
-        })
+        }))
     }
 }
 

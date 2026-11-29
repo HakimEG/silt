@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use proptest::prelude::*;
 use silt_crdt::{InodeId, InodeKind, Parent, TextOp};
 use silt_log::{Author, Content, ConvOp, Delta, Family, Op};
-use silt_types::{ActorId, DeltaId, DeltaSpan, Frontier, GitOid, Lamport, ThreadId};
+use silt_types::{ActorId, BlobHash, DeltaId, DeltaSpan, Frontier, GitOid, Lamport, ThreadId};
 
 const THREADS: [ThreadId; 2] = [ThreadId(7), ThreadId(8)];
 const NAMES: [&str; 9] = ["a", "b", "src", ".git", ".GIT", "..", "x/y", "", "café"];
@@ -33,7 +33,7 @@ enum Parents {
 
 #[derive(Debug, Clone)]
 enum OpChoice {
-    Create { dir: bool, parent: Option<usize>, name: usize, git: bool },
+    Create { dir: bool, parent: Option<usize>, name: usize, content: u8 },
     Move { inode: usize, parent: Option<usize>, name: usize },
     Delete { inode: usize },
     Insert { inode: usize, pos: usize, text: String },
@@ -59,8 +59,8 @@ fn step() -> impl Strategy<Value = Step> {
     // Mostly names that are allowed, so families grow deep enough to matter.
     let name = || prop_oneof![6 => 0..3usize, 1 => 3..NAMES.len()];
     let op = prop_oneof![
-        3 => (any::<bool>(), proptest::option::of(any::<usize>()), name(), any::<bool>())
-            .prop_map(|(dir, parent, name, git)| OpChoice::Create { dir, parent, name, git }),
+        3 => (any::<bool>(), proptest::option::of(any::<usize>()), name(), 0..4u8)
+            .prop_map(|(dir, parent, name, content)| OpChoice::Create { dir, parent, name, content }),
         2 => (any::<usize>(), proptest::option::of(any::<usize>()), name())
             .prop_map(|(inode, parent, name)| OpChoice::Move { inode, parent, name }),
         1 => any::<usize>().prop_map(|inode| OpChoice::Delete { inode }),
@@ -97,11 +97,16 @@ fn delta(family: &Family, taken: &[DeltaId], inodes: &[DeltaId], step: &Step) ->
         Some(index) => Parent::Dir(inode(*index)),
     };
     let op = match &step.op {
-        OpChoice::Create { dir, parent: at, name, git } => Op::Create {
+        OpChoice::Create { dir, parent: at, name, content } => Op::Create {
             kind: if *dir { InodeKind::Dir } else { InodeKind::File },
             parent: parent(at),
             name: NAMES[*name].to_owned(),
-            content: if *git { Content::GitText(GitOid([1; 20])) } else { Content::Empty },
+            content: match content {
+                0 => Content::Empty,
+                1 => Content::GitText(GitOid([1; 20])),
+                2 => Content::TextBlob(BlobHash([2; 32])),
+                _ => Content::Unrecorded { size: 1 << 40 },
+            },
             executable: false,
         },
         OpChoice::Move { inode: moved, parent: at, name } => {
@@ -139,8 +144,11 @@ fn state(family: &Family) -> (Vec<(String, InodeId)>, Vec<String>) {
     (paths, files)
 }
 
-fn bases() -> HashMap<GitOid, String> {
-    HashMap::from([(GitOid([1; 20]), "fn main() {}\n".to_owned())])
+fn bases() -> HashMap<silt_log::Base, String> {
+    HashMap::from([
+        (silt_log::Base::Git(GitOid([1; 20])), "fn main() {}\n".to_owned()),
+        (silt_log::Base::Blob(BlobHash([2; 32])), "base\ntext\n".to_owned()),
+    ])
 }
 
 proptest! {
