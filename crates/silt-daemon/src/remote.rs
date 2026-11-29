@@ -515,9 +515,16 @@ impl Remote {
         Ok(checked(response).await?.json().await?)
     }
 
-    pub async fn put_blob(&self, hash: BlobHash, bytes: Vec<u8>) -> Result<(), RemoteError> {
-        let response =
-            self.request(reqwest::Method::PUT, &format!("/v1/blobs/{hash}")).timeout(BLOB_TIMEOUT).body(bytes).send().await?;
+    /// Sends a small blob whole, streamed from the file at `path`.
+    async fn put_blob(&self, hash: BlobHash, path: &Path, size: u64) -> Result<(), RemoteError> {
+        let file = tokio::fs::File::open(path).await?;
+        let response = self
+            .request(reqwest::Method::PUT, &format!("/v1/blobs/{hash}"))
+            .timeout(BLOB_TIMEOUT)
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(reqwest::Body::from(file))
+            .send()
+            .await?;
         checked(response).await?;
         Ok(())
     }
@@ -533,29 +540,33 @@ impl Remote {
         Ok(checked(response).await?.json().await?)
     }
 
-    /// Sends the stored blob at `path`: whole when small, else in chunks,
-    /// going on from what the server has (ADR 0121). Nothing holds it whole.
+    /// Sends the stored blob at `path` unless the server has it: whole when
+    /// small, else in chunks, going on from what the server has (ADR 0121).
+    /// Nothing holds it whole.
     pub async fn upload_blob(&self, hash: BlobHash, path: &Path) -> Result<(), RemoteError> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         let size = tokio::fs::metadata(path).await?.len();
-        if size <= silt_proto::BLOB_CHUNK {
-            return self.put_blob(hash, tokio::fs::read(path).await?).await;
-        }
         let mut state = self.blob_state(hash).await?;
+        if state.stored {
+            return Ok(());
+        }
+        if size <= silt_proto::BLOB_CHUNK {
+            return self.put_blob(hash, path, size).await;
+        }
         let mut restarted = false;
         let mut file = tokio::fs::File::open(path).await?;
-        let mut chunk = Vec::with_capacity(silt_proto::BLOB_CHUNK as usize);
+        let mut chunk = Vec::new();
         while !state.stored {
             let offset = state.received;
             file.seek(std::io::SeekFrom::Start(offset)).await?;
-            chunk.clear();
+            chunk.reserve(silt_proto::BLOB_CHUNK as usize);
             (&mut file).take(silt_proto::BLOB_CHUNK).read_to_end(&mut chunk).await?;
             let query = silt_proto::ChunkQuery { offset, size };
             let response = self
                 .request(reqwest::Method::PUT, &format!("/v1/blobs/{hash}/chunks"))
                 .query(&query)
                 .timeout(BLOB_TIMEOUT)
-                .body(chunk.clone())
+                .body(std::mem::take(&mut chunk))
                 .send()
                 .await?;
             match response.status() {
