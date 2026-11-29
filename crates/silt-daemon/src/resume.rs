@@ -112,7 +112,10 @@ impl Core {
             )));
         }
         let cwd = CanonicalCwd::new(cwd)?;
-        let repo = match Repo::discover(&cwd) {
+        // Continued from inside a managed checkout, the thread's own goes in
+        // the clone that one came from, never inside it.
+        let discover = if here { Repo::discover } else { Repo::discover_clone };
+        let repo = match discover(&cwd) {
             // A thread of a folder without git goes on in that folder here,
             // recorded the same way (ADR 0147).
             Err(silt_git::GitError::NotARepository { .. })

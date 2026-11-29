@@ -6,7 +6,7 @@ This is the system as it is built, for people working on Silt and for agents sta
 - **Thread:** one line of work, its code and its conversation, usually one agent session.
 - **Family:** a thread and every fork of it. A family shares one log, one causal graph of deltas, so forks, pulls and merges are operations within it ([ADR 0008](adr/0008-local-capture-architecture.md), [ADR 0010](adr/0010-forks-pulls-and-merge-requests.md)).
 - **Delta:** one entry of the log: a span of ids, its parents, its author and time, and an operation. The operations cover the file tree, a file's text, binary content, the conversation, git commits, forks and merges, merge requests and comments.
-- **Checkout:** a thread's files on disk. It's either a managed checkout under `<repo>/.silt/checkouts/<thread>`, sharing the clone's objects, or the clone itself with `--here` ([ADR 0002](adr/0002-git-strategy.md)).
+- **Checkout:** a thread's files on disk. It's either a managed checkout under `<repo>/.silt/checkouts/<thread>`, sharing the clone's objects, or the clone itself with `--here` ([ADR 0002](adr/0002-git-strategy.md)). A managed checkout is never taken for a clone: a session started in one is a thread of the clone it came from, and none is made inside another.
 - **Lease:** which device works in a thread right now. Only one does; the others fork ([ADR 0009](adr/0009-sync-and-handoff.md)).
 - **Home:** the one server a family syncs with, or this machine only ([ADR 0032](adr/0032-several-servers-and-local-projects.md)).
 - **Workspace:** a set of projects with one server (or none), defaults for new threads, and rules for agents started in it, some of them set by an org ([ADR 0065](adr/0065-workspaces.md)).

@@ -246,20 +246,25 @@ pub fn project_root(cwd: &Path) -> Option<PathBuf> {
 }
 
 /// The clone a managed checkout at or above `cwd` was made from: its git dir
-/// is `<clone>/.git/silt/clones/<id>.git`, as `silt_git` makes it. `None` for
-/// any other folder, a clone or a worktree included.
+/// is `<clone>/.git/silt/clones/<id>.git`, as `silt_git` makes it, or for a
+/// checkout made in a checkout, that checkout's git dir's. `None` for any
+/// other folder, a clone or a worktree included.
 pub fn managed_clone(cwd: &Path) -> Option<PathBuf> {
     let dot_git = cwd.ancestors().map(|dir| dir.join(".git")).find(|path| path.exists())?;
     let pointer = std::fs::read_to_string(&dot_git).ok()?;
     let git_dir = PathBuf::from(pointer.trim().strip_prefix("gitdir:")?.trim());
     let git_dir = if git_dir.is_absolute() { git_dir } else { dot_git.parent()?.join(git_dir) };
+    let mut common = managed_source(&git_dir)?;
+    while let Some(source) = managed_source(common) {
+        common = source;
+    }
+    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf)).flatten()
+}
+
+fn managed_source(git_dir: &Path) -> Option<&Path> {
     let clones = git_dir.parent()?;
     let silt = clones.parent()?;
-    if git_dir.extension()? != "git" || clones.file_name()? != "clones" || silt.file_name()? != "silt" {
-        return None;
-    }
-    let common = silt.parent()?;
-    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf)).flatten()
+    (git_dir.extension()? == "git" && clones.file_name()? == "clones" && silt.file_name()? == "silt").then_some(silt.parent()?)
 }
 
 /// What a workspace's rules hold an agent to, passed as the agent's own
