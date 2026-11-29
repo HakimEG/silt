@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, executable, version)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?)\n             ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode, hash = excluded.hash,\n                 size = excluded.size, mtime_ns = excluded.mtime_ns, executable = excluded.executable,\n                 version = excluded.version",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "c3fc412f35526dd027a28ed61b53126f3bfb8f4cc4f595d4b66b60e10ec15d91"
+}

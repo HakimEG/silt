@@ -117,15 +117,42 @@ fn a_thread_continues_on_another_machine() {
 
 #[test]
 fn a_large_file_uploads_after_the_conversation_and_reaches_the_other_machine_once_it_arrives() {
+    // Not text, and larger than the 8 MiB a blob goes whole up to; zstd
+    // can't make it smaller, so it's kept raw.
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let large: Vec<u8> = (0..9 * 1024 * 1024 + 7u32)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as u8
+        })
+        .collect();
+    large_file_reaches_the_other_machine(&large, false);
+}
+
+#[test]
+fn a_large_compressed_file_uploads_and_arrives_as_its_raw_bytes() {
+    // Not text either, but zstd makes it much smaller: kept compressed on
+    // both machines, and sent and read back raw (ADR 0149).
+    let large: Vec<u8> = (0..9 * 1024 * 1024 + 7u32).map(|i| if i % 64 < 8 { 0 } else { (i / 4096) as u8 }).collect();
+    large_file_reaches_the_other_machine(&large, true);
+}
+
+/// Whether blob `bytes` is kept compressed in `machine`'s store.
+fn kept_compressed(machine: &Machine, bytes: &[u8]) -> bool {
+    let hex = blake3::hash(bytes).to_hex().to_string();
+    machine.silt_home.join("blobs").join(&hex[..2]).join(format!("{}.zst", &hex[2..])).is_file()
+}
+
+fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
     let world = world();
     let (laptop, home) = (&world.laptop, &world.home);
     // The laptop's large files wait while this is there (ADR 0121).
     let hold = laptop.silt_home.join("hold-uploads");
     fs::write(&hold, "").expect("hold");
-    // Not text, and larger than the 8 MiB a blob goes whole up to.
-    let large: Vec<u8> = (0..9 * 1024 * 1024 + 7u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
     assert!(large.contains(&0));
-    fs::write(laptop.repo.join("assets.bin"), &large).expect("write");
+    fs::write(laptop.repo.join("assets.bin"), large).expect("write");
     laptop.silt(&["claude"]);
     let thread = thread_of(laptop);
 
@@ -134,6 +161,7 @@ fn a_large_file_uploads_after_the_conversation_and_reaches_the_other_machine_onc
         "the conversation doesn't wait for the file: {}",
         home.stdout(&["log"])
     );
+    assert_eq!(kept_compressed(laptop, large), compressed, "kept compressed only when that saves space");
     let resumed = home.silt(&["resume", &thread]);
     let checkout = checkout_from(&resumed.stderr);
     assert_eq!(
@@ -149,6 +177,7 @@ fn a_large_file_uploads_after_the_conversation_and_reaches_the_other_machine_onc
         "the file is written once it arrives: {}",
         home.daemon_log()
     );
+    assert_eq!(kept_compressed(home, large), compressed, "kept on the other machine as it was here");
 }
 
 #[test]
@@ -350,6 +379,19 @@ fn replica_family(machine: &Machine, thread: &str) -> silt_log::Family {
 
 #[test]
 fn an_edit_pulled_without_its_text_base_fetches_it_and_writes_the_file_as_text() {
+    edit_on_a_fetched_text_base(b"base line\n".to_vec(), false);
+}
+
+#[test]
+fn a_large_text_base_is_kept_compressed_and_read_back_as_its_text() {
+    let base: String = (0..20_000).map(|line| format!("base line {line}\n")).collect();
+    edit_on_a_fetched_text_base(base.into_bytes(), true);
+}
+
+/// An edit on a text base only the laptop holds, raw as a store kept every
+/// blob before compression: the home machine fetches the base, kept
+/// compressed there when that saves space (ADR 0149), and writes the file.
+fn edit_on_a_fetched_text_base(base: Vec<u8>, compressed: bool) {
     use base64::Engine as _;
     use silt_log::{Author, Content, Op};
 
@@ -362,7 +404,7 @@ fn an_edit_pulled_without_its_text_base_fetches_it_and_writes_the_file_as_text()
 
     // Nothing records a text base yet (ADR 0146), so the laptop's browser
     // adds one, kept in the laptop's blob store as capture would.
-    let base = b"base line\n";
+    let base = &base[..];
     let hash = silt_types::BlobHash(*blake3::hash(base).as_bytes());
     let hex = hash.to_string();
     let stored = laptop.silt_home.join("blobs").join(&hex[..2]).join(&hex[2..]);
@@ -396,12 +438,14 @@ fn an_edit_pulled_without_its_text_base_fetches_it_and_writes_the_file_as_text()
     laptop.web("POST", &format!("/api/threads/{id}/replica"), Some(serde_json::json!({ "deltas": encoded })));
 
     let notes = checkout.join("notes.txt");
+    let expected = format!("edited\n{}", String::from_utf8_lossy(base));
     assert!(
-        eventually(|| fs::read_to_string(&notes).is_ok_and(|text| text == "edited\nbase line\n")),
+        eventually(|| fs::read_to_string(&notes).is_ok_and(|text| text == expected)),
         "the home machine fetched the base and wrote the file as text: {:?}\n{}",
-        fs::read_to_string(&notes),
+        fs::read_to_string(&notes).map(|text| text.len()),
         home.daemon_log()
     );
+    assert_eq!(kept_compressed(home, base), compressed, "the base is kept compressed only when that saves space");
 
     // A base the server doesn't have yet: the laptop lacks it too, so its
     // push can't send it.

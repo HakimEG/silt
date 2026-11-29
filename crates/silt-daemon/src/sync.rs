@@ -715,28 +715,28 @@ impl Core {
         Ok(bytes)
     }
 
-    /// Where a checkout write finds blob `hash`: stored here, or fetched now
-    /// when the server has it whole and it's small. `None` when it's large
-    /// or not on the server yet; the write then waits for it
+    /// Whether a checkout write finds blob `hash` here: stored, or fetched
+    /// now when the server has it whole and it's small. `false` when it's
+    /// large or not on the server yet; the write then waits for it
     /// ([`Self::wait_for_blob`]).
-    pub(crate) async fn local_blob(&self, family: FamilyId, hash: BlobHash) -> Result<Option<std::path::PathBuf>, CoreError> {
-        if let Some(path) = self.store.blobs().file(hash) {
-            return Ok(Some(path));
+    pub(crate) async fn local_blob(&self, family: FamilyId, hash: BlobHash) -> Result<bool, CoreError> {
+        if self.store.blobs().contains(hash) {
+            return Ok(true);
         }
         let remote = self.remote_of(family).ok_or_else(|| CoreError::Invalid(format!("blob {hash} is missing")))?;
         let state = match remote.blob_state(hash).await {
             Ok(state) => state,
             Err(error) => {
                 warn!(%hash, %error, "could not ask the server for a file; trying again shortly");
-                return Ok(None);
+                return Ok(false);
             }
         };
         if !state.stored || state.size.is_none_or(|size| size > silt_proto::BLOB_CHUNK) {
-            return Ok(None);
+            return Ok(false);
         }
         let bytes = remote.get_blob(hash).await.map_err(|source| CoreError::Server { doing: "fetch a file", source })?;
         self.store.blobs().put(&bytes).await?;
-        Ok(self.store.blobs().file(hash))
+        Ok(self.store.blobs().contains(hash))
     }
 
     /// Notes that a checkout's file waits for blob `hash`, and starts
@@ -839,7 +839,7 @@ struct Parked {
 /// Streams blob `hash` from the server into the store, going on from what
 /// an earlier try left. `false` when the server doesn't have it whole yet.
 async fn fetch_blob(remote: &Remote, store: &Store, downloads: &std::path::Path, hash: BlobHash) -> Result<bool, RemoteError> {
-    if store.blobs().file(hash).is_some() {
+    if store.blobs().contains(hash) {
         return Ok(true);
     }
     if !remote.blob_state(hash).await?.stored {
@@ -968,9 +968,7 @@ fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<Blo
             continue;
         };
         let deferrable = matches!(delta.op, Op::Create { .. } | Op::SetContent { .. } | Op::Conv(ConvOp::Attachment { .. }));
-        let large = || {
-            blobs.file(hash).and_then(|path| std::fs::metadata(path).ok()).is_some_and(|meta| meta.len() > silt_proto::BLOB_CHUNK)
-        };
+        let large = || blobs.size(hash).is_some_and(|size| size > silt_proto::BLOB_CHUNK);
         if deferrable && large() { after.push(hash) } else { before.push(hash) }
     }
     let mut seen = HashSet::new();
@@ -983,12 +981,12 @@ fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<Blo
 /// noted for the next try.
 pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, Remote)>) -> Result<(), String> {
     for (hash, remote) in waiting {
-        let Some(path) = store.blobs().file(hash) else {
+        let Ok(blob) = store.blobs().open(hash) else {
             // Erased since: nothing to send.
             let _ = store.blobs().uploaded(hash).await;
             continue;
         };
-        match remote.upload_blob(hash, &path).await {
+        match remote.upload_blob(hash, blob).await {
             Ok(()) => {
                 let _ = store.blobs().uploaded(hash).await;
             }
@@ -1017,10 +1015,10 @@ async fn upload_blobs(
         if uploaded.lock().expect("lock").contains(&hash) {
             continue;
         }
-        let Some(path) = store.blobs().file(hash) else {
+        let Ok(blob) = store.blobs().open(hash) else {
             continue;
         };
-        match remote.upload_blob(hash, &path).await {
+        match remote.upload_blob(hash, blob).await {
             // Over the server's cap: it stays here, and the deltas go, rather
             // than hold up everything after them (ADR 0121).
             Err(RemoteError::TooLarge(message)) => {

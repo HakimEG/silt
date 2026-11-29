@@ -530,11 +530,7 @@ async fn artifact_content(
     .ok_or_else(not_found)?;
     let hash: silt_types::BlobHash = blob.parse().map_err(|_| bad_request("invalid blob hash"))?;
     // A video or a large image is read by range from its blob (ADR 0121).
-    let large = server
-        .blobs()
-        .file(hash)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|meta| meta.len() > silt_proto::artifact::ARTIFACT_BYTES);
+    let large = server.blobs().size(hash).is_some_and(|size| size > silt_proto::artifact::ARTIFACT_BYTES);
     if large || silt_media::is_video(&media_type) {
         return Err(bad_request("this file is read by range from its blob, not whole"));
     }
@@ -560,16 +556,20 @@ async fn thread_blob(
     headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
     let hash = readable_blob(&server, &browser, &id, &blob).await?;
-    let path = server.blobs().file(hash).ok_or_else(not_found)?;
-    let (path, etag) = match query.preview {
+    let range = headers.get(axum::http::header::RANGE).and_then(|value| value.to_str().ok());
+    let open = || server.blobs().open(hash).map_err(|_| not_found());
+    match query.preview {
         Some(edge) if silt_media::PREVIEW_EDGES.contains(&edge) => {
-            (silt_media::serve::preview(&path, &server.previews_dir(), &blob, edge).await, format!("{blob}-{edge}"))
+            if let Some(preview) = silt_media::serve::preview(open()?, &server.previews_dir(), &blob, edge).await {
+                return Ok(silt_media::serve::file(&preview, &format!("{blob}-{edge}"), range, query.download.as_deref()).await);
+            }
         }
         Some(_) => return Err(bad_request("a preview is 960 or 2048 px")),
-        None => (path, blob),
-    };
-    let range = headers.get(axum::http::header::RANGE).and_then(|value| value.to_str().ok());
-    Ok(silt_media::serve::file(&path, &etag, range, query.download.as_deref()).await)
+        None => {}
+    }
+    let original = open()?;
+    let size = original.len();
+    Ok(silt_media::serve::source(original, size, &blob, range, query.download.as_deref()).await)
 }
 
 /// How much of a blob of the thread's has arrived, while another machine
@@ -581,9 +581,8 @@ async fn thread_blob_state(
 ) -> Result<Json<silt_proto::BlobState>, ApiError> {
     let hash = readable_blob(&server, &browser, &id, &blob).await?;
     let note = server.blob_note(hash).await;
-    if let Some(path) = server.blobs().file(hash) {
-        let size = tokio::fs::metadata(path).await.ok().map(|meta| meta.len());
-        return Ok(Json(note.state(true, size.unwrap_or_default(), size)));
+    if let Some(size) = server.blobs().size(hash) {
+        return Ok(Json(note.state(true, size, Some(size))));
     }
     let received = server.blobs().received_any(hash).await.map_err(|_| not_found())?;
     Ok(Json(note.state(false, received, None)))

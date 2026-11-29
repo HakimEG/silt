@@ -1,3 +1,4 @@
+mod blobs;
 mod capture;
 mod daemon;
 mod hook;
@@ -12,10 +13,10 @@ use exn::{Exn, ResultExt};
 
 use crate::BenchError;
 use crate::budgets::{
-    APP_HISTORY, APP_THREADS, CAPTURE_VIEW_WAIT, CHECKOUT_RESCAN, DAEMON_IDLE, DAEMON_READY, DAEMON_STARTUP, DOC_REPLAY,
-    FOLDER_DISK, FOLDER_MEMORY, FOLDER_START, FOLDER_VIEW, IMPORT_SESSION, Measured, PAGE_FOLD, RECORD_HOOK,
-    RECORD_HOOK_DAEMONLESS, RECORD_IMPORT, REPO_DISK, REPO_MEMORY, REPO_START, REPO_VIEW, SHEET_EVAL, STORE_SIZE, SYNC_PULL,
-    SYNC_PUSH,
+    APP_HISTORY, APP_THREADS, BLOB_RANGE, BLOB_READ, BLOB_SIZE, BLOB_STORE, CAPTURE_VIEW_WAIT, CHECKOUT_RESCAN, DAEMON_IDLE,
+    DAEMON_READY, DAEMON_STARTUP, DOC_REPLAY, FOLDER_DISK, FOLDER_MEMORY, FOLDER_START, FOLDER_VIEW, IMPORT_SESSION, Measured,
+    PAGE_FOLD, RECORD_HOOK, RECORD_HOOK_DAEMONLESS, RECORD_IMPORT, REPO_DISK, REPO_MEMORY, REPO_START, REPO_VIEW, SHEET_EVAL,
+    STORE_SIZE, SYNC_PULL, SYNC_PUSH,
 };
 use crate::fixtures::{Fixtures, TreeSize};
 
@@ -32,11 +33,21 @@ pub enum Scenario {
     LargeRepo,
     /// A new thread in a folder of large files with no commits.
     LargeFolder,
+    Blobs,
 }
 
 impl Scenario {
-    pub const ALL: [Self; 8] =
-        [Self::Hook, Self::Rescan, Self::Daemon, Self::Sync, Self::Pages, Self::Capture, Self::LargeRepo, Self::LargeFolder];
+    pub const ALL: [Self; 9] = [
+        Self::Hook,
+        Self::Rescan,
+        Self::Daemon,
+        Self::Sync,
+        Self::Pages,
+        Self::Capture,
+        Self::LargeRepo,
+        Self::LargeFolder,
+        Self::Blobs,
+    ];
 
     pub fn budgets(self) -> &'static [&'static str] {
         match self {
@@ -48,6 +59,7 @@ impl Scenario {
             Self::Capture => &[CAPTURE_VIEW_WAIT],
             Self::LargeRepo => &[REPO_START, REPO_MEMORY, REPO_DISK, REPO_VIEW],
             Self::LargeFolder => &[FOLDER_START, FOLDER_MEMORY, FOLDER_DISK, FOLDER_VIEW],
+            Self::Blobs => &[BLOB_SIZE, BLOB_STORE, BLOB_READ, BLOB_RANGE],
         }
     }
 
@@ -78,6 +90,10 @@ impl Scenario {
             Self::Capture => capture::measure(silt, root.path()).map(|wait| vec![(CAPTURE_VIEW_WAIT, wait)]),
             Self::LargeRepo => tree::repo(silt, root.path(), fixtures, trees),
             Self::LargeFolder => tree::folder(silt, root.path(), trees),
+            Self::Blobs => {
+                let transcript = fixtures.transcript().or_raise(|| BenchError("cannot write the transcript".into()))?;
+                blobs::measure(root.path(), &transcript)
+            }
         };
         if keep {
             eprintln!("silt-bench: kept {self:?} in {}", root.keep().display());
