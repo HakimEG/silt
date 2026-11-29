@@ -392,6 +392,8 @@ mod deferred {
         let view = family.thread_view(created.thread);
         let text = |path: &str| match family.file(view.paths()[path]) {
             Some(FileView::Text(text)) => text,
+            // New text is a base, however short (ADR 0152).
+            Some(FileView::TextBlob(hash)) => String::from_utf8(core.store.blobs().read(hash).expect("stored")).expect("text"),
             other => panic!("{path} is {other:?}"),
         };
         assert_eq!(text("edited.txt"), "edited by hand\n");
