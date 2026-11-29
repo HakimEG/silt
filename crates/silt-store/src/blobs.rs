@@ -137,6 +137,44 @@ impl BlobStore {
         put_reader(&self.root, self.durable, reader)
     }
 
+    /// Stores the open file `source`, found at `path`, as a copy-on-write
+    /// clone of it where it and the store share a volume that clones (ADR
+    /// 0146): its blocks are shared until the file changes. The clone is
+    /// hashed, not the file, so a file changed meanwhile stores what was
+    /// cloned, unless that isn't `expect`. `None` when it isn't cloned, for
+    /// the caller to copy it. It blocks.
+    pub fn put_clone(
+        &self,
+        source: &std::fs::File,
+        path: &Path,
+        expect: Option<BlobHash>,
+    ) -> io::Result<Option<(BlobHash, u64)>> {
+        put_clone(&self.root, self.durable, source, path, expect)
+    }
+
+    /// Writes blob `hash` to `to`, a new file, as a copy-on-write clone of
+    /// it, where it's kept raw, `to`'s folder is on the store's volume and
+    /// that volume clones; `false` when it isn't, for the caller to copy it
+    /// instead. A compressed blob's file isn't its bytes, so it's never
+    /// cloned out. It blocks.
+    pub fn clone_to(&self, hash: BlobHash, to: &Path) -> io::Result<bool> {
+        let Some(dir) = to.parent() else {
+            return Ok(false);
+        };
+        let Some((path, Form::Raw)) = stored(&self.root, hash) else {
+            return Ok(false);
+        };
+        if !silt_os::clones_between(dir, &self.root) {
+            return Ok(false);
+        }
+        let blob = match std::fs::File::open(path) {
+            Ok(blob) => blob,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        Ok(silt_os::clone_file(&blob, to).is_ok())
+    }
+
     /// How much of blob `hash` an upload by `owner` has sent so far.
     pub async fn received(&self, owner: &str, hash: BlobHash) -> io::Result<u64> {
         let path = self.partial(owner, hash)?;
@@ -677,6 +715,55 @@ fn put_reader(root: &Path, durable: bool, mut reader: impl io::Read) -> io::Resu
     stored
 }
 
+/// Clones `source` into the store, kept raw: only a blob kept as it is can
+/// share its blocks with the file it came from. A clone that compresses is
+/// packed from the clone instead, which, unlike the file, can't change.
+fn put_clone(
+    root: &Path,
+    durable: bool,
+    source: &std::fs::File,
+    path: &Path,
+    expect: Option<BlobHash>,
+) -> io::Result<Option<(BlobHash, u64)>> {
+    std::fs::create_dir_all(root)?;
+    if !silt_os::clones_between(path, root) {
+        return Ok(None);
+    }
+    let temporary = root.join(temporary_name());
+    // A clone that fails is only a copy not saved.
+    if silt_os::clone_file(source, &temporary).is_err() {
+        return Ok(None);
+    }
+    let stored = (|| {
+        let (hash, size) = hash_file(&temporary)?;
+        if expect.is_some_and(|expect| expect != hash) {
+            return Ok(None);
+        }
+        if fresh(root, hash)? {
+            return Ok(Some((hash, size)));
+        }
+        if compresses(std::fs::File::open(&temporary)?)? {
+            return put_reader(root, durable, std::fs::File::open(&temporary)?).map(Some);
+        }
+        if durable {
+            // Windows flushes a file only through a handle that may write to it.
+            std::fs::File::options().write(true).open(&temporary)?.sync_all()?;
+        }
+        let path = Form::Raw.path(root, hash);
+        let dir = path.parent().expect("blob paths have a parent");
+        std::fs::create_dir_all(dir)?;
+        std::fs::rename(&temporary, &path)?;
+        if durable {
+            silt_os::sync_dir(dir)?;
+        }
+        // Another writer may have kept it compressed meanwhile.
+        stored(root, hash);
+        Ok(Some((hash, size)))
+    })();
+    let _ = std::fs::remove_file(&temporary);
+    stored
+}
+
 /// Copies what `reader` gives into `file`, hashing it: compressed when its
 /// first frame compresses, else raw.
 fn copy_hashing(reader: &mut impl io::Read, file: &mut std::fs::File) -> io::Result<(BlobHash, u64, Form)> {
@@ -790,8 +877,11 @@ fn read_block(reader: &mut impl io::Read, block: &mut [u8]) -> io::Result<usize>
 }
 
 fn temporary_name() -> String {
+    // The clock alone can repeat between threads: macOS's counts microseconds.
+    static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-    format!(".{}-{unique}.tmp", std::process::id())
+    let taken = TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!(".{}-{unique}-{taken}.tmp", std::process::id())
 }
 
 fn list_blobs(root: &Path) -> io::Result<Vec<(BlobHash, SystemTime)>> {
@@ -820,6 +910,51 @@ fn list_blobs(root: &Path) -> io::Result<Vec<(BlobHash, SystemTime)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_names_never_repeat_across_threads() {
+        let names: Vec<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> =
+                (0..8).map(|_| scope.spawn(|| (0..2_000).map(|_| temporary_name()).collect::<Vec<_>>())).collect();
+            threads.into_iter().flat_map(|thread| thread.join().expect("joins")).collect()
+        });
+        let unique: std::collections::HashSet<&String> = names.iter().collect();
+        assert_eq!(unique.len(), names.len());
+    }
+
+    #[test]
+    fn blobs_stored_from_many_threads_at_once_are_all_kept() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path().join("blobs"));
+        // Half the same blob on every thread, half each thread's own.
+        let texts: Vec<Vec<u8>> = (0..16).map(|thread| format!("blob {}\n", thread % 2 * thread).into_bytes()).collect();
+        std::thread::scope(|scope| {
+            for text in &texts {
+                let blobs = &blobs;
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        blobs.put_reader(&text[..]).expect("stored");
+                    }
+                });
+            }
+        });
+        for text in &texts {
+            assert_eq!(blobs.read(BlobStore::hash(text)).expect("read"), *text);
+        }
+        let left: Vec<_> = walk(&dir.path().join("blobs")).into_iter().filter(|name| name.ends_with(".tmp")).collect();
+        assert!(left.is_empty(), "no temporary file is left behind: {left:?}");
+    }
+
+    fn walk(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|entry| {
+                if entry.path().is_dir() { walk(&entry.path()) } else { vec![entry.file_name().to_string_lossy().into_owned()] }
+            })
+            .collect()
+    }
 
     #[tokio::test]
     async fn a_file_is_stored_by_its_hash_and_taken_when_asked() {
@@ -910,6 +1045,72 @@ mod tests {
             let sparse = allocated(&Form::Raw.path(&dir.path().join("blobs"), hash)) < bytes.len() as u64;
             assert_eq!(sparse, keeps_holes, "zeros take no space where the file system keeps holes");
         }
+    }
+
+    fn temporaries(root: &Path) -> usize {
+        std::fs::read_dir(root)
+            .map_or(0, |entries| entries.flatten().filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp")).count())
+    }
+
+    #[test]
+    fn a_file_is_cloned_only_where_its_volume_clones() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path().join("blobs"));
+        let source = dir.path().join("asset.bin");
+        std::fs::write(&source, b"\x89PNG an image").expect("write");
+        let file = std::fs::File::open(&source).expect("opens");
+        let cloned = blobs.put_clone(&file, &source, None).expect("tries");
+        let clones = silt_os::clones_between(&source, &dir.path().join("blobs"));
+        assert_eq!(cloned.is_some(), clones, "a clone only where the volume clones");
+        assert_eq!(temporaries(&dir.path().join("blobs")), 0);
+        if !clones {
+            assert!(!blobs.contains(BlobStore::hash(b"\x89PNG an image")), "left for the caller to copy");
+        }
+    }
+
+    /// Run it with `SILT_TEST_CLONE_DIR` set to a folder on btrfs, XFS with
+    /// reflinks or APFS (see `silt-daemon`'s disk tests).
+    #[test]
+    #[ignore = "needs a volume with clones, named by SILT_TEST_CLONE_DIR"]
+    fn a_clone_is_stored_as_its_own_blob() {
+        let dir = std::env::var_os("SILT_TEST_CLONE_DIR").expect("SILT_TEST_CLONE_DIR names a volume with clones");
+        let dir = tempfile::tempdir_in(dir).expect("dir");
+        let root = dir.path().join("blobs");
+        let blobs = BlobStore::new(&root);
+        let source = dir.path().join("asset.bin");
+        std::fs::write(&source, b"\x89PNG an image").expect("write");
+        let mut read_only = std::fs::metadata(&source).expect("stat").permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&source, read_only).expect("chmod");
+        let file = std::fs::File::open(&source).expect("opens");
+        let hash = BlobStore::hash(b"\x89PNG an image");
+
+        assert_eq!(blobs.put_clone(&file, &source, Some(BlobStore::hash(b"other"))).expect("tries"), None, "not as expected");
+        assert!(!blobs.contains(hash));
+        assert_eq!(blobs.put_clone(&file, &source, Some(hash)).expect("clones"), Some((hash, 13)));
+        assert_eq!(blobs.read(hash).expect("stored"), b"\x89PNG an image");
+        // A read-only file's clone is still the store's to touch and sweep.
+        assert_eq!(blobs.put_clone(&file, &source, None).expect("again"), Some((hash, 13)));
+        assert!(blobs.put_reader(&b"\x89PNG an image"[..]).is_ok());
+        assert_eq!(temporaries(&root), 0);
+
+        let out = dir.path().join("checkout.bin");
+        assert!(blobs.clone_to(hash, &out).expect("clones out"));
+        assert_eq!(std::fs::read(&out).expect("reads"), b"\x89PNG an image");
+        assert!(!blobs.clone_to(BlobStore::hash(b"missing"), &dir.path().join("missing")).expect("tries"));
+
+        // A clone that compresses is packed from the clone, and a packed blob
+        // isn't cloned out: its file isn't its bytes.
+        let notes = dir.path().join("notes.log");
+        let bytes = text(FRAME * 2);
+        std::fs::write(&notes, &bytes).expect("write");
+        let file = std::fs::File::open(&notes).expect("opens");
+        let (hash, _) = blobs.put_clone(&file, &notes, None).expect("tries").expect("stored");
+        assert!(packed(&root, hash), "kept compressed");
+        assert_eq!(blobs.read(hash).expect("read"), bytes);
+        assert!(!blobs.clone_to(hash, &dir.path().join("notes.out")).expect("tries"), "copied out instead");
+        assert!(!dir.path().join("notes.out").exists());
+        assert_eq!(temporaries(&root), 0);
     }
 
     #[tokio::test]
