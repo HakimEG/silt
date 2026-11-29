@@ -529,9 +529,24 @@ mod tests {
         assert_eq!(hash(dir.path(), "missing").expect("hashes"), None);
     }
 
-    /// A checkout and a store on volumes without clones between them: the
-    /// temporary folder, and tmpfs where there is one.
-    fn uncloned_folders() -> Vec<tempfile::TempDir> {
+    /// Bytes that don't compress.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect()
+    }
+
+    /// Folders for a checkout, beside a store in the temporary folder: the
+    /// temporary folder itself, which clones only on some file systems (APFS
+    /// on macOS, not ext4 or tmpfs), and tmpfs where there is one, another
+    /// volume, so never cloned.
+    fn checkout_folders() -> Vec<tempfile::TempDir> {
         let mut folders = vec![tempfile::tempdir().expect("temp dir")];
         if Path::new("/dev/shm").is_dir() {
             folders.push(tempfile::tempdir_in("/dev/shm").expect("tmpfs dir"));
@@ -540,11 +555,12 @@ mod tests {
     }
 
     #[test]
-    fn a_binary_is_copied_in_and_out_where_it_cant_be_cloned() {
+    fn a_binary_is_cloned_in_and_out_only_where_the_volume_clones() {
         let data = tempfile::tempdir().expect("temp dir");
         let blobs = BlobStore::new(data.path().join("blobs"));
-        let bytes: Vec<u8> = (0..TEXT_LIMIT + 4096).map(|n| (n % 251) as u8).collect();
-        for folder in uncloned_folders() {
+        // Noise, kept raw: a compressed blob is never cloned out anyway.
+        let bytes = noise(TEXT_LIMIT + 4096);
+        for folder in checkout_folders() {
             let cloned = silt_os::clones_between(folder.path(), data.path());
             fs::write(folder.path().join("asset.bin"), &bytes).expect("writes");
             let Scan::Found(found) = scan(folder.path(), "asset.bin", None, None, &blobs).expect("scans") else {
@@ -589,17 +605,9 @@ mod tests {
         fs::create_dir_all(&checkout).expect("creates");
         let blobs = BlobStore::new(dir.path().join("blobs"));
         assert!(silt_os::clones(dir.path()), "SILT_TEST_CLONE_DIR is on a volume with clones");
-        // Noise: kept raw, as compressing it saves nothing, and with no block
-        // of zeros to leave as a hole.
-        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-        let bytes: Vec<u8> = (0..SIZE)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state as u8
-            })
-            .collect();
+        // Kept raw, as compressing noise saves nothing, and with no block of
+        // zeros to leave as a hole.
+        let bytes = noise(SIZE);
         fs::write(folder.join("model.bin"), &bytes).expect("writes");
         let before = used(dir.path());
 
