@@ -1827,7 +1827,7 @@ async fn waiting(
     let git_dir = server.git_root().join(format!("{family_id}.git"));
     let blobs = server.blobs().clone();
     let missing = tokio::task::spawn_blocking(move || {
-        let mut bases = MirrorBases { git_dir, blobs: blobs.clone() };
+        let mut bases = MirrorBases::new(git_dir, blobs.clone());
         let mut family = silt_log::Family::new();
         for delta in log {
             let _ = family.apply(delta, &mut bases);
