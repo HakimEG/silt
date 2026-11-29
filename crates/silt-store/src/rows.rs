@@ -334,6 +334,30 @@ mod tests {
         assert_eq!(wal, 0, "the WAL is emptied");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_long_lived_store_empties_its_wal_after_rows_are_written_with_their_connections_open() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Store::open_long_lived(dir.path()).await.expect("opens");
+        let blobs = store.blobs();
+        let texts: Vec<Vec<u8>> = (0..3_000u32).map(|n| format!("{n:04} ").repeat(500).into_bytes()).collect();
+        for batch in texts.chunks(100) {
+            blobs.put_all(batch.to_vec()).await.expect("stores");
+        }
+        assert_eq!(blobs.read(BlobStore::hash(&texts[7])).expect("reads"), texts[7]);
+        let wal = || std::fs::metadata(dir.path().join("silt.sqlite-wal")).map_or(0, |meta| meta.len());
+        assert!(wal() > 8 << 20, "the burst went through the WAL: {} bytes", wal());
+        let mut emptied = false;
+        for _ in 0..100 {
+            if wal() < 1 << 20 {
+                emptied = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(emptied, "the WAL stayed at {} bytes", wal());
+        assert!(blobs.contains(BlobStore::hash(&texts[2_999])), "its connections still read");
+    }
+
     #[tokio::test]
     async fn a_damaged_row_counts_as_missing_until_stored_again() {
         let dir = tempfile::tempdir().expect("dir");
