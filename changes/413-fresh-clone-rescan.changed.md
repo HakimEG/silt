@@ -1,0 +1,1 @@
+- A new thread in a freshly cloned repository no longer reads every file again once its folder is watched, which held the daemon for over a second on 20,000 files. A file the watcher's rescan finds as recorded, but changed too recently to trust that, is looked at again once it has settled.

@@ -418,6 +418,9 @@ pub struct Core {
     /// Files that vanished from each checkout, waiting a moment for the
     /// other half of a rename.
     rename_waits: HashMap<CheckoutId, Vec<RenameWait>>,
+    /// Checkouts whose files too recent to trust by their stat were left
+    /// for a look once they settled, which reads those still recent.
+    pub(crate) settling: HashSet<CheckoutId>,
     /// Sessions with a backlog whose next chunk is queued.
     pub(crate) draining: HashSet<String>,
     /// Threads' history entries, as of the length of the family's log they
@@ -447,6 +450,10 @@ type Prelisting = std::thread::JoinHandle<Result<Vec<ListedFile>, silt_git::GitE
 
 /// How long a vanished file waits for the file it was renamed to.
 const RENAME_WAIT: Duration = Duration::from_millis(1000);
+
+/// How old a file's modification time must be for its stat to be trusted:
+/// a write within it may leave the size and time as they were.
+const SETTLE_MS: i64 = 2_000;
 
 #[derive(Debug, Clone)]
 struct RenameWait {
@@ -805,6 +812,7 @@ impl Core {
             listed_from: HashSet::new(),
             control: crate::control::Control::default(),
             rename_waits: HashMap::new(),
+            settling: HashSet::new(),
             draining: HashSet::new(),
             history_cache: Mutex::default(),
             views: Views::default(),
@@ -1827,10 +1835,34 @@ impl Core {
             return;
         }
         self.change_noticed = Some(noticed);
-        if let Err(error) = self.ingest_paths(checkout, paths).await {
+        if let Err(error) = self.ingest_changes(checkout, paths).await {
             warn!(%error, %checkout, "could not record changes");
         }
         self.change_noticed = None;
+    }
+
+    /// [`Self::ingest_paths`] for what a watcher heard. Files as recorded
+    /// but changed too recently to trust that are left for one look once
+    /// they've settled, rather than read now: right after a clone, the
+    /// rescan that follows registering a new thread's watches would read
+    /// every file again.
+    pub(crate) async fn ingest_changes(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
+        let mut planned = self.plan_ingest(checkout_id, paths.clone()).await?;
+        if !planned.unsettled.is_empty() && !self.settling.remove(&checkout_id) {
+            let before = planned.worklist.len();
+            planned.worklist.retain(|path| !planned.unsettled.contains(path));
+            if planned.worklist.len() < before {
+                self.settling.insert(checkout_id);
+                let events = self.events.clone();
+                let wait = Duration::from_millis(SETTLE_MS.unsigned_abs()) + RENAME_WAIT / 2;
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    let _ = events.send(Event::Changed { checkout: checkout_id, paths, noticed: Instant::now(), settled: false });
+                });
+            }
+        }
+        self.leave_to_first_capture(checkout_id, &mut planned.worklist);
+        self.ingest_planned(checkout_id, planned).await
     }
 
     pub async fn tick(&mut self) {
@@ -2113,12 +2145,28 @@ impl Core {
         // git's listing took, so comparing a whole checkout doesn't take each
         // file in turn. Only a match is trusted, to leave a file out.
         let mut recorded = Recorded::new(entries);
+        let mut unsettled = HashSet::new();
         let maybe_changed = |file: &ListedFile| {
-            newly_under.contains(file.path.as_str())
-                || (!unchanged.as_ref().is_some_and(|unchanged| unchanged.contains(&file.path))
-                    && !matches!((recorded.get(&file.path), file.stat), (Some(entry), Some(stat))
-                        if entry.size == stat.size && entry.mtime_ns == stat.mtime_ns && settled(stat.mtime_ns, now)
-                            && (entry.executable == file.executable || !modes_count)))
+            if newly_under.contains(file.path.as_str()) {
+                return true;
+            }
+            if unchanged.as_ref().is_some_and(|unchanged| unchanged.contains(&file.path)) {
+                return false;
+            }
+            match (recorded.get(&file.path), file.stat) {
+                (Some(entry), Some(stat))
+                    if entry.size == stat.size
+                        && entry.mtime_ns == stat.mtime_ns
+                        && (entry.executable == file.executable || !modes_count) =>
+                {
+                    let recent = !settled(stat.mtime_ns, now);
+                    if recent {
+                        unsettled.insert(file.path.clone());
+                    }
+                    recent
+                }
+                _ => true,
+            }
         };
         let thread_paths = family_paths.keys().map(String::as_str);
         let Candidates { paths, listed } = candidates(probes, entries.keys(), thread_paths, is_dir, maybe_changed);
@@ -2136,12 +2184,12 @@ impl Core {
         for path in self.ingest_renames(checkout_id, &worklist, &listed).await? {
             worklist.retain(|candidate| *candidate != path);
         }
-        Ok(Planned { worklist, ignores_changed })
+        Ok(Planned { worklist, ignores_changed, unsettled })
     }
 
     /// Reads and records what [`Self::plan_ingest`] found.
     pub(crate) async fn ingest_planned(&mut self, checkout_id: CheckoutId, planned: Planned) -> Result<(), CoreError> {
-        let Planned { mut worklist, ignores_changed } = planned;
+        let Planned { mut worklist, ignores_changed, .. } = planned;
         let mut rounds = 0;
         while !worklist.is_empty() && rounds < 8 {
             rounds += 1;
@@ -3800,6 +3848,9 @@ pub(crate) struct Planned {
     /// A `.gitignore` among them changed, so the whole checkout is compared
     /// after.
     pub(crate) ignores_changed: bool,
+    /// Those of them as recorded, there only as they changed too recently
+    /// for that to be trusted.
+    pub(crate) unsettled: HashSet<String>,
 }
 
 /// Files staged at most, and text bytes, before a batch is stored.
@@ -3853,7 +3904,7 @@ pub(crate) fn stored_entry(entry: &DiskEntry) -> silt_store::DiskFile {
 }
 
 fn settled(mtime_ns: i64, now_ms: i64) -> bool {
-    mtime_ns != 0 && mtime_ns < (now_ms - 2_000).saturating_mul(1_000_000)
+    mtime_ns != 0 && mtime_ns < (now_ms - SETTLE_MS).saturating_mul(1_000_000)
 }
 
 /// What was found at a path that changed in a checkout.
@@ -4302,6 +4353,41 @@ mod tests {
         let family = core.families.get(&created.family).expect("held");
         assert!(!family.log().iter().any(|delta| matches!(delta.op, Op::SetContent { .. } | Op::Text { .. })));
         assert!(core.store.blobs().list().await.expect("lists").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_watchers_rescan_leaves_recent_files_as_recorded_for_one_look_once_settled() {
+        let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("a.txt"), "before").expect("writes");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "a"]);
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let created = core.create_thread(repo.path(), true, true, None).await.expect("captures");
+        let id = created.checkout_id;
+        let root = core.checkout(id).expect("held").record.path.clone();
+        let as_head = |core: &Core| {
+            let family = core.families.get(&created.family).expect("held");
+            let view = family.thread_view(created.thread);
+            matches!(family.file(view.paths()["a.txt"]), Some(silt_log::FileView::GitText(_)))
+        };
+        assert!(as_head(&core), "the checkout's file is recorded as git has it");
+
+        // Rewritten within the time a stat can't be trusted for, keeping
+        // the size and modification time: only reading would tell.
+        let file = root.join("a.txt");
+        let modified = std::fs::metadata(&file).expect("stats").modified().expect("mtime");
+        std::fs::write(&file, "after!").expect("rewrites");
+        std::fs::File::options().write(true).open(&file).expect("opens").set_modified(modified).expect("touches");
+
+        core.changed(id, vec![root.clone()], Instant::now(), true).await;
+        assert!(as_head(&core), "left for a look once it has settled");
+        assert!(core.settling.contains(&id));
+        core.changed(id, vec![root], Instant::now(), true).await;
+        assert!(!as_head(&core), "that look reads what's still recent");
+        assert!(!core.settling.contains(&id));
     }
 
     #[cfg(unix)]
