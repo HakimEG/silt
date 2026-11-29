@@ -2518,7 +2518,7 @@ impl Core {
             first.entry(path.to_lowercase()).or_insert_with(|| path.clone());
         }
         actions.retain(|action| match action {
-            DiskAction::Write { path, .. } => {
+            DiskAction::Write { path, .. } | DiskAction::AwaitBase { path, .. } => {
                 let kept = first.get(&path.to_lowercase()).is_none_or(|winner| winner == path);
                 if !kept {
                     warn!(
@@ -2618,6 +2618,17 @@ impl Core {
                 }
             }
             DiskAction::Remove { path } => return self.remove_from_disk(checkout_id, &root, path).await,
+            DiskAction::AwaitBase { path, inode, base } => {
+                // Here, yet not read as text: fetching it again wouldn't help.
+                if self.store.blobs().contains(base) {
+                    warn!(path, %base, "a file's text base isn't readable as text; it's left as it is on disk");
+                    return Ok(None);
+                }
+                let checkout = self.checkout(checkout_id)?;
+                let (family, thread) = (checkout.family, checkout.record.thread);
+                tracing::info!(path, %base, %thread, "a file waits for its text base before it's written; it's left as it is on disk meanwhile");
+                self.wait_for_blob(family, base, checkout_id, inode, force);
+            }
         }
         Ok(None)
     }
