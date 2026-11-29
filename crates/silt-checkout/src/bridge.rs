@@ -12,10 +12,14 @@ use crate::policy::{TEXT_BASE_MIN, TEXT_LIMIT};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskEntry {
     pub inode: InodeId,
-    /// Hash of the bytes on disk, to recognise our own writes.
-    pub hash: BlobHash,
+    /// Hash of the bytes on disk, to recognise our own writes; `None` for a
+    /// file listed as matching `version` but not read yet (#333).
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
+    /// Whether the file on disk was executable, as `chmod` changes no other
+    /// stat a scan compares.
+    pub executable: bool,
     /// A family version whose content of this file is what's on disk.
     pub version: Frontier,
 }
@@ -54,6 +58,13 @@ pub enum DiskAction {
     },
     Remove {
         path: String,
+    },
+    /// The file's text base isn't on this machine: it stays as it is on
+    /// disk until the base arrives, then it's reconciled again (ADR 0146).
+    AwaitBase {
+        path: String,
+        inode: InodeId,
+        base: BlobHash,
     },
 }
 
@@ -266,8 +277,17 @@ impl Bridge {
                 moved_from: None,
             });
         }
-        self.entries
-            .insert(path.to_owned(), DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, version });
+        self.entries.insert(
+            path.to_owned(),
+            DiskEntry {
+                inode,
+                hash: Some(disk.hash),
+                size: disk.size,
+                mtime_ns: disk.mtime_ns,
+                executable: disk.executable,
+                version,
+            },
+        );
         let bases = match (based, disk.content) {
             (Some(hash), DiskContent::Text(text)) => vec![TextBase { hash, text }],
             _ => Vec::new(),
@@ -303,11 +323,13 @@ impl Bridge {
                 Some(FileView::Text(text)) => DiskContent::Text(text),
                 Some(FileView::Blob(hash)) => DiskContent::Blob(hash),
                 Some(FileView::GitText(oid)) => bases.text(Base::Git(oid)).map_or(DiskContent::GitBlob(oid), DiskContent::Text),
-                // A text base not here yet leaves the file as it is on disk
-                // until it arrives: its bytes need git's filters (ADR 0146).
+                // Never its raw bytes, which skip git's filters (ADR 0146).
                 Some(FileView::TextBlob(hash)) => match bases.text(Base::Blob(hash)) {
                     Some(text) => DiskContent::Text(text),
-                    None => continue,
+                    None => {
+                        actions.push(DiskAction::AwaitBase { path, inode, base: hash });
+                        continue;
+                    }
                 },
                 // Never read, so there's nothing to write (ADR 0146).
                 Some(FileView::Unrecorded { .. }) | None => continue,
@@ -322,7 +344,9 @@ impl Bridge {
             });
         }
         actions.retain(|action| match action {
-            DiskAction::Write { path, .. } | DiskAction::Remove { path } => crate::is_writable(path),
+            DiskAction::Write { path, .. } | DiskAction::Remove { path } | DiskAction::AwaitBase { path, .. } => {
+                crate::is_writable(path)
+            }
         });
         actions
     }
@@ -357,7 +381,7 @@ impl Bridge {
         writer.tree_op(self.actor, Op::Move { inode, parent, name })?;
         self.entries.remove(from);
         self.entries
-            .insert(to.to_owned(), DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, ..entry });
+            .insert(to.to_owned(), DiskEntry { inode, hash: Some(disk.hash), size: disk.size, mtime_ns: disk.mtime_ns, ..entry });
         Ok(Some(Ingested { deltas: writer.deltas, ..Ingested::default() }))
     }
 

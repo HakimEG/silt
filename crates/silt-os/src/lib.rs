@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod clone;
 mod secrets;
 mod wsl;
 
@@ -38,6 +39,7 @@ pub use wsl::{WslPath, in_wsl, is_distribution_name, linux_path, wsl_path};
 /// Makes `dir`, or an existing one, reachable by this user alone. One that
 /// isn't a plain directory of this user's is refused: in a shared place it
 /// could be a trap.
+pub use clone::{VolumeId, clone_file, clones, clones_between, volume};
 pub use secrets::{secret, set_secret};
 
 pub fn make_private_dir(dir: &Path) -> io::Result<()> {
@@ -120,6 +122,31 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 /// by a bit on the file, so nothing on disk says so there.
 pub fn is_executable(metadata: &fs::Metadata) -> bool {
     imp::is_executable(metadata)
+}
+
+/// What a file's `stat` says beyond its size and modification time: the
+/// change time, the file's number on its volume and its mode, which git's
+/// index also compares, as a file replaced by another of the same size and
+/// time keeps neither. Zero where the platform doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileStat {
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub ctime_ns: i64,
+    pub ino: u64,
+    pub mode: u32,
+}
+
+impl FileStat {
+    pub fn of(metadata: &fs::Metadata) -> Self {
+        let mtime_ns = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |duration| i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX));
+        let (ctime_ns, ino, mode) = imp::stat_extra(metadata);
+        Self { size: metadata.len(), mtime_ns, ctime_ns, ino, mode }
+    }
 }
 
 /// Lets the owner run `path`, and everyone who can read it.

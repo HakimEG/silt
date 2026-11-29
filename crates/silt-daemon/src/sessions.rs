@@ -424,8 +424,15 @@ impl Core {
         let checkout = self.bind_checkout(thread, &checkout_path, isolated).await?;
         let checkout_id = checkout.id;
         self.start_checkout(checkout, BTreeMap::new())?;
+        let listed = self.list_first(checkout_id, &files).await?;
         self.importing = !already_ran;
-        let scanned = self.rescan(checkout_id).await;
+        // A daemon starts the agent once it knows what to read; a process
+        // recording on its own has no later turn to read it in.
+        let scanned = if self.resident && !already_ran {
+            self.defer_first_capture(checkout_id, &listed).await
+        } else {
+            self.rescan(checkout_id).await
+        };
         self.importing = false;
         scanned?;
 
@@ -937,7 +944,7 @@ impl Core {
     /// listing finds it.
     fn newest_change(&self, checkout: CheckoutId) -> Option<Instant> {
         let listing = self.checkouts.get(&checkout)?.repo.worktree_listing_under("").ok()?;
-        let newest = listing.iter().filter_map(|file| file.stat).map(|(_, mtime_ns)| mtime_ns).max()?;
+        let newest = listing.iter().filter_map(|file| file.stat).map(|stat| stat.mtime_ns).max()?;
         let newest = SystemTime::UNIX_EPOCH + Duration::from_nanos(u64::try_from(newest).ok()?);
         Some(instant_of(newest))
     }

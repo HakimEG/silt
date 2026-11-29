@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use silt_crdt::{InodeKind, Parent};
 use silt_log::{Author, Content, Family, Op};
 use silt_store::{
-    AgentMessageKind, AgentRunRecord, BlobStore, DiskFile, SearchHit, SearchRow, SessionFileOffset, SessionRead, SessionRecord,
-    Snapshot, Store, ThreadRecord, ThreadSeenRecord,
+    AgentMessageKind, AgentRunRecord, BlobStore, DiskFile, FolderFile, SearchHit, SearchRow, SessionFileOffset, SessionRead,
+    SessionRecord, Snapshot, Store, ThreadRecord, ThreadSeenRecord,
 };
 use silt_types::{ActorId, BlobHash, DeltaId, FamilyId, Frontier, Lamport, ThreadId};
 
@@ -382,15 +382,20 @@ async fn checkouts_and_disk_state() {
     let checkout = store.add_checkout(THREAD, &PathBuf::from("/repo"), ActorId(5), false, 1).await.expect("checkout");
     let file = DiskFile {
         inode: DeltaId::new(ActorId(1), Lamport(1)),
-        hash: BlobHash([1; 32]),
+        hash: Some(BlobHash([1; 32])),
         size: 3,
         mtime_ns: 99,
+        executable: false,
         version: Frontier::single(DeltaId::new(ActorId(5), Lamport(2))),
     };
     store.put_disk_file(checkout.id, "src/main.rs", &file).await.expect("put");
-    let updated = DiskFile { size: 4, ..file };
+    assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], file);
+    let updated = DiskFile { size: 4, executable: true, ..file.clone() };
     store.put_disk_file(checkout.id, "src/main.rs", &updated).await.expect("update");
     assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], updated);
+    let unread = DiskFile { hash: None, ..file };
+    store.put_disk_files(checkout.id, &[("src/main.rs", unread.clone())]).await.expect("unread");
+    assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], unread);
     store.remove_disk_file(checkout.id, "src/main.rs").await.expect("remove");
     assert!(store.disk_files(checkout.id).await.expect("files").is_empty());
     assert_eq!(store.checkouts().await.expect("checkouts"), vec![checkout]);
@@ -581,4 +586,41 @@ async fn an_agents_presence_and_messages_are_kept_once() {
 
     store.remove_thread(THREAD).await.expect("removes");
     assert!(store.take_agent_messages(OTHER).await.expect("taken").is_empty(), "messages from a removed thread go with it");
+}
+
+#[tokio::test]
+async fn a_folders_files_keep_what_still_holds() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = Store::open(dir.path()).await.expect("opens");
+    let folder = PathBuf::from("/repo");
+    let stat = silt_os::FileStat { size: 3, mtime_ns: 100, ctime_ns: 100, ino: u64::MAX, mode: 0o100_644 };
+    let seconds = |count: i64| 100 + count * 1_000_000_000;
+    let hashed = FolderFile { stat, hash: Some(BlobHash([1; 32])), oid: None, observed_ns: seconds(3) };
+    store.put_folder_files(&folder, &[("a", hashed)]).await.expect("put");
+    let oid = silt_types::GitOid([2; 20]);
+    store
+        .put_folder_files(&folder, &[("a", FolderFile { hash: None, oid: Some(oid), observed_ns: seconds(4), ..hashed })])
+        .await
+        .expect("put");
+    let found = store.folder_files(&folder).await.expect("reads")["a"];
+    assert_eq!(
+        found,
+        FolderFile { oid: Some(oid), observed_ns: seconds(4), ..hashed },
+        "the same bytes, as git and as capture saw them"
+    );
+    assert!(found.holds_for(&stat));
+    assert!(!found.holds_for(&silt_os::FileStat { ino: 1, ..stat }), "another file put in its place");
+
+    let racy = FolderFile { stat: silt_os::FileStat { mtime_ns: seconds(5), ..stat }, observed_ns: seconds(6), ..hashed };
+    store.put_folder_files(&folder, &[("a", racy)]).await.expect("put");
+    assert!(
+        !store.folder_files(&folder).await.expect("reads")["a"].holds_for(&racy.stat),
+        "written within 2 s of being looked at"
+    );
+    let later = FolderFile { hash: None, oid: Some(oid), observed_ns: seconds(9), ..racy };
+    store.put_folder_files(&folder, &[("a", later)]).await.expect("put");
+    assert_eq!(store.folder_files(&folder).await.expect("reads")["a"].hash, None, "a racy row's hash isn't trusted");
+
+    store.forget_folder_files(&folder, &["a"]).await.expect("forgets");
+    assert!(store.folder_files(&folder).await.expect("reads").is_empty());
 }

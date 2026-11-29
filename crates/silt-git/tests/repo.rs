@@ -411,6 +411,31 @@ fn a_checkout_stash_or_reset_rewrites_the_worktree_and_a_commit_does_not() {
 }
 
 #[test]
+fn names_what_may_differ_from_head() {
+    let dir = repo_with_commit();
+    let root = dir.path();
+    fs::write(root.join("a b.txt"), "one\n").expect("write");
+    fs::write(root.join("kept.txt"), "kept\n").expect("write");
+    fs::write(root.join("skipped.txt"), "skipped\n").expect("write");
+    fs::write(root.join("assumed.txt"), "assumed\n").expect("write");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "more"]);
+    fs::write(root.join("src/main.rs"), "fn main() { changed() }\n").expect("write");
+    fs::write(root.join("a b.txt"), "two\n").expect("write");
+    git(root, &["add", "a b.txt"]);
+    fs::write(root.join("staged.txt"), "new\n").expect("write");
+    git(root, &["add", "staged.txt"]);
+    fs::remove_file(root.join("run.sh")).expect("remove");
+    fs::write(root.join("untracked.txt"), "untracked\n").expect("write");
+    git(root, &["update-index", "--skip-worktree", "skipped.txt"]);
+    git(root, &["update-index", "--assume-unchanged", "assumed.txt"]);
+    let repo = Repo::discover(root).expect("discovers");
+    let mut differing: Vec<String> = repo.differing_from_head().expect("status").into_iter().collect();
+    differing.sort();
+    assert_eq!(differing, ["a b.txt", "assumed.txt", "run.sh", "skipped.txt", "src/main.rs", "staged.txt"]);
+}
+
+#[test]
 fn a_blobs_id_is_gits_when_its_bytes_go_by_in_parts() {
     let dir = repo_with_commit();
     let bytes: Vec<u8> = (0..70_000u32).map(|n| (n % 251) as u8).collect();

@@ -43,6 +43,16 @@ pub struct Scanned {
     pub mtime_ns: i64,
     pub executable: bool,
     pub body: Body,
+    /// The `stat` the file was opened with, and when it was taken.
+    pub stat: silt_os::FileStat,
+    pub observed_ns: i64,
+}
+
+/// Now, in nanoseconds since the epoch, as file times are.
+pub fn now_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_nanos()).unwrap_or(i64::MAX))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -154,6 +164,7 @@ pub fn read(root: &Path, path: &str) -> io::Result<Option<RawFile>> {
 /// blocks; capture runs it on blocking threads.
 pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, git: Option<GitOid>, blobs: &BlobStore) -> io::Result<Scan> {
     use std::io::{Read as _, Seek as _};
+    let observed_ns = now_ns();
     let Some((full, metadata)) = regular(root, path)? else {
         return Ok(Scan::Absent);
     };
@@ -167,7 +178,8 @@ pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, git: Option<GitOid
     let limit = TEXT_LIMIT as u64 + 1;
     let mut head = Vec::with_capacity(usize::try_from(metadata.len().min(limit)).unwrap_or(TEXT_LIMIT));
     io::Read::by_ref(&mut file).take(limit).read_to_end(&mut head)?;
-    let found = |hash, size, body| Scan::Found(Scanned { hash, size, mtime_ns, executable, body });
+    let stat = silt_os::FileStat::of(&metadata);
+    let found = |hash, size, body| Scan::Found(Scanned { hash, size, mtime_ns, executable, body, stat, observed_ns });
     if head.len() <= TEXT_LIMIT {
         let (hash, size) = (BlobStore::hash(&head), head.len() as u64);
         if known == Some(hash) {
@@ -183,7 +195,9 @@ pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, git: Option<GitOid
                 return Ok(found(hash, size, Body::Git(git)));
             }
         }
-        blobs.put_reader(&head[..])?;
+        if blobs.put_clone(&file, &full, Some(hash))?.is_none() {
+            blobs.put_reader(&head[..])?;
+        }
         return Ok(found(hash, size, Body::Stored));
     }
     if known.is_some() || git.is_some() {
@@ -218,11 +232,22 @@ pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, git: Option<GitOid
             return Ok(found(hash, size, Body::Git(git)));
         }
         file.rewind()?;
-        let (hash, size) = blobs.put_reader(file)?;
+        let (hash, size) = store_found(blobs, &full, file, &[])?;
         return Ok(found(hash, size, Body::Stored));
     }
-    let (hash, size) = blobs.put_reader(io::Read::chain(&head[..], file))?;
+    let (hash, size) = store_found(blobs, &full, file, &head)?;
     Ok(found(hash, size, Body::Stored))
+}
+
+/// Stores a found file: a clone of it where it and the store share a volume
+/// that clones, else a copy of the `head` read already and the rest of
+/// `file` (ADR 0146). Adopting a large file on a volume without clones goes
+/// between the two.
+fn store_found(blobs: &BlobStore, full: &Path, file: fs::File, head: &[u8]) -> io::Result<(BlobHash, u64)> {
+    if let Some(cloned) = blobs.put_clone(&file, full, None)? {
+        return Ok(cloned);
+    }
+    blobs.put_reader(io::Read::chain(head, file))
 }
 
 /// A regular file's hash and size, read a block at a time; `None` as for
@@ -301,14 +326,66 @@ pub fn replace(
     executable: bool,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
 ) -> io::Result<Option<Hashed>> {
+    replace_with(root, path, |temporary| copy_into(temporary, source), executable, unchanged)
+}
+
+/// [`replace`] with blob `hash`: a copy-on-write clone of it where the
+/// checkout and the store share a volume that clones (ADR 0146), else a
+/// copy of it.
+pub fn replace_from_blob(
+    root: &Path,
+    path: &str,
+    blobs: &BlobStore,
+    hash: BlobHash,
+    executable: bool,
+    unchanged: impl FnOnce(Option<BlobHash>) -> bool,
+) -> io::Result<Option<Hashed>> {
+    let fill = |temporary: &Path| {
+        // Left by a write that stopped; a clone makes its file anew.
+        match fs::remove_file(temporary) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        if blobs.clone_to(hash, temporary)? {
+            // The store wrote the blob under its hash, so its clone is that
+            // hash without reading it all back.
+            let file = fs::File::options().write(true).open(temporary)?;
+            let size = file.metadata()?.len();
+            return Ok((file, hash, size));
+        }
+        copy_into(temporary, &mut blobs.open(hash)?)
+    };
+    replace_with(root, path, fill, executable, unchanged)
+}
+
+/// Copies `source` into a new file at `temporary`, hashing it as it goes.
+fn copy_into(temporary: &Path, source: &mut dyn io::Read) -> io::Result<(fs::File, BlobHash, u64)> {
+    let mut file = fs::File::create(temporary)?;
+    let mut hasher = blake3::Hasher::new();
+    let size = io::copy(source, &mut Tee { file: &mut file, hasher: &mut hasher })?;
+    Ok((file, BlobHash(*hasher.finalize().as_bytes()), size))
+}
+
+/// [`replace`], with the new content put at the temporary path by `fill`,
+/// which gives back the file, its hash and its size.
+fn replace_with(
+    root: &Path,
+    path: &str,
+    fill: impl FnOnce(&Path) -> io::Result<(fs::File, BlobHash, u64)>,
+    executable: bool,
+    unchanged: impl FnOnce(Option<BlobHash>) -> bool,
+) -> io::Result<Option<Hashed>> {
     let full = inside(root, path, true)?;
     let dir = full.parent().unwrap_or(root);
     let file_name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let temporary = dir.join(format!(".{file_name}.silt-tmp"));
-    let mut file = fs::File::create(&temporary)?;
-    let mut hasher = blake3::Hasher::new();
-    let size = io::copy(source, &mut Tee { file: &mut file, hasher: &mut hasher })?;
-    let written = BlobHash(*hasher.finalize().as_bytes());
+    let (file, written, size) = match fill(&temporary) {
+        Ok(filled) => filled,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+    };
     // Windows has no executable bit; git keeps a file's mode there.
     #[cfg(unix)]
     {
@@ -462,6 +539,104 @@ mod tests {
         assert!(matches!(scan(dir.path(), "missing", None, None, &blobs).expect("scans"), Scan::Absent));
         assert_eq!(hash(dir.path(), "large.txt").expect("hashes"), Some((streamed.hash, large.len() as u64)));
         assert_eq!(hash(dir.path(), "missing").expect("hashes"), None);
+    }
+
+    /// Bytes that don't compress.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect()
+    }
+
+    /// Folders for a checkout, beside a store in the temporary folder: the
+    /// temporary folder itself, which clones only on some file systems (APFS
+    /// on macOS, not ext4 or tmpfs), and tmpfs where there is one, another
+    /// volume, so never cloned.
+    fn checkout_folders() -> Vec<tempfile::TempDir> {
+        let mut folders = vec![tempfile::tempdir().expect("temp dir")];
+        if Path::new("/dev/shm").is_dir() {
+            folders.push(tempfile::tempdir_in("/dev/shm").expect("tmpfs dir"));
+        }
+        folders
+    }
+
+    #[test]
+    fn a_binary_is_cloned_in_and_out_only_where_the_volume_clones() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let blobs = BlobStore::new(data.path().join("blobs"));
+        // Noise, kept raw: a compressed blob is never cloned out anyway.
+        let bytes = noise(TEXT_LIMIT + 4096);
+        for folder in checkout_folders() {
+            let cloned = silt_os::clones_between(folder.path(), data.path());
+            fs::write(folder.path().join("asset.bin"), &bytes).expect("writes");
+            let Scan::Found(found) = scan(folder.path(), "asset.bin", None, None, &blobs).expect("scans") else {
+                panic!("found")
+            };
+            assert_eq!((found.hash, found.body), (BlobStore::hash(&bytes), Body::Stored));
+            assert_eq!(blobs.read(found.hash).expect("stored"), bytes);
+            let written = replace_from_blob(folder.path(), "copy.bin", &blobs, found.hash, false, |_| true)
+                .expect("writes")
+                .expect("an unconditional write happens");
+            assert_eq!((written.hash, written.size), (found.hash, bytes.len() as u64));
+            assert_eq!(fs::read(folder.path().join("copy.bin")).expect("reads"), bytes);
+            let into = folder.path().join("into");
+            assert_eq!(blobs.clone_to(found.hash, &into).expect("tries"), cloned, "cloned only where the volume clones");
+            assert_eq!(into.exists(), cloned);
+        }
+    }
+
+    /// Bytes on the volume `dir` is on, as `df` counts them once written out.
+    #[cfg(unix)]
+    fn used(dir: &Path) -> u64 {
+        let synced = std::process::Command::new("sync").status().expect("syncs");
+        assert!(synced.success());
+        let output = std::process::Command::new("df").arg("-Pk").arg(dir).output().expect("runs df");
+        let text = String::from_utf8(output.stdout).expect("utf-8");
+        let line = text.lines().nth(1).expect("a volume's line");
+        line.split_whitespace().nth(2).and_then(|used| used.parse::<u64>().ok()).expect("used blocks") * 1024
+    }
+
+    /// Run it with `SILT_TEST_CLONE_DIR` set to a folder on btrfs, XFS with
+    /// reflinks or APFS, e.g. as root on Linux:
+    /// `truncate -s 1G xfs.img && mkfs.xfs -m reflink=1 xfs.img && mount -o loop xfs.img /mnt/clones`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "needs a volume with clones, named by SILT_TEST_CLONE_DIR"]
+    fn a_large_binary_is_cloned_in_and_out_with_no_new_blocks() {
+        const SIZE: usize = 64 << 20;
+        let dir = std::env::var_os("SILT_TEST_CLONE_DIR").expect("SILT_TEST_CLONE_DIR names a volume with clones");
+        let dir = tempfile::tempdir_in(dir).expect("dir");
+        let (folder, checkout) = (dir.path().join("folder"), dir.path().join("checkout"));
+        fs::create_dir_all(&folder).expect("creates");
+        fs::create_dir_all(&checkout).expect("creates");
+        let blobs = BlobStore::new(dir.path().join("blobs"));
+        assert!(silt_os::clones(dir.path()), "SILT_TEST_CLONE_DIR is on a volume with clones");
+        // Kept raw, as compressing noise saves nothing, and with no block of
+        // zeros to leave as a hole.
+        let bytes = noise(SIZE);
+        fs::write(folder.join("model.bin"), &bytes).expect("writes");
+        let before = used(dir.path());
+
+        let Scan::Found(found) = scan(&folder, "model.bin", None, None, &blobs).expect("scans") else { panic!("found") };
+        assert_eq!((found.hash, found.size), (BlobStore::hash(&bytes), SIZE as u64));
+        let written = replace_from_blob(&checkout, "model.bin", &blobs, found.hash, false, |_| true)
+            .expect("writes")
+            .expect("an unconditional write happens");
+        assert_eq!(written.hash, found.hash);
+        let grown = used(dir.path()).saturating_sub(before);
+        assert!(grown < SIZE as u64 / 8, "stored and checked out, {} MiB more is used", grown >> 20);
+        assert_eq!(blobs.read(found.hash).expect("stored"), bytes);
+        assert_eq!(fs::read(checkout.join("model.bin")).expect("reads"), bytes);
+
+        // Changing the working file leaves the stored blob as it was.
+        fs::write(folder.join("model.bin"), b"retrained").expect("rewrites");
+        assert_eq!(blobs.read(found.hash).expect("still stored"), bytes);
     }
 
     #[test]
