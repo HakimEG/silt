@@ -1946,7 +1946,13 @@ server: string | null,
  * The workspace it's in on this machine, and why (ADR 0065); none from
  * a server.
  */
-workspace: string | null, workspace_why: string | null, };
+workspace: string | null, workspace_why: string | null, 
+/**
+ * Whether this machine's clone is a folder without git, recorded
+ * through a git directory of Silt's own, whose threads work in it
+ * (ADR 0147).
+ */
+no_git: boolean, };
 
 export type PromptAttachment = { name: string, mime: string, 
 /**

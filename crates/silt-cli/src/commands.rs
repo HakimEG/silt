@@ -332,9 +332,12 @@ fn find_agent(name: &str) -> Result<&'static dyn Agent, Exn<CliError>> {
 pub fn run_agent(name: &str, isolated: bool, args: &[String]) -> Result<(), Exn<CliError>> {
     let cwd = current_dir()?;
     if silt_git::Repo::discover(&cwd).is_err() {
+        let folder = silt_os::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
+        let excludes = silt_git::folder_git_dir(&silt_git::folders_dir(), &folder).join("info").join("exclude");
         eprintln!(
-            "silt: {} isn't in a git repository, so nothing can continue this thread elsewhere; `silt chat` starts one in a folder of its own",
-            cwd.display()
+            "silt: {} isn't in a git repository; Silt records it without adding a .git, leaving out what {} lists",
+            folder.display(),
+            excludes.display()
         );
     }
     run_agent_in(name, cwd, isolated, args)

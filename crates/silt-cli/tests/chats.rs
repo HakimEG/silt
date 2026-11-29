@@ -152,7 +152,7 @@ fn silt_chat_runs_the_agent_cli_in_a_new_chat() {
     let mut claude = laptop.command(&["claude"], &[]);
     let warned = claude.current_dir(outside.path()).output().expect("silt runs");
     assert!(
-        String::from_utf8_lossy(&warned.stderr).contains("`silt chat` starts one"),
+        String::from_utf8_lossy(&warned.stderr).contains("Silt records it without adding a .git"),
         "{}",
         String::from_utf8_lossy(&warned.stderr)
     );

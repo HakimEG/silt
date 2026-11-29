@@ -1,0 +1,1 @@
+- A merge request is opened and approved with the files as they are on disk. A file saved just before `silt mr create`, or before approving, could be left out while capture was still taking it in, a binary saved before a text file most often.

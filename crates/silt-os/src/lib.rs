@@ -325,6 +325,27 @@ pub fn home_dir() -> Option<PathBuf> {
     home.filter(|home| !home.is_empty()).map(PathBuf::from)
 }
 
+/// Where Silt keeps its data: `$SILT_HOME`, else `$XDG_DATA_HOME/silt`, else
+/// `~/.local/share/silt`; on Windows `%LOCALAPPDATA%\silt\data`, which
+/// doesn't roam, as the store and blobs are too big to. Not
+/// `%LOCALAPPDATA%\silt` itself: the desktop app's installer puts the app
+/// there, as Windows doesn't tell `Silt` from `silt`.
+pub fn data_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("SILT_HOME") {
+        return PathBuf::from(home);
+    }
+    if cfg!(windows)
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(local).join("silt").join("data");
+    }
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(data).join("silt");
+    }
+    let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
+    home.join(".local").join("share").join("silt")
+}
+
 /// The machine's memory in bytes, which a CPU-only model runs in.
 /// This machine's name on its network, as the OS gives it.
 pub fn host_name() -> Option<String> {
