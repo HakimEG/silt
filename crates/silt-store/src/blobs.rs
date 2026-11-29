@@ -744,6 +744,9 @@ impl Sparse {
     }
 
     fn finish(&self, file: &mut std::fs::File) -> io::Result<()> {
+        // Zeros at the end are a hole only by setting the length. A file
+        // system may allocate that tail anyway, which costs its space and
+        // nothing else: the blob reads the same either way.
         if self.skipped {
             file.set_len(self.written)?;
         }
@@ -861,9 +864,9 @@ mod tests {
         // Ending in a hole, it's still as long as it was.
         let mut ending = noise(FRAME);
         ending.resize(FRAME + BLOCK * 2, 0);
-        let (hash, _) = blobs.put_reader(&ending[..]).expect("put");
-        assert_eq!(blobs.size(hash), Some(ending.len() as u64));
-        assert_eq!(blobs.read(hash).expect("read"), ending);
+        let (ending_hash, _) = blobs.put_reader(&ending[..]).expect("put");
+        assert_eq!(blobs.size(ending_hash), Some(ending.len() as u64));
+        assert_eq!(blobs.read(ending_hash).expect("read"), ending);
         let left: Vec<_> = std::fs::read_dir(dir.path().join("blobs"))
             .expect("lists")
             .flatten()
