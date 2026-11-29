@@ -1,0 +1,1 @@
+- Two threads storing blobs at once could pick the same temporary file, so one of the stores failed with "No such file or directory". It showed on macOS, whose clock counts microseconds. A blob's temporary file is now named by a counter as well as the clock.
