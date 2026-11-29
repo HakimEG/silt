@@ -357,7 +357,7 @@ pub const BUDGETS: &[Budget] = &[
         dev: Limit::Time(Duration::from_millis(500)),
         cloud: Limit::Time(Duration::from_secs(2)),
         ci: Limit::Time(Duration::from_millis(1300)),
-        status: Status::Pending(TREES_FIXED),
+        status: Status::Enforced,
     },
     Budget {
         name: REPO_MEMORY,
@@ -389,7 +389,7 @@ pub const BUDGETS: &[Budget] = &[
         dev: Limit::Time(Duration::from_millis(500)),
         cloud: Limit::Time(Duration::from_secs(2)),
         ci: Limit::Time(Duration::from_millis(1300)),
-        status: Status::Pending(TREES_FIXED),
+        status: Status::Enforced,
     },
     Budget {
         name: FOLDER_MEMORY,

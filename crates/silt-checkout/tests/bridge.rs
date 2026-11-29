@@ -81,7 +81,7 @@ impl Checkout {
                         &path,
                         DiskEntry {
                             inode,
-                            hash: content_hash(&text),
+                            hash: Some(content_hash(&text)),
                             size: text.len() as u64,
                             mtime_ns: 0,
                             executable: false,
@@ -320,7 +320,7 @@ fn a_binary_file_moved_elsewhere_is_written_before_it_leaves_its_old_path() {
     let inode = family.tree().paths()["logo.png"];
     let entry = DiskEntry {
         inode,
-        hash: BlobHash([3; 32]),
+        hash: Some(BlobHash([3; 32])),
         size: 3,
         mtime_ns: 0,
         executable: false,
@@ -502,7 +502,7 @@ fn a_text_blob_whose_base_isnt_here_is_left_as_it_is_on_disk_until_it_arrives() 
     // Moved meanwhile, it stays where it was until the base is here, then
     // moves as it's written.
     let version = family.thread_head(THREAD);
-    let entry = DiskEntry { inode: notes, hash: content_hash("notes\n"), size: 6, mtime_ns: 0, executable: false, version };
+    let entry = DiskEntry { inode: notes, hash: Some(content_hash("notes\n")), size: 6, mtime_ns: 0, executable: false, version };
     let bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::from([("notes.txt".to_owned(), entry)]));
     let moved = family.delta(
         ActorId(2),

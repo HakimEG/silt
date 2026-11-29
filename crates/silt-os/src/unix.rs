@@ -43,6 +43,10 @@ pub fn is_executable(metadata: &fs::Metadata) -> bool {
     metadata.permissions().mode() & 0o111 != 0
 }
 
+pub fn stat_extra(metadata: &fs::Metadata) -> (i64, u64, u32) {
+    (metadata.ctime().saturating_mul(1_000_000_000).saturating_add(metadata.ctime_nsec()), metadata.ino(), metadata.mode())
+}
+
 pub fn without_run_extension(_name: &str) -> Option<&str> {
     None
 }

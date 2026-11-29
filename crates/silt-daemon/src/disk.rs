@@ -43,6 +43,16 @@ pub struct Scanned {
     pub mtime_ns: i64,
     pub executable: bool,
     pub body: Body,
+    /// The `stat` the file was opened with, and when it was taken.
+    pub stat: silt_os::FileStat,
+    pub observed_ns: i64,
+}
+
+/// Now, in nanoseconds since the epoch, as file times are.
+pub fn now_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_nanos()).unwrap_or(i64::MAX))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -154,6 +164,7 @@ pub fn read(root: &Path, path: &str) -> io::Result<Option<RawFile>> {
 /// blocks; capture runs it on blocking threads.
 pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, git: Option<GitOid>, blobs: &BlobStore) -> io::Result<Scan> {
     use std::io::{Read as _, Seek as _};
+    let observed_ns = now_ns();
     let Some((full, metadata)) = regular(root, path)? else {
         return Ok(Scan::Absent);
     };
@@ -167,7 +178,8 @@ pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, git: Option<GitOid
     let limit = TEXT_LIMIT as u64 + 1;
     let mut head = Vec::with_capacity(usize::try_from(metadata.len().min(limit)).unwrap_or(TEXT_LIMIT));
     io::Read::by_ref(&mut file).take(limit).read_to_end(&mut head)?;
-    let found = |hash, size, body| Scan::Found(Scanned { hash, size, mtime_ns, executable, body });
+    let stat = silt_os::FileStat::of(&metadata);
+    let found = |hash, size, body| Scan::Found(Scanned { hash, size, mtime_ns, executable, body, stat, observed_ns });
     if head.len() <= TEXT_LIMIT {
         let (hash, size) = (BlobStore::hash(&head), head.len() as u64);
         if known == Some(hash) {

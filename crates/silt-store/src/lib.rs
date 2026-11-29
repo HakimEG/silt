@@ -1,6 +1,7 @@
 mod blobs;
 mod chunks;
 mod file_states;
+mod folder_files;
 mod named;
 mod packed;
 mod plugin_calls;
@@ -18,6 +19,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePo
 
 pub use blobs::{Blob, BlobStore, ChunkError, Chunked, hash_file};
 pub use file_states::FileStates;
+pub use folder_files::FolderFile;
 pub use plugin_calls::{GrantRecord, PluginCallRecord};
 pub use queue::{QueuedFile, QueuedPrompt};
 
@@ -151,7 +153,8 @@ pub struct CheckoutRecord {
 pub struct DiskFile {
     /// The id of the delta that created the file's inode.
     pub inode: DeltaId,
-    pub hash: BlobHash,
+    /// `None` for a file listed as matching its version, not yet read.
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
     pub executable: bool,
@@ -1706,16 +1709,20 @@ impl Store {
         let mut buffer = Vec::new();
         rows.into_iter()
             .map(|(path, inode, hash, size, mtime_ns, executable, version)| {
-                let mut hash_bytes = [0; 32];
-                if hash.len() != 64 {
-                    return Err(StoreError::Corrupt { what: "hash" });
-                }
-                unhex_into(hash, &mut hash_bytes)?;
+                let hash = match hash.len() {
+                    0 => None,
+                    64 => {
+                        let mut bytes = [0; 32];
+                        unhex_into(hash, &mut bytes)?;
+                        Some(BlobHash(bytes))
+                    }
+                    _ => return Err(StoreError::Corrupt { what: "hash" }),
+                };
                 Ok((
                     path,
                     DiskFile {
                         inode: postcard::from_bytes(unhex_reused(inode, &mut buffer)?)?,
-                        hash: BlobHash(hash_bytes),
+                        hash,
                         size: u64::try_from(size).unwrap_or_default(),
                         mtime_ns,
                         executable: executable != 0,
@@ -1729,6 +1736,40 @@ impl Store {
     pub async fn put_disk_file(&self, checkout: CheckoutId, path: &str, file: &DiskFile) -> Result<(), StoreError> {
         let mut connection = self.pool.acquire().await?;
         put_disk_file_in(&mut connection, checkout, path, file).await
+    }
+
+    /// [`Self::put_disk_file`] for many files, in one transaction.
+    pub async fn put_disk_files(&self, checkout: CheckoutId, files: &[(&str, DiskFile)]) -> Result<(), StoreError> {
+        let encoded = files
+            .iter()
+            .map(|(path, file)| Ok((*path, postcard::to_allocvec(&file.inode)?, file, postcard::to_allocvec(&file.version)?)))
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let mut tx = self.write_transaction().await?;
+        for batch in encoded.chunks(ROWS_PER_INSERT) {
+            // Built at runtime: sqlx's macros take a fixed number of values.
+            let mut insert = sqlx::QueryBuilder::new(
+                "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, executable, version) ",
+            );
+            insert.push_values(batch, |mut values, (path, inode, file, version)| {
+                values
+                    .push_bind(checkout.0)
+                    .push_bind(*path)
+                    .push_bind(inode.as_slice())
+                    .push_bind(file.hash.as_ref().map_or(&[][..], |hash| hash.0.as_slice()))
+                    .push_bind(i64::try_from(file.size).unwrap_or(i64::MAX))
+                    .push_bind(file.mtime_ns)
+                    .push_bind(file.executable)
+                    .push_bind(version.as_slice());
+            });
+            insert.push(
+                " ON CONFLICT (checkout_id, path) DO UPDATE SET inode = excluded.inode, hash = excluded.hash,
+                  size = excluded.size, mtime_ns = excluded.mtime_ns, executable = excluded.executable,
+                  version = excluded.version",
+            );
+            insert.build().execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn remove_disk_file(&self, checkout: CheckoutId, path: &str) -> Result<(), StoreError> {
@@ -1976,8 +2017,12 @@ async fn put_disk_file_in(
     file: &DiskFile,
 ) -> Result<(), StoreError> {
     let checkout = checkout.0;
-    let (inode, hash, version) =
-        (postcard::to_allocvec(&file.inode)?, file.hash.0.as_slice(), postcard::to_allocvec(&file.version)?);
+    // Unread is an empty hash, as the column was made `NOT NULL`.
+    let (inode, hash, version) = (
+        postcard::to_allocvec(&file.inode)?,
+        file.hash.as_ref().map_or(&[][..], |hash| hash.0.as_slice()),
+        postcard::to_allocvec(&file.version)?,
+    );
     let size = i64::try_from(file.size).unwrap_or(i64::MAX);
     sqlx::query!(
         "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, executable, version)

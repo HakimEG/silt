@@ -159,6 +159,12 @@ pub fn is_executable(_metadata: &fs::Metadata) -> bool {
     false
 }
 
+/// Windows' file index needs an open handle, and its change time isn't in
+/// `Metadata`, so only the creation time is compared.
+pub fn stat_extra(metadata: &fs::Metadata) -> (i64, u64, u32) {
+    (i64::try_from(metadata.creation_time()).unwrap_or(i64::MAX), 0, metadata.file_attributes())
+}
+
 /// The directories the machine's and the user's `Path` list now, expanded,
 /// as a process Explorer started after the last change would get them.
 pub fn configured_path_dirs() -> Vec<PathBuf> {
