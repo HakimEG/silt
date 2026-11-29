@@ -151,6 +151,15 @@ pub struct CheckoutRecord {
 }
 
 /// What a checkout last read from or wrote to disk for one file.
+/// A checkout's write of file `inode` waiting for blob `blob` (ADR 0146).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParkedWrite {
+    pub checkout: CheckoutId,
+    pub inode: DeltaId,
+    pub blob: BlobHash,
+    pub force: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskFile {
     /// The id of the delta that created the file's inode.
@@ -1151,6 +1160,9 @@ impl Store {
         sqlx::query!("DELETE FROM disk_files WHERE checkout_id IN (SELECT id FROM checkouts WHERE thread_id = ?1)", id)
             .execute(&mut *tx)
             .await?;
+        sqlx::query!("DELETE FROM parked_writes WHERE checkout_id IN (SELECT id FROM checkouts WHERE thread_id = ?1)", id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query!("DELETE FROM checkout_git_states WHERE thread_id = ?1", id).execute(&mut *tx).await?;
         sqlx::query!("DELETE FROM checkouts WHERE thread_id = ?1", id).execute(&mut *tx).await?;
         sqlx::query!("DELETE FROM thread_seen_marks WHERE thread_id = ?1", id).execute(&mut *tx).await?;
@@ -1665,6 +1677,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         sqlx::query!("DELETE FROM disk_files WHERE checkout_id = ?", checkout).execute(&mut *tx).await?;
+        sqlx::query!("DELETE FROM parked_writes WHERE checkout_id = ?", checkout).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1843,6 +1856,48 @@ impl Store {
             sqlx::query!("DELETE FROM disk_files WHERE checkout_id = ? AND path = ?", checkout, path).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Notes that the checkout's file `inode` waits for blob `blob` before
+    /// it's written, so a restart still writes it (ADR 0146). `force` is
+    /// kept as the write had it: once set for a file and blob, it stays.
+    pub async fn park_write(&self, checkout: CheckoutId, inode: DeltaId, blob: BlobHash, force: bool) -> Result<(), StoreError> {
+        let (checkout, inode, blob) = (checkout.0, postcard::to_allocvec(&inode)?, blob.0.as_slice());
+        sqlx::query!(
+            "INSERT INTO parked_writes (checkout_id, inode, blob, force) VALUES (?, ?, ?, ?)
+             ON CONFLICT (checkout_id, inode, blob) DO UPDATE SET force = force OR excluded.force",
+            checkout,
+            inode,
+            blob,
+            force,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The checkout writes waiting for a blob, as [`Self::park_write`] noted them.
+    pub async fn parked_writes(&self) -> Result<Vec<ParkedWrite>, StoreError> {
+        let rows = sqlx::query!(r#"SELECT checkout_id, inode, blob, force AS "force: bool" FROM parked_writes"#)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(ParkedWrite {
+                    checkout: CheckoutId(row.checkout_id),
+                    inode: postcard::from_bytes(&row.inode)?,
+                    blob: BlobHash(row.blob.as_slice().try_into().map_err(|_| StoreError::Corrupt { what: "hash" })?),
+                    force: row.force,
+                })
+            })
+            .collect()
+    }
+
+    /// Forgets the writes waiting for blob `blob`, now here.
+    pub async fn unpark_writes(&self, blob: BlobHash) -> Result<(), StoreError> {
+        let blob = blob.0.as_slice();
+        sqlx::query!("DELETE FROM parked_writes WHERE blob = ?", blob).execute(&self.pool).await?;
         Ok(())
     }
 

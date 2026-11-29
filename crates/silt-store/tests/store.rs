@@ -4,7 +4,7 @@ use silt_crdt::{InodeKind, Parent};
 use silt_log::{Author, Content, Family, Op};
 use silt_store::{
     AgentMessageKind, AgentRunRecord, BlobStore, DiskFile, FolderFile, SearchHit, SearchRow, SessionFileOffset, SessionRead,
-    SessionRecord, Snapshot, Store, ThreadRecord, ThreadSeenRecord,
+    ParkedWrite, SessionRecord, Snapshot, Store, ThreadRecord, ThreadSeenRecord,
 };
 use silt_types::{ActorId, BlobHash, DeltaId, FamilyId, Frontier, Lamport, ThreadId};
 
@@ -378,6 +378,28 @@ async fn a_removed_thread_leaves_no_seen_marks_or_git_states() {
     store.remove_thread(THREAD).await.expect("removes");
     assert!(store.thread_seen_marks().await.expect("reads").is_empty(), "file names are personal data too");
     assert_eq!(store.checkout_git_state(checkout.id, THREAD).await.expect("reads"), None);
+}
+
+#[tokio::test]
+async fn writes_waiting_for_a_blob_are_kept_across_reopen_until_it_arrives() {
+    let (dir, store) = store_with_thread().await;
+    let checkout = store.add_checkout(THREAD, &PathBuf::from("/repo"), ActorId(5), false, 1).await.expect("checkout");
+    let inode = DeltaId::new(ActorId(1), Lamport(1));
+    let (large, base) = (BlobHash([1; 32]), BlobHash([2; 32]));
+    store.park_write(checkout.id, inode, large, true).await.expect("parks");
+    store.park_write(checkout.id, inode, large, false).await.expect("parks again");
+    store.park_write(checkout.id, inode, base, false).await.expect("parks another");
+    drop(store);
+
+    let store = Store::open(dir.path()).await.expect("reopens");
+    let mut parked = store.parked_writes().await.expect("reads");
+    parked.sort_by_key(|write| write.blob.0);
+    let write = |blob, force| ParkedWrite { checkout: checkout.id, inode, blob, force };
+    assert_eq!(parked, [write(large, true), write(base, false)], "a forced write stays forced");
+    store.unpark_writes(large).await.expect("forgets");
+    assert_eq!(store.parked_writes().await.expect("reads"), [write(base, false)]);
+    store.remove_thread(THREAD).await.expect("removes");
+    assert!(store.parked_writes().await.expect("reads").is_empty(), "nor once its thread is gone");
 }
 
 #[tokio::test]

@@ -742,14 +742,40 @@ impl Core {
     }
 
     /// Notes that a checkout's file waits for blob `hash`, and starts
-    /// fetching it. Until it arrives the file stays as it is on disk.
-    pub(crate) fn wait_for_blob(&mut self, family: FamilyId, hash: BlobHash, checkout: CheckoutId, inode: InodeId, force: bool) {
+    /// fetching it. Until it arrives the file stays as it is on disk. The
+    /// store keeps the note, so a restart still writes it (#339).
+    pub(crate) async fn wait_for_blob(
+        &mut self,
+        family: FamilyId,
+        hash: BlobHash,
+        checkout: CheckoutId,
+        inode: InodeId,
+        force: bool,
+    ) -> Result<(), CoreError> {
+        self.store.park_write(checkout, inode.0, hash, force).await?;
+        self.park(family, hash, Parked { checkout, inode, force });
+        self.drive_blob_fetches();
+        Ok(())
+    }
+
+    fn park(&mut self, family: FamilyId, hash: BlobHash, write: Parked) {
         let (_, parked) = self.fetches.waiting.entry(hash).or_insert_with(|| (family, Vec::new()));
-        let write = Parked { checkout, inode, force };
         if !parked.contains(&write) {
             parked.push(write);
         }
-        self.drive_blob_fetches();
+    }
+
+    /// Takes on the writes the store says wait for a blob, which an earlier
+    /// daemon, or a hook capturing without one, parked.
+    pub(crate) async fn take_parked_writes(&mut self) -> Result<(), CoreError> {
+        for write in self.store.parked_writes().await? {
+            let Some(checkout) = self.checkouts.get(&write.checkout) else {
+                continue;
+            };
+            let parked = Parked { checkout: write.checkout, inode: InodeId(write.inode), force: write.force };
+            self.park(checkout.family, write.blob, parked);
+        }
+        Ok(())
     }
 
     /// Starts fetching each blob a write waits for, off the core, unless it's
@@ -844,6 +870,10 @@ impl Core {
         let Some((family_id, parked)) = self.fetches.waiting.remove(&hash) else {
             return;
         };
+        // Before writing: a write that still waits parks itself again.
+        if let Err(error) = self.store.unpark_writes(hash).await {
+            warn!(%hash, %error, "could not forget the writes that waited for a file");
+        }
         for Parked { checkout: checkout_id, inode, force } in parked {
             let Some(checkout) = self.checkouts.get(&checkout_id) else {
                 continue;
