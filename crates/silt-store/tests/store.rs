@@ -659,8 +659,9 @@ async fn a_long_lived_store_empties_its_wal_once_writes_pause_and_readers_let_go
 
     // A reader in the middle of a read holds the WAL, as the file states'
     // reader does, and writers mustn't wait for it.
-    let reader = rusqlite::Connection::open_with_flags(dir.path().join("silt.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .expect("reader opens");
+    let reader =
+        rusqlite::Connection::open_with_flags(dir.path().join("silt.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("reader opens");
     reader.execute_batch("BEGIN; SELECT COUNT(*) FROM file_states;").expect("reads");
     assert!(!wal_below(dir.path(), LIMIT, 25).await, "emptied under a reader");
     let started = std::time::Instant::now();
