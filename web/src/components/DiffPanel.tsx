@@ -219,14 +219,15 @@ function HideBox({ on, onChange, disabled = false, label, title }: BoxProps & { 
 
 /** Says what a diff leaves out, as what's on disk may differ. */
 export function HiddenNote({ hidden }: { hidden: Hidden }) {
-  const left = [
+  const short = [hidden.hideGit && 'git’s', hidden.hideOthers && 'other agents’'].filter(Boolean)
+  if (short.length === 0) return null
+  const long = [
     hidden.hideGit && 'what git rewrote, as a checkout, pull or stash does',
     hidden.hideOthers && 'other agents’ edits in this clone',
   ].filter(Boolean)
-  if (left.length === 0) return null
   return (
-    <p role="note" className="text-xs text-fg-2">
-      Without {left.join(', or ')}; what's on disk may differ.
+    <p role="note" className="truncate text-xs text-fg-2" title={`Without ${long.join(', or ')}; what's on disk may differ.`}>
+      Hiding {short.join(' and ')} changes; disk may differ.
     </p>
   )
 }

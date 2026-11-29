@@ -33,7 +33,8 @@ test("other agents' changes are hidden apart from git's, and the choice is kept"
   expect(others).toBeChecked()
   expect(screen.getByRole('checkbox', { name: 'Hide git’s changes' })).not.toBeChecked()
   expect(localStorage.getItem('silt.hide-others')).toBe('true')
-  expect(screen.getByRole('note')).toHaveTextContent('Without other agents’ edits in this clone')
+  expect(screen.getByRole('note')).toHaveTextContent('Hiding other agents’ changes; disk may differ.')
+  expect(screen.getByRole('note')).toHaveAttribute('title', expect.stringContaining('other agents’ edits in this clone'))
 })
 
 test('against main neither can be hidden', () => {
