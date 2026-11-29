@@ -6279,6 +6279,7 @@ dependencies = [
 name = "silt-checkout"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "proptest",
  "silt-crdt",
  "silt-log",

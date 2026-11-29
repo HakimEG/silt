@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
-use silt_checkout::{Bridge, DiskAction, DiskContent, DiskEntry, DiskFile};
+use silt_checkout::{Bridge, DiskAction, DiskContent, DiskEntry, DiskFile, TextBase};
 use silt_crdt::InodeId;
 use silt_git::{ListedFile, Repo};
 use silt_log::{Author, Base, BaseText, ConvOp, Delta, GitOp, Hide, Op, ThreadState, ThreadView};
@@ -2375,18 +2375,20 @@ impl Core {
         batch.paths.push(path.to_owned());
         batch.deltas.extend(ingested.deltas);
         batch.actions.extend(ingested.actions);
+        batch.bases.extend(ingested.bases);
         Ok(())
     }
 
     /// Stores what `batch` staged, in one transaction, then does what follows
     /// from it. Returns paths that changed again meanwhile.
     async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
-        let Captured { deltas, actions, paths, touched, again, .. } = std::mem::take(batch);
+        let Captured { deltas, actions, paths, touched, again, bases, .. } = std::mem::take(batch);
         if paths.is_empty() {
             return again;
         }
         let flushed: Result<Vec<String>, CoreError> = async {
             let family_id = self.checkout(checkout_id)?.family;
+            self.store_bases(bases).await?;
             self.persist_captured(family_id, checkout_id, &deltas, &paths).await?;
             let author = self.author_for(checkout_id);
             for path in &touched {
@@ -2404,6 +2406,17 @@ impl Core {
                 again
             }
         }
+    }
+
+    /// Stores the text bases a batch's deltas name, before the deltas, so
+    /// no stored delta names a base this machine lacks. A base found again,
+    /// as by a second thread in the same folder, is only kept fresh, so a
+    /// sweep running meanwhile leaves it.
+    async fn store_bases(&self, bases: Vec<TextBase>) -> Result<(), CoreError> {
+        for TextBase { text, .. } in bases {
+            self.store.blobs().put(text.as_bytes()).await?;
+        }
+        Ok(())
     }
 
     /// Stores `deltas` recorded from the checkout's files with its records
@@ -3515,6 +3528,8 @@ struct Captured {
     touched: Vec<String>,
     /// Those to read again.
     again: Vec<String>,
+    /// The text bases the deltas name.
+    bases: Vec<TextBase>,
     bytes: usize,
 }
 
