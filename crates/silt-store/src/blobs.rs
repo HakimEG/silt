@@ -589,8 +589,11 @@ fn restore_set_aside(root: &Path) -> io::Result<usize> {
 }
 
 fn temporary_name() -> String {
+    // The clock alone can repeat between threads: macOS's counts microseconds.
+    static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-    format!(".{}-{unique}.tmp", std::process::id())
+    let taken = TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!(".{}-{unique}-{taken}.tmp", std::process::id())
 }
 
 fn blob_path(root: &Path, hash: BlobHash) -> PathBuf {
