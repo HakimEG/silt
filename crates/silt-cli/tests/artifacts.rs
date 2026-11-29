@@ -737,6 +737,11 @@ fn the_hosted_app_asks_a_pages_question_of_the_persons_computer() {
 fn the_hosted_app_reads_a_threads_files_with_no_device_online() {
     let world = world();
     let laptop = &world.laptop;
+    // A commit only the laptop has, which it pushes to the server's mirror with what it's built on.
+    fs::write(laptop.repo.join("src/lib.rs"), "pub fn wip() {}\n").expect("write");
+    common::git(&laptop.repo, &["add", "."]);
+    common::git(&laptop.repo, &["commit", "-q", "-m", "wip, not pushed"]);
+    let wip = common::git(&laptop.repo, &["rev-parse", "HEAD"]).trim().to_owned();
     let started = laptop.web(
         "POST",
         "/api/agents/start",
@@ -757,8 +762,30 @@ fn the_hosted_app_reads_a_threads_files_with_no_device_online() {
     );
     let grant = serde_json::json!({"capability": "files", "state": "granted"});
     browser.call("PUT", &format!("/threads/{thread}/artifacts/{id}/grants"), Some(grant));
-    laptop.silt(&["daemon", "stop"]);
     let files = format!("/threads/{thread}/artifacts/{id}/files");
+    let mirrored = || {
+        let Some(mirror) = fs::read_dir(world.server.data.join("git")).ok().and_then(|mut dirs| dirs.next()).and_then(Result::ok)
+        else {
+            return false;
+        };
+        common::git(&mirror.path(), &["for-each-ref", "--format=%(objectname)", "refs/silt/"]).contains(&wip)
+    };
+    assert!(eventually(mirrored), "the laptop's commit is on the server's mirror");
+    // Not in git: its text is a base the laptop uploads before its deltas (ADR 0146).
+    let checkouts = laptop.repo.join(".silt/checkouts");
+    let checkout = fs::read_dir(&checkouts).expect("checkouts").flatten().next().expect("the thread's checkout").path();
+    fs::write(checkout.join("src/notes.md"), "untracked notes\n").expect("write");
+    let thread_id: silt_types::ThreadId = thread.parse().expect("an id");
+    // Pulled through the server, so the server has it.
+    let pulled = || {
+        let known = world.home.web_answer("GET", &format!("/api/threads/{thread}/replica?after=0"), None).0 == "200";
+        known && {
+            let deltas = common::replica_deltas(|path| world.home.web("GET", path, None), &thread);
+            !common::file_ops(&deltas, thread_id, "src/notes.md").is_empty()
+        }
+    };
+    assert!(eventually(pulled), "the new file reaches the server: {}", laptop.daemon_log());
+    laptop.silt(&["daemon", "stop"]);
     let mut listed = serde_json::Value::Null;
     assert!(
         eventually(|| {
@@ -775,6 +802,8 @@ fn the_hosted_app_reads_a_threads_files_with_no_device_online() {
         read["text"].as_str().is_some_and(|text| text.contains("fn main")) || read.to_string().contains("isn't on the server"),
         "read from the mirror, or said why not: {read}"
     );
+    let notes = browser.call("POST", &files, Some(serde_json::json!({"op": "read", "path": "src/notes.md"})));
+    assert_eq!(notes["text"], "untracked notes\n", "read from the server's own blobs: {notes}");
     let outside = browser.call("POST", &files, Some(serde_json::json!({"op": "read", "path": "README.md"})));
     assert!(outside["text"].is_null(), "outside its globs: {outside}");
 }

@@ -2413,10 +2413,8 @@ impl Core {
     /// as by a second thread in the same folder, is only kept fresh, so a
     /// sweep running meanwhile leaves it.
     async fn store_bases(&self, bases: Vec<TextBase>) -> Result<(), CoreError> {
-        for TextBase { text, .. } in bases {
-            self.store.blobs().put(text.as_bytes()).await?;
-        }
-        Ok(())
+        let texts = bases.into_iter().map(|base| base.text.into_bytes()).collect();
+        Ok(self.store.blobs().put_all(texts).await?)
     }
 
     /// Stores `deltas` recorded from the checkout's files with its records
@@ -3455,6 +3453,19 @@ impl Core {
         family.apply(delta.clone(), &mut HashMap::new())?;
         self.persist(source.family, &[delta]).await?;
         Ok(fork)
+    }
+}
+
+/// The characters a delta's text base brings to its file, counted as the
+/// delta's insert: a new text file is a base rather than an insert of its
+/// text (ADR 0146).
+pub(crate) fn based_chars(bases: &mut dyn BaseText, op: &Op) -> usize {
+    match op {
+        Op::Create { content: silt_log::Content::TextBlob(hash), .. }
+        | Op::SetContent { content: silt_log::Content::TextBlob(hash), .. } => {
+            bases.text(Base::Blob(*hash)).map_or(0, |text| text.chars().count())
+        }
+        _ => 0,
     }
 }
 

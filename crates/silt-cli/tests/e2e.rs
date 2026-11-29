@@ -3,6 +3,8 @@
 //! the hooks and edits a file inside a tool call: its `short` script, or
 //! `tools` for a session with tools of every kind.
 
+mod common;
+
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -423,6 +425,25 @@ fn a_session_recorded_without_the_daemon_projects_as_one_recorded_by_it() {
         assert!(recorded_alone.contains(&format!("✎ {file}")), "{tool}'s edit of {file} is credited to it:\n{recorded_alone}");
     }
     assert!(recorded_alone.contains("outside tool calls: src/helper.rs +1"), "the edit by hand:\n{recorded_alone}");
+
+    // New text is a base held once in the blob store, edited as text, with the daemon and without (ADR 0146).
+    let based = |text: &str| format!("{:?}", silt_log::Content::TextBlob(common::text_base(text)));
+    let recorded = |env: &Env| {
+        let api = Api::open(env);
+        let id = api.ok("GET", "/api/threads", None)[0]["id"].as_str().expect("a thread").to_owned();
+        let deltas = common::replica_deltas(|path| api.ok("GET", path, None), &id);
+        let thread: silt_types::ThreadId = id.parse().expect("an id");
+        ["NOTES.md", "src/helper.rs"].map(|path| common::file_ops(&deltas, thread, path))
+    };
+    let [notes, helper] = recorded(&with_daemon);
+    assert_eq!(notes, [based("# Notes\n")], "one base, no insert");
+    assert_eq!(helper, [based("pub fn help() {}\n"), "text".to_owned()], "the edit by hand is text on the base");
+    assert_eq!(recorded(&without), [notes, helper], "the same deltas without the daemon");
+    for env in [&with_daemon, &without] {
+        for text in ["# Notes\n", "pub fn help() {}\n"] {
+            assert!(common::holds_blob(&env.silt_home, common::text_base(text)), "{text:?} is stored");
+        }
+    }
 }
 
 #[test]
