@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use silt_crdt::InodeId;
-use silt_log::{Applied, ConvOp, Delta, LogError, Op};
+use silt_log::{Applied, Base, ConvOp, Delta, FileView, LogError, Op};
 use silt_proto::{Listing, ThreadInfo};
 use silt_store::{CheckoutId, SearchRow, Store, SyncState, ThreadRecord};
 use silt_sync::{ClientSync, Effect, Outcome};
@@ -350,16 +350,26 @@ impl Core {
         let mut heads_before = HashMap::new();
         if self.families.contains_key(&family_id) {
             let repo = self.family_repo(family_id)?;
-            let family = self.families.get_mut(&family_id).expect("checked above");
             for checkout in self.checkouts.values().filter(|checkout| checkout.family == family_id) {
-                heads_before.insert(checkout.record.thread, family.thread_head(checkout.record.thread));
+                heads_before.insert(checkout.record.thread, self.families[&family_id].thread_head(checkout.record.thread));
             }
-            for (index, delta) in deltas.into_iter().enumerate() {
-                match family.apply(delta.clone(), &mut RepoBases(&repo)) {
-                    Ok(Applied::New) => fresh.push(delta),
+            let mut index = 0;
+            while let Some(delta) = deltas.get(index) {
+                let family = self.families.get_mut(&family_id).expect("checked above");
+                match family.apply(delta.clone(), &mut RepoBases::new(&repo, self.store.blobs())) {
+                    Ok(Applied::New) => fresh.push(delta.clone()),
                     Ok(Applied::AlreadyKnown) => {}
-                    Err(LogError::MissingBase(oid)) => {
-                        warn!(%oid, family = %family_id, "a delta from the server needs a git blob this clone doesn't have yet");
+                    // A text base is fetched as any blob is, then the delta is tried again (ADR 0146).
+                    Err(LogError::MissingBase(Base::Blob(hash))) if !self.store.blobs().contains(hash) => {
+                        if let Err(error) = self.blob(family_id, hash).await {
+                            warn!(%error, %hash, family = %family_id, "a delta from the server needs a text base that couldn't be fetched");
+                            stopped = Some(index);
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(LogError::MissingBase(base)) => {
+                        warn!(%base, family = %family_id, "a delta from the server needs a base this machine doesn't have yet");
                         stopped = Some(index);
                         break;
                     }
@@ -368,6 +378,7 @@ impl Core {
                         warn!(%error, id = %delta.span.first(), thread = %delta.thread, op, "skipping a delta from the server that can't apply here");
                     }
                 }
+                index += 1;
             }
         } else {
             let raw = self.families.raw_entry(family_id);
@@ -444,11 +455,42 @@ impl Core {
             } else {
                 deltas.iter().filter(|delta| !checkout.bridge.is_own(delta)).filter_map(touched_inode).collect()
             };
-            let actions = checkout.bridge.reconcile(&self.families[&family_id], &mut RepoBases(&checkout.repo), inodes);
+            let thread = checkout.record.thread;
+            self.fetch_bases_of(family_id, thread, &inodes).await;
+            let checkout = &self.checkouts[&id];
+            let actions = checkout.bridge.reconcile(
+                &self.families[&family_id],
+                &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+                inodes,
+            );
             let again = self.perform(id, actions).await?;
             self.ingest_changed_meanwhile(id, again).await?;
         }
         Ok(())
+    }
+
+    /// Fetches the text bases of `inodes` in `thread` that this machine
+    /// lacks, so the checkout writes them through git's filters. One that
+    /// can't be fetched leaves its file as it is on disk (ADR 0146).
+    pub(crate) async fn fetch_bases_of(&mut self, family_id: FamilyId, thread: ThreadId, inodes: &[InodeId]) {
+        let Some(family) = self.families.get(&family_id) else {
+            return;
+        };
+        let view = family.thread_view(thread);
+        let mut missing: Vec<BlobHash> = inodes
+            .iter()
+            .filter_map(|inode| match view.file(*inode) {
+                Some(FileView::TextBlob(hash)) if !self.store.blobs().contains(hash) => Some(hash),
+                _ => None,
+            })
+            .collect();
+        missing.sort_unstable_by_key(|hash| hash.0);
+        missing.dedup();
+        for hash in missing {
+            if let Err(error) = self.blob(family_id, hash).await {
+                warn!(%error, %hash, family = %family_id, "a file's text base couldn't be fetched; it's left as it is on disk");
+            }
+        }
     }
 
     /// A repository to read the family's git blobs from.
@@ -761,7 +803,7 @@ impl Core {
                 continue;
             };
             // As the thread has it now, which may have moved on meanwhile.
-            let actions = checkout.bridge.reconcile(family, &mut RepoBases(&checkout.repo), vec![inode]);
+            let actions = checkout.bridge.reconcile(family, &mut RepoBases::new(&checkout.repo, self.store.blobs()), vec![inode]);
             let written = match self.perform_with(checkout_id, actions, force).await {
                 Ok(again) => self.ingest_changed_meanwhile(checkout_id, again).await,
                 Err(error) => Err(error),

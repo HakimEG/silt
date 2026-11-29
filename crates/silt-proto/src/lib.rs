@@ -41,7 +41,7 @@ pub mod view;
 /// (ADR 0121). 26: a person's memory, threads of the reserved projects
 /// `silt:memory` and `silt:memory/<project>`, kept private and out of every
 /// org (ADR 0137).
-pub const PROTOCOL: u32 = 26;
+pub const PROTOCOL: u32 = 27;
 pub const PROTOCOL_HEADER: &str = "silt-protocol";
 pub const GENERATION_HEADER: &str = "silt-generation";
 
@@ -566,6 +566,17 @@ pub struct BlobState {
     /// The machine whose message named it, by its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// It changed on the machine that held it before anything uploaded it,
+    /// so no one has it (ADR 0146).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_kept: bool,
+}
+
+/// Blobs a machine held by reference that changed before it uploaded them,
+/// sent with its push so the server notes them as not kept (ADR 0146).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotKept {
+    pub blobs: Vec<silt_types::BlobHash>,
 }
 
 /// Whether a project's commits get Silt's git notes (ADR 0042).

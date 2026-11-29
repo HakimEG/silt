@@ -91,6 +91,10 @@ pub struct Watchers {
     /// Whether running out of watches was logged yet.
     warned: AtomicBool,
     poll_everything: bool,
+    /// Runs after each walk, before its watches are added, so a test can
+    /// make a directory in between.
+    #[cfg(test)]
+    walked: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 /// One checkout being watched, until this is dropped.
@@ -145,6 +149,8 @@ impl Watchers {
             polled: Mutex::default(),
             warned: AtomicBool::default(),
             poll_everything,
+            #[cfg(test)]
+            walked: Mutex::default(),
         });
         let weak = Arc::downgrade(&watchers);
         std::thread::Builder::new()
@@ -227,6 +233,10 @@ impl Watchers {
         // no event, so the walk is taken again until it finds nothing new.
         for _ in 0..REWALKS {
             let found: BTreeSet<PathBuf> = dirs_to_watch(repos, root, dir).into_iter().collect();
+            #[cfg(test)]
+            if let Some(walked) = lock(&self.walked).as_mut() {
+                walked();
+            }
             let (polled, stale, wanted) = {
                 let mut shared = lock(&self.shared);
                 let Some(state) = shared.roots.get_mut(root).filter(|state| !state.recursive) else {
@@ -762,6 +772,33 @@ mod tests {
             at += Duration::from_millis(250);
         }
         assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn a_directory_made_between_a_walk_and_its_watches_is_watched() {
+        if !one_dir_at_a_time(RecommendedWatcher::kind()) {
+            return;
+        }
+        let (_dir, root) = git_repo();
+        std::fs::create_dir(root.join("src")).expect("mkdir");
+        let watchers = Watchers::new();
+        let late = root.join("src/late");
+        let made = late.clone();
+        *lock(&watchers.walked) = Some(Box::new(move || {
+            let _ = std::fs::create_dir(&made);
+        }));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _watched = watchers.watch(&root, move |paths| {
+            let _ = sender.send(paths);
+        });
+        watchers.settled();
+        *lock(&watchers.walked) = None;
+        assert!(watched_paths(&watchers).contains(&late), "{:?}", watched_paths(&watchers));
+        receiver.try_iter().for_each(drop);
+        std::fs::write(late.join("file.rs"), "written in it").expect("write");
+        until("the file written there is heard", || {
+            receiver.try_iter().flatten().any(|path| late.join("file.rs").starts_with(&path))
+        });
     }
 
     #[test]

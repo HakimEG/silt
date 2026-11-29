@@ -31,7 +31,7 @@ pub(crate) async fn family(store: &Store, family_id: FamilyId, repo: Option<&Rep
     };
     let snapshot = usable(store, store.snapshot(family_id).await?);
     let outdated = is_outdated(snapshot.as_ref());
-    let (family, covered) = replay(snapshot.as_ref(), deltas, &mut RepoBases(repo), Some(file_reader(store)));
+    let (family, covered) = replay(snapshot.as_ref(), deltas, &mut RepoBases::new(repo, store.blobs()), Some(file_reader(store)));
     Ok(Loaded::Projected { family: Box::new(family), covered, outdated })
 }
 
@@ -77,8 +77,12 @@ pub(crate) async fn family_unread(store: &Store, family_id: FamilyId, repo: Opti
         return Ok(loaded);
     }
     let outdated = is_outdated(snapshot.as_ref());
-    let (family, covered) =
-        replay(snapshot.as_ref(), stored.decode(0..stored.len())?, &mut RepoBases(repo), Some(file_reader(store)));
+    let (family, covered) = replay(
+        snapshot.as_ref(),
+        stored.decode(0..stored.len())?,
+        &mut RepoBases::new(repo, store.blobs()),
+        Some(file_reader(store)),
+    );
     Ok(Loaded::Projected { family: Box::new(family), covered, outdated })
 }
 
@@ -99,7 +103,7 @@ fn unread(store: &Store, snapshot: &Snapshot, stored: &Arc<StoredDeltas>, repo: 
     let Ok(mut family) = Family::from_snapshot_unread(&snapshot.data, snapshot.format, covered, last, read, files) else {
         return Ok(None);
     };
-    apply_stored(&mut family, stored.decode(covered..stored.len())?, &mut RepoBases(repo));
+    apply_stored(&mut family, stored.decode(covered..stored.len())?, &mut RepoBases::new(repo, store.blobs()));
     let outdated = is_outdated(Some(snapshot));
     Ok(Some(Loaded::Projected { family: Box::new(family), covered, outdated }))
 }

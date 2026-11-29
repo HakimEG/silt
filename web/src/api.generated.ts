@@ -1114,7 +1114,12 @@ damaged?: boolean,
 /**
  * The machine whose message named it, by its name.
  */
-from?: string | null, };
+from?: string | null, 
+/**
+ * It changed on the machine that held it before anything uploaded it,
+ * so no one has it (ADR 0146).
+ */
+not_kept?: boolean, };
 
 export type CutView = { 
 /**

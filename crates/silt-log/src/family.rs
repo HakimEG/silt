@@ -23,15 +23,32 @@ pub use log::ReadCovered;
 pub use snapshot::{SNAPSHOT_FORMAT, SnapshotError, TakenSnapshot, is_readable_format, snapshot_files};
 use turns::Turns;
 
-/// Supplies the text of git blobs, which the projection needs the first
-/// time a file that came from git is edited.
-pub trait BaseText {
-    fn text(&mut self, oid: GitOid) -> Option<String>;
+/// What a file's text starts from before its first edit: git's object, or
+/// a blob of the family's (ADR 0146).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Base {
+    Git(GitOid),
+    Blob(BlobHash),
 }
 
-impl BaseText for HashMap<GitOid, String> {
-    fn text(&mut self, oid: GitOid) -> Option<String> {
-        self.get(&oid).cloned()
+impl std::fmt::Display for Base {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Git(oid) => write!(f, "git blob {oid}"),
+            Self::Blob(hash) => write!(f, "blob {hash}"),
+        }
+    }
+}
+
+/// Supplies the text of bases, which the projection needs the first time a
+/// file held by reference is edited.
+pub trait BaseText {
+    fn text(&mut self, base: Base) -> Option<String>;
+}
+
+impl BaseText for HashMap<Base, String> {
+    fn text(&mut self, base: Base) -> Option<String> {
+        self.get(&base).cloned()
     }
 }
 
@@ -45,8 +62,8 @@ pub enum LogError {
     Tree(#[from] TreeError),
     #[error("span of {span_len} ids does not match an operation of {units} units")]
     SpanLengthMismatch { span_len: u64, units: usize },
-    #[error("git blob {0} is needed to edit a file but is not available")]
-    MissingBase(GitOid),
+    #[error("{0} is needed to edit a file but is not available")]
+    MissingBase(Base),
     #[error("inode {0:?} is not a file")]
     NotAFile(InodeId),
     #[error(transparent)]
@@ -66,13 +83,80 @@ pub enum FileView {
     /// Unchanged since it came from git.
     GitText(GitOid),
     Blob(BlobHash),
+    /// Unchanged since its base, the blob, was recorded.
+    TextBlob(BlobHash),
+    /// Over the record limit: only its size is known.
+    Unrecorded {
+        size: u64,
+    },
 }
 
+impl FileView {
+    /// The base to fetch before the file's text can be read.
+    pub fn base(&self) -> Option<Base> {
+        match self {
+            Self::GitText(oid) => Some(Base::Git(*oid)),
+            Self::TextBlob(hash) => Some(Base::Blob(*hash)),
+            Self::Text(_) | Self::Blob(_) | Self::Unrecorded { .. } => None,
+        }
+    }
+}
+
+/// Snapshots encode this by position, so new variants go last.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum FileContent {
     Text(TextDoc),
     GitText(GitOid),
     Blob(BlobHash),
+    TextBlob(BlobHash),
+    Unrecorded {
+        size: u64,
+    },
+    /// A `TextBlob` once edited: its base's characters are the blob's, so
+    /// blame gives them to the delta that set it rather than to git.
+    BlobText(TextDoc),
+}
+
+impl FileContent {
+    fn base(&self) -> Option<Base> {
+        match self {
+            Self::GitText(oid) => Some(Base::Git(*oid)),
+            Self::TextBlob(hash) => Some(Base::Blob(*hash)),
+            Self::Text(_) | Self::BlobText(_) | Self::Blob(_) | Self::Unrecorded { .. } => None,
+        }
+    }
+
+    fn doc(&self) -> Option<&TextDoc> {
+        match self {
+            Self::Text(doc) | Self::BlobText(doc) => Some(doc),
+            _ => None,
+        }
+    }
+
+    fn doc_mut(&mut self) -> Option<&mut TextDoc> {
+        match self {
+            Self::Text(doc) | Self::BlobText(doc) => Some(doc),
+            _ => None,
+        }
+    }
+
+    /// The view of anything but text, which needs a version to be read at.
+    fn unedited_view(&self) -> Option<FileView> {
+        Some(match self {
+            Self::Text(_) | Self::BlobText(_) => return None,
+            Self::GitText(oid) => FileView::GitText(*oid),
+            Self::Blob(hash) => FileView::Blob(*hash),
+            Self::TextBlob(hash) => FileView::TextBlob(*hash),
+            Self::Unrecorded { size } => FileView::Unrecorded { size: *size },
+        })
+    }
+
+    fn of_base(base: Base) -> Self {
+        match base {
+            Base::Git(oid) => Self::GitText(oid),
+            Base::Blob(hash) => Self::TextBlob(hash),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -960,9 +1044,8 @@ impl Family {
     pub fn file(&self, inode: InodeId) -> Option<FileView> {
         let state = self.files.get(&inode)?;
         Some(match &state.content {
-            FileContent::Text(doc) => FileView::Text(doc.text()),
-            FileContent::GitText(oid) => FileView::GitText(*oid),
-            FileContent::Blob(hash) => FileView::Blob(*hash),
+            FileContent::Text(doc) | FileContent::BlobText(doc) => FileView::Text(doc.text()),
+            other => other.unedited_view()?,
         })
     }
 
@@ -971,9 +1054,8 @@ impl Family {
     pub fn file_at(&self, inode: InodeId, vv: &VersionVector) -> Option<FileView> {
         let (_, content) = self.files.get(&inode)?.content_at(|id| vv.contains(id))?;
         Some(match content {
-            FileContent::Text(doc) => FileView::Text(doc.text_at_vv(vv)),
-            FileContent::GitText(oid) => FileView::GitText(*oid),
-            FileContent::Blob(hash) => FileView::Blob(*hash),
+            FileContent::Text(doc) | FileContent::BlobText(doc) => FileView::Text(doc.text_at_vv(vv)),
+            other => other.unedited_view()?,
         })
     }
 
@@ -982,9 +1064,8 @@ impl Family {
     pub fn file_where(&self, inode: InodeId, contains: impl Fn(DeltaId) -> bool) -> Option<FileView> {
         let (_, content) = self.files.get(&inode)?.content_at(&contains)?;
         Some(match content {
-            FileContent::Text(doc) => FileView::Text(doc.text_where(contains)),
-            FileContent::GitText(oid) => FileView::GitText(*oid),
-            FileContent::Blob(hash) => FileView::Blob(*hash),
+            FileContent::Text(doc) | FileContent::BlobText(doc) => FileView::Text(doc.text_where(contains)),
+            other => other.unedited_view()?,
         })
     }
 
@@ -1004,30 +1085,36 @@ impl Family {
     /// The lines of the text file at `path` as of `vv`, each with the id of
     /// its latest inserted character: `None` for a line wholly from git.
     /// `None` when no file was there, or one Silt never edited as text.
-    pub fn lines_at(&self, path: &str, vv: &VersionVector) -> Option<Vec<(String, Option<DeltaId>)>> {
+    pub fn lines_at(&self, path: &str, vv: &VersionVector, bases: &mut dyn BaseText) -> Option<Vec<(String, Option<DeltaId>)>> {
         let inode = *self.tree().at(|id| vv.contains(id)).paths().get(path)?;
-        let (_, FileContent::Text(doc)) = self.files.get(&inode)?.content_at(|id| vv.contains(id))? else {
-            return None;
-        };
-        Some(lines_of(doc.attribution_at_vv(vv)))
+        let (source, content) = self.files.get(&inode)?.content_at(|id| vv.contains(id))?;
+        match content {
+            FileContent::Text(doc) => Some(lines_of(doc.attribution_at_vv(vv), false)),
+            FileContent::BlobText(doc) => Some(lines_of(doc.attribution_at_vv(vv), true)),
+            other => unedited_lines(other, source, bases),
+        }
     }
 
     /// [`Self::lines_at`] as of the version holding exactly the ids
     /// `contains` takes, which needn't be causally closed, as with git's
     /// edits left out (ADR 0069).
-    pub fn lines_where(&self, path: &str, contains: impl Fn(DeltaId) -> bool) -> Option<Vec<(String, Option<DeltaId>)>> {
+    pub fn lines_where(
+        &self,
+        path: &str,
+        contains: impl Fn(DeltaId) -> bool,
+        bases: &mut dyn BaseText,
+    ) -> Option<Vec<(String, Option<DeltaId>)>> {
         let inode = *self.tree().at(&contains).paths().get(path)?;
-        let (_, FileContent::Text(doc)) = self.files.get(&inode)?.content_at(&contains)? else {
-            return None;
-        };
-        Some(lines_of(doc.attribution_where(contains)))
+        let (source, content) = self.files.get(&inode)?.content_at(&contains)?;
+        match content {
+            FileContent::Text(doc) => Some(lines_of(doc.attribution_where(contains), false)),
+            FileContent::BlobText(doc) => Some(lines_of(doc.attribution_where(contains), true)),
+            other => unedited_lines(other, source, bases),
+        }
     }
 
     pub fn text_doc(&self, inode: InodeId) -> Option<&TextDoc> {
-        match &self.files.get(&inode)?.content {
-            FileContent::Text(doc) => Some(doc),
-            _ => None,
-        }
+        self.files.get(&inode)?.content.doc()
     }
 
     pub fn is_executable(&self, inode: InodeId) -> bool {
@@ -1144,16 +1231,13 @@ impl Family {
                 if !self.based_on_current_content(*inode, &delta.parents)? {
                     return Ok(false);
                 }
-                let from_git = match self.files.get(inode).map(|state| &state.content) {
-                    Some(FileContent::GitText(oid)) => Some(*oid),
-                    _ => None,
-                };
+                let base = self.files.get(inode).and_then(|state| state.content.base());
                 let doc = materialize(&mut self.files, *inode, bases)?;
                 let checked =
                     doc.check(&self.graph, &TextEvent { span: delta.span, parents: delta.parents.clone(), op: op.clone() });
-                if let (Err(_), Some(oid)) = (&checked, from_git) {
+                if let (Err(_), Some(base)) = (&checked, base) {
                     // A refused delta leaves the file as it found it.
-                    self.files.get_mut(inode).expect("materialized above").content = FileContent::GitText(oid);
+                    self.files.get_mut(inode).expect("materialized above").content = FileContent::of_base(base);
                 }
                 checked?;
                 return Ok(true);
@@ -1175,16 +1259,13 @@ impl Family {
 
     fn based_on_current_content(&self, inode: InodeId, parents: &Frontier) -> Result<bool, LogError> {
         let state = self.files.get(&inode).ok_or(LogError::NotAFile(inode))?;
-        if matches!(state.content, FileContent::Blob(_)) {
+        if matches!(state.content, FileContent::Blob(_) | FileContent::Unrecorded { .. }) {
             return Ok(false);
         }
         // Every applied text event descends from the content source, so a
         // recent one in the parents' history settles it without walking back
         // to the (usually old) source.
-        let recent = match &state.content {
-            FileContent::Text(doc) => doc.heads(),
-            _ => &[],
-        };
+        let recent = state.content.doc().map_or(&[][..], TextDoc::heads);
         Ok(recent.iter().any(|head| self.graph.is_ancestor(*head, parents))
             || self.graph.is_ancestor(state.content_source, parents))
     }
@@ -1207,7 +1288,7 @@ impl Family {
                 if applies_text {
                     let event = TextEvent { span: delta.span, parents: delta.parents.clone(), op: op.clone() };
                     let graph = &self.graph;
-                    if let Some(FileContent::Text(doc)) = self.files.get_mut(inode).map(|state| &mut state.content) {
+                    if let Some(doc) = self.files.get_mut(inode).and_then(|state| state.content.doc_mut()) {
                         doc.apply(graph, &event)?;
                     }
                 }
@@ -1287,14 +1368,15 @@ impl Family {
 
 fn materialize<'a>(files: &'a mut Files, inode: InodeId, bases: &mut dyn BaseText) -> Result<&'a mut TextDoc, LogError> {
     let state = files.get_mut(&inode).ok_or(LogError::NotAFile(inode))?;
-    if let FileContent::GitText(oid) = state.content {
-        let text = bases.text(oid).ok_or(LogError::MissingBase(oid))?;
-        state.content = FileContent::Text(TextDoc::from_base(state.content_source, &text));
+    if let Some(base) = state.content.base() {
+        let text = bases.text(base).ok_or(LogError::MissingBase(base))?;
+        let doc = TextDoc::from_base(state.content_source, &text);
+        state.content = match base {
+            Base::Git(_) => FileContent::Text(doc),
+            Base::Blob(_) => FileContent::BlobText(doc),
+        };
     }
-    match &mut state.content {
-        FileContent::Text(doc) => Ok(doc),
-        _ => Err(LogError::NotAFile(inode)),
-    }
+    state.content.doc_mut().ok_or(LogError::NotAFile(inode))
 }
 
 fn tree_event(id: DeltaId, op: &Op) -> TreeEvent {
@@ -1312,18 +1394,31 @@ fn file_content(content: Content, source: DeltaId) -> FileContent {
         Content::Empty => FileContent::Text(TextDoc::from_base(source, "")),
         Content::GitText(oid) => FileContent::GitText(oid),
         Content::Blob(hash) => FileContent::Blob(hash),
+        Content::TextBlob(hash) => FileContent::TextBlob(hash),
+        Content::Unrecorded { size } => FileContent::Unrecorded { size },
     }
 }
 
+/// The lines of a file not yet edited: none for git's, whose lines git
+/// blames, and a blob base's each given to the delta that set it.
+fn unedited_lines(content: &FileContent, source: DeltaId, bases: &mut dyn BaseText) -> Option<Vec<(String, Option<DeltaId>)>> {
+    let FileContent::TextBlob(hash) = content else {
+        return None;
+    };
+    let text = bases.text(Base::Blob(*hash))?;
+    Some(text.split_terminator('\n').map(|line| (line.to_owned(), Some(source))).collect())
+}
+
 /// Characters with their ids as lines, each with the id of its latest
-/// inserted character: `None` for a line wholly from git.
-fn lines_of(attribution: Vec<(char, silt_crdt::CharId)>) -> Vec<(String, Option<DeltaId>)> {
+/// inserted character: `None` for a line wholly from git. A blob base's
+/// characters count as written by the delta that set it.
+fn lines_of(attribution: Vec<(char, silt_crdt::CharId)>, blob_base: bool) -> Vec<(String, Option<DeltaId>)> {
     let mut lines = Vec::new();
     let (mut text, mut latest) = (String::new(), None::<DeltaId>);
     for (ch, id) in attribution {
         let id = match id {
             silt_crdt::CharId::Delta(id) => Some(id),
-            silt_crdt::CharId::Base { .. } => None,
+            silt_crdt::CharId::Base { source, .. } => blob_base.then_some(source),
         };
         if ch == '\n' {
             // A newline usually comes with the line after it, so it
