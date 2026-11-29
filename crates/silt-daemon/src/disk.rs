@@ -7,18 +7,12 @@ use silt_store::BlobStore;
 use silt_types::{BlobHash, GitOid};
 
 /// A file's bytes and metadata as found on disk.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct RawFile {
     pub bytes: Vec<u8>,
     pub hash: BlobHash,
-    pub mtime_ns: i64,
     pub executable: bool,
-}
-
-impl RawFile {
-    pub fn size(&self) -> u64 {
-        self.bytes.len() as u64
-    }
 }
 
 /// Whether `bytes` are text Silt can merge character by character.
@@ -130,6 +124,7 @@ pub fn is_file(root: &Path, path: &str) -> io::Result<bool> {
     }
 }
 
+#[cfg(test)]
 pub fn read(root: &Path, path: &str) -> io::Result<Option<RawFile>> {
     let full = match inside(root, path, false) {
         Ok(full) => full,
@@ -149,12 +144,7 @@ pub fn read(root: &Path, path: &str) -> io::Result<Option<RawFile>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    Ok(Some(RawFile {
-        hash: BlobStore::hash(&bytes),
-        mtime_ns: mtime_ns(&metadata),
-        executable: silt_os::is_executable(&metadata),
-        bytes,
-    }))
+    Ok(Some(RawFile { hash: BlobStore::hash(&bytes), executable: silt_os::is_executable(&metadata), bytes }))
 }
 
 /// Reads a regular file to record it, holding at most [`TEXT_LIMIT`] of it:
@@ -280,25 +270,45 @@ fn regular(root: &Path, path: &str) -> io::Result<Option<(PathBuf, fs::Metadata)
     }
 }
 
+/// What [`replace`] wrote: its hash and metadata, the bytes not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hashed {
+    pub hash: BlobHash,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub executable: bool,
+}
+
+/// [`hash`] and [`stat`] together, for a file a write may leave alone.
+pub fn hashed(root: &Path, path: &str) -> io::Result<Option<Hashed>> {
+    let (Some((_, mtime_ns, executable)), Some((hash, size))) = (stat(root, path)?, hash(root, path)?) else {
+        return Ok(None);
+    };
+    Ok(Some(Hashed { hash, size, mtime_ns, executable }))
+}
+
 /// Writes the file atomically and durably (a synced temporary file, renamed
 /// into place), creating directories, unless, checked right before the new
 /// content takes its place, `unchanged` says someone changed it meanwhile
 /// (it gets the current content's hash, `None` if there is no file).
 /// Returns `None` when it left the file alone. A file keeps its permission
-/// bits; only whether it is executable follows the thread.
+/// bits; only whether it is executable follows the thread. `source` is
+/// copied as it's read, so a large file is never held whole.
 pub fn replace(
     root: &Path,
     path: &str,
-    bytes: &[u8],
+    source: &mut dyn io::Read,
     executable: bool,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
-) -> io::Result<Option<RawFile>> {
+) -> io::Result<Option<Hashed>> {
     let full = inside(root, path, true)?;
     let dir = full.parent().unwrap_or(root);
     let file_name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let temporary = dir.join(format!(".{file_name}.silt-tmp"));
     let mut file = fs::File::create(&temporary)?;
-    io::Write::write_all(&mut file, bytes)?;
+    let mut hasher = blake3::Hasher::new();
+    let size = io::copy(source, &mut Tee { file: &mut file, hasher: &mut hasher })?;
+    let written = BlobHash(*hasher.finalize().as_bytes());
     // Windows has no executable bit; git keeps a file's mode there.
     #[cfg(unix)]
     {
@@ -315,10 +325,12 @@ pub fn replace(
     let _ = executable;
     file.sync_all()?;
     drop(file);
-    let current = match fs::read(&full) {
-        Ok(current) => Some(BlobStore::hash(&current)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
+    let current = match hash(root, path) {
+        Ok(current) => current.map(|(hash, _)| hash),
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
     };
     if !unchanged(current) {
         fs::remove_file(&temporary)?;
@@ -327,7 +339,25 @@ pub fn replace(
     fs::rename(&temporary, &full)?;
     silt_os::sync_dir(dir)?;
     let metadata = fs::metadata(&full)?;
-    Ok(Some(RawFile { hash: BlobStore::hash(bytes), mtime_ns: mtime_ns(&metadata), executable, bytes: bytes.to_vec() }))
+    Ok(Some(Hashed { hash: written, size, mtime_ns: mtime_ns(&metadata), executable }))
+}
+
+/// Writes to a file and hashes what it wrote.
+struct Tee<'a> {
+    file: &'a mut fs::File,
+    hasher: &'a mut blake3::Hasher,
+}
+
+impl io::Write for Tee<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = io::Write::write(self.file, bytes)?;
+        self.hasher.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        io::Write::flush(self.file)
+    }
 }
 
 pub fn remove(root: &Path, path: &str) -> io::Result<()> {
@@ -351,8 +381,8 @@ fn mtime_ns(metadata: &fs::Metadata) -> i64 {
 mod tests {
     use super::*;
 
-    fn write(root: &Path, path: &str, bytes: &[u8], executable: bool) -> io::Result<RawFile> {
-        Ok(replace(root, path, bytes, executable, |_| true)?.expect("an unconditional write happens"))
+    fn write(root: &Path, path: &str, mut bytes: &[u8], executable: bool) -> io::Result<Hashed> {
+        Ok(replace(root, path, &mut bytes, executable, |_| true)?.expect("an unconditional write happens"))
     }
 
     #[cfg(unix)]
@@ -374,8 +404,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let first = write(dir.path(), "a.txt", b"recorded\n", false).expect("writes");
         std::fs::write(dir.path().join("a.txt"), "edited meanwhile\n").expect("edits");
-        let replaced =
-            replace(dir.path(), "a.txt", b"from the thread\n", false, |current| current == Some(first.hash)).expect("checks");
+        let replaced = replace(dir.path(), "a.txt", &mut &b"from the thread\n"[..], false, |current| current == Some(first.hash))
+            .expect("checks");
         assert!(replaced.is_none());
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).expect("reads"), "edited meanwhile\n");
         assert!(!dir.path().join(".a.txt.silt-tmp").exists(), "the new content is thrown away");

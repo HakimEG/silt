@@ -69,6 +69,7 @@ function project(server: string, repo: string, org: string | null): Project {
     server,
     workspace: null,
     workspace_why: null,
+    no_git: false,
   }
 }
 

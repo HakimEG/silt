@@ -515,7 +515,8 @@ impl Remote {
         Ok(checked(response).await?.json().await?)
     }
 
-    pub async fn put_blob(&self, hash: BlobHash, bytes: Vec<u8>) -> Result<(), RemoteError> {
+    /// Sends a small blob whole, streamed from the file at `path`.
+    async fn put_blob(&self, hash: BlobHash, bytes: Vec<u8>) -> Result<(), RemoteError> {
         let response =
             self.request(reqwest::Method::PUT, &format!("/v1/blobs/{hash}")).timeout(BLOB_TIMEOUT).body(bytes).send().await?;
         checked(response).await?;
@@ -533,13 +534,14 @@ impl Remote {
         Ok(checked(response).await?.json().await?)
     }
 
-    /// Sends the stored blob at `path`: whole when small, else in chunks,
-    /// going on from what the server has (ADR 0121). Nothing holds it whole.
+    /// Sends the stored blob unless the server has it: whole when small,
+    /// else in chunks, going on from what the server has (ADR 0121). Nothing
+    /// holds it whole but a small one, and a compressed one is decoded as
+    /// it's read, so the server gets its raw bytes.
     pub async fn upload_blob(&self, hash: BlobHash, blob: silt_store::Blob) -> Result<(), RemoteError> {
         let size = blob.len();
         let mut blob = Some(blob);
-        // The blob's raw bytes from `offset`, read on a blocking thread: a
-        // compressed one is decoded as it's read.
+        // The blob's raw bytes from `offset`, read on a blocking thread.
         let mut read = async |offset: u64, most: u64| -> std::io::Result<Vec<u8>> {
             use std::io::{Read as _, Seek as _};
             let mut taken = blob.take().expect("put back after each read");
@@ -554,10 +556,13 @@ impl Remote {
             blob = Some(taken);
             Ok(chunk)
         };
+        let mut state = self.blob_state(hash).await?;
+        if state.stored {
+            return Ok(());
+        }
         if size <= silt_proto::BLOB_CHUNK {
             return self.put_blob(hash, read(0, size).await?).await;
         }
-        let mut state = self.blob_state(hash).await?;
         let mut restarted = false;
         while !state.stored {
             let offset = state.received;
@@ -567,7 +572,7 @@ impl Remote {
                 .request(reqwest::Method::PUT, &format!("/v1/blobs/{hash}/chunks"))
                 .query(&query)
                 .timeout(BLOB_TIMEOUT)
-                .body(chunk.clone())
+                .body(chunk)
                 .send()
                 .await?;
             match response.status() {

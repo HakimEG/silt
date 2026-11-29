@@ -39,12 +39,12 @@ impl Core {
         let then = family.graph().version_vector(&point);
         let mut touched = Vec::new();
         for change in self.changes(family_id, &now, &then) {
-            let current = change.old_path.as_deref().map(|path| disk::read(root, path)).transpose()?.flatten();
+            let current = change.old_path.as_deref().map(|path| disk::stat(root, path)).transpose()?.flatten();
             if let Some(new_path) = &change.new_path {
                 let view = change.inode.and_then(|inode| self.families[&family_id].file_at(inode, &then));
                 let bytes = self.worktree_bytes(family_id, root, new_path, view).await?;
-                let executable = current.as_ref().is_some_and(|file| file.executable);
-                disk::replace(root, new_path, &bytes, executable, |_| true)?;
+                let executable = current.is_some_and(|(_, _, executable)| executable);
+                disk::replace(root, new_path, &mut bytes.as_slice(), executable, |_| true)?;
                 touched.push(new_path.clone());
             }
             if let Some(old_path) = change.old_path.filter(|old| Some(old) != change.new_path.as_ref()) {
