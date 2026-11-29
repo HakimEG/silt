@@ -15,6 +15,7 @@ Your daemon keeps the pick, so the browser and the desktop app on one machine ag
 - **Nous**, light and dark: Silt's own warm paper and tobacco, with one amber accent.
 - **Fjord**, light and dark: cool slate with a teal accent, rounder corners, and Inter and JetBrains Mono where you have them installed.
 - **Yule**, light and dark: snow on pine and a forest at night, with cranberry, gold and holly beside the pine accent, and red keywords in code. It's there all year, and shows only when you pick it.
+- **Gilt**, light and dark: champagne and ink, and a midnight sky with gold, with firework colours beside the gold accent and raspberry keywords in code. Like Yule, it shows only when you pick it.
 - **Ink**, light and dark: black and white at the highest contrast, with square corners.
 - **Ports:** Catppuccin (Latte, Frappé, Macchiato, Mocha), Gruvbox (light and dark), Rosé Pine (Dawn, Main, Moon), Tokyo Night, Solarized (light and dark) and Nord.
 
@@ -129,12 +130,14 @@ Your daemon keeps these per machine in `appearance.json` in Silt's data folder, 
 }
 ```
 
-## December decorations
+## Seasonal touches
 In December the desktop app decorates itself: lights under each page's header, a hat on the workspace's tile, snow resting on the composer and above the machine footer, and on the New thread screen a tree drawn as a branch graph, with snow falling behind it. The app's starting page lights the tree while it connects.
 
-They take their colours from the theme you use, so the theme stays as it is, and nothing under them moves or stops working. Snow falls only on screens with nothing to read yet, and with less motion the lights stay lit and the snow lies still.
+From 31 December to 6 January the same places celebrate New Year instead: streamers under the header, a party hat, confetti resting on the composer and falling behind New thread, and fireworks drawn as a branch graph over a tag for the year. On 31 December the tag is dashed, still to be pushed; at midnight it turns solid and, if New thread is open, the fireworks go off once. Otherwise they go off the first time you open New thread in the new year. The starting page lights the bursts while it connects.
 
-**Settings › Appearance › Seasonal touches** chooses when they show: **Auto**, the default, from 1 December to 6 January; **Always**; or **Off**. **Falling snow** keeps the rest without the snow. The browser and the hosted app don't show them. See [ADR 0133](https://github.com/Urcra/silt/blob/main/docs/adr/0133-december-decorations-in-the-desktop-app.md).
+They take their colours from the theme you use, so the theme stays as it is, and nothing under them moves or stops working. Snow and confetti fall only on screens with nothing to read yet, and with less motion the lights and sparkles stay lit and nothing falls or bursts. On a phone-sized window the tree and the fireworks are left out.
+
+**Settings › Appearance › Seasonal touches** chooses when they show: **Auto**, the default, Christmas from 1 to 30 December and New Year from 31 December to 6 January; **Always**, which follows the same dates and shows Christmas the rest of the year; or **Off**. **Falling snow and confetti** keeps the rest without anything falling. The browser and the hosted app don't show them. See [ADR 0133](https://github.com/Urcra/silt/blob/main/docs/adr/0133-december-decorations-in-the-desktop-app.md) and [ADR 0153](https://github.com/Urcra/silt/blob/main/docs/adr/0153-new-year-touches-in-the-desktop-app.md).
 
 The choice is kept in `appearance.json` beside the theme you picked:
 

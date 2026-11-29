@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-26
+- Amended by: [ADR 0153](0153-new-year-touches-in-the-desktop-app.md): New Year's touches from 31 December, and no tree at phone width
 
 ## Context
 People asked for something seasonal in December that leaves their theme alone. Silt's look comes from themes (ADR 0098), which a person picks and may have written. A Christmas theme alone would replace that pick. Decorations drawn in fixed colours would clash with every theme but one, and red and green read as state in Silt: a thread's marks, diffs and "Needs you" mean something.

@@ -1,0 +1,142 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Urcra/silt/main/docs/reference/theme.schema.json",
+  "name": "Gilt",
+  "author": "Silt",
+  "license": "AGPL-3.0-only",
+  "themes": [
+    {
+      "id": "gilt-light",
+      "name": "Gilt Light",
+      "appearance": "light",
+      "colors": {
+        "bg": "#f7f4ec",
+        "bg-elevated": "#fdfbf6",
+        "surface-1": "#efeadd",
+        "surface-2": "#e5dfcd",
+        "surface-3": "#d6ceb6",
+        "fg-1": "#1b1f33",
+        "fg-2": "#3d4258",
+        "fg-3": "#555a6e",
+        "border": "#d8d0ba",
+        "border-strong": "#777160",
+        "accent": "#a8811a",
+        "accent-fg": "#6f5309",
+        "ok": "#3d7448",
+        "warn": "#b0600c",
+        "warn-fg": "#7f4506",
+        "danger": "#b3263e",
+        "info": "#3552a3"
+      },
+      "syntax": {
+        "keyword": {
+          "color": "#b3263e"
+        },
+        "string": {
+          "color": "#3d7448"
+        },
+        "string-special": {
+          "color": "#8a4a0a"
+        },
+        "number": {
+          "color": "#6f5309"
+        },
+        "constant": {
+          "color": "#6f5309"
+        },
+        "comment": {
+          "color": "#555a6e",
+          "font_style": "italic"
+        },
+        "type": {
+          "color": "#3552a3"
+        },
+        "macro": {
+          "color": "#6f5309"
+        },
+        "definition": {
+          "color": "#3552a3"
+        },
+        "operator": {
+          "color": "#3d4258"
+        },
+        "punctuation": {
+          "color": "#3d4258"
+        },
+        "meta": {
+          "color": "#3d4258"
+        },
+        "heading": {
+          "color": "#1b1f33",
+          "font_weight": 600
+        }
+      }
+    },
+    {
+      "id": "gilt-dark",
+      "name": "Gilt Dark",
+      "appearance": "dark",
+      "colors": {
+        "bg": "#0e1222",
+        "bg-elevated": "#141a2e",
+        "surface-1": "#141a2e",
+        "surface-2": "#1c2440",
+        "surface-3": "#263052",
+        "fg-1": "#eef0f7",
+        "fg-2": "#b3b8cc",
+        "fg-3": "#8d93aa",
+        "border": "#222b47",
+        "border-strong": "#46507a",
+        "accent": "#e3bd5a",
+        "accent-fg": "#f0cf7a",
+        "ok": "#7fd19a",
+        "warn": "#f0a85a",
+        "warn-fg": "#f0a85a",
+        "danger": "#ff7a93",
+        "info": "#8fb0ff"
+      },
+      "syntax": {
+        "keyword": {
+          "color": "#ff7a93"
+        },
+        "string": {
+          "color": "#7fd19a"
+        },
+        "string-special": {
+          "color": "#f0a85a"
+        },
+        "number": {
+          "color": "#e3bd5a"
+        },
+        "constant": {
+          "color": "#e3bd5a"
+        },
+        "comment": {
+          "color": "#8d93aa",
+          "font_style": "italic"
+        },
+        "type": {
+          "color": "#8fb0ff"
+        },
+        "macro": {
+          "color": "#f0cf7a"
+        },
+        "definition": {
+          "color": "#8fb0ff"
+        },
+        "operator": {
+          "color": "#b3b8cc"
+        },
+        "punctuation": {
+          "color": "#b3b8cc"
+        },
+        "meta": {
+          "color": "#b3b8cc"
+        },
+        "heading": {
+          "color": "#eef0f7",
+          "font_weight": 600
+        }
+      }
+    }
+  ]
+}
