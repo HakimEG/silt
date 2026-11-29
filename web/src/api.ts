@@ -7,6 +7,8 @@ import { apiUrl, hosted } from './served'
 import { askedServer } from './workspace'
 import type {
   AskView,
+  RecordLimitView,
+  SetRecordLimit,
   Judge,
   AppearanceMode,
   AppearanceSettings,
@@ -657,6 +659,10 @@ export const api = {
   setProjectDesignSystem: (repo: string, design_system: string | null) =>
     request<string>('PUT', '/api/projects/design-systems', { repo, design_system }),
   setWorkspaces: (workspaces: Workspaces) => request<string>('PUT', '/api/workspaces', workspaces),
+  /** A project's record limit and what sets it; without one, the default workspace's (ADR 0146). */
+  recordLimit: (repo?: string) =>
+    request<RecordLimitView>('GET', `/api/projects/record-limit${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`),
+  setRecordLimit: (set: SetRecordLimit) => request<RecordLimitView>('PUT', '/api/projects/record-limit', set),
   /** Puts a project in a workspace, or with none back under the match rules. */
   assignProject: (repo: string, workspace: string | null) =>
     request<string>('POST', '/api/workspaces/assign', { repo, workspace }),
