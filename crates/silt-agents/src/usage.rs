@@ -63,6 +63,8 @@ pub enum UsageError {
     Expired(&'static str),
     #[error("{0}'s usage answer couldn't be read")]
     Unreadable(&'static str),
+    #[error("{0} is too old to report its usage; update it to 1.1.11 or newer")]
+    Outdated(&'static str),
 }
 
 impl Provider {
@@ -141,7 +143,7 @@ impl Provider {
         }
     }
 
-    /// Reads the answer to [`Provider::ask`] (or `agy`'s `statusLine` JSON for
+    /// Reads the answer to [`Provider::ask`] (or `agy -p /usage`'s JSON for
     /// [`Provider::Antigravity`]). `home` gives the plan's name where the
     /// answer doesn't.
     pub fn read(self, home: &Path, body: &str, now_ms: i64) -> Result<PlanUsage, UsageError> {
@@ -420,29 +422,6 @@ fn copilot_usage(value: &Value) -> Option<PlanUsage> {
     Some(PlanUsage { plan, limits })
 }
 
-/// How far along `agy`'s `statusLine` payload is during startup: quota arrives
-/// first, then `plan_tier` shortly after.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AntigravitySnapshot {
-    Pending,
-    QuotaOnly,
-    Complete,
-}
-
-/// Checks whether a `statusLine` JSON payload from `agy` already carries quota
-/// and plan tier.
-pub fn antigravity_snapshot(body: &str) -> AntigravitySnapshot {
-    let Ok(value) = serde_json::from_str::<Value>(body.trim_start_matches('\u{feff}')) else {
-        return AntigravitySnapshot::Pending;
-    };
-    let has_quota = value.get("quota").and_then(Value::as_object).is_some_and(|quota| !quota.is_empty());
-    if !has_quota {
-        return AntigravitySnapshot::Pending;
-    }
-    let has_plan = value.get("plan_tier").and_then(Value::as_str).is_some_and(|tier| !tier.trim().is_empty());
-    if has_plan { AntigravitySnapshot::Complete } else { AntigravitySnapshot::QuotaOnly }
-}
-
 /// Whether Antigravity is configured to use a Gemini API key rather than a
 /// Google account plan.
 pub fn antigravity_api_key(home: &Path) -> bool {
@@ -451,37 +430,37 @@ pub fn antigravity_api_key(home: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Shell command for `agy`'s `statusLine` setting that atomically saves the
-/// JSON payload piped on stdin into `output`.
-pub fn antigravity_statusline_command(output: &Path) -> String {
-    let path = output.to_string_lossy();
-    #[cfg(unix)]
-    {
-        let prefix = output.with_extension("").to_string_lossy().into_owned();
-        format!("tmp={}.$$.tmp; cat > \"$tmp\" && mv \"$tmp\" {}", crate::shell_quote(&prefix), crate::shell_quote(&path))
-    }
-    #[cfg(windows)]
-    {
-        let prefix = output.with_extension("").to_string_lossy().into_owned();
-        format!(
-            "powershell -NoProfile -NonInteractive -Command \"$t = {} + '.' + $PID + '.tmp'; [Console]::In.ReadToEnd() | Set-Content -LiteralPath $t -Encoding utf8; Move-Item -Force -LiteralPath $t -Destination {}\"",
-            crate::powershell_quote(&prefix),
-            crate::powershell_quote(&path),
-        )
-    }
+/// The first `agy` that answers `-p /usage` itself rather than sending it to
+/// the model as a prompt.
+const ANTIGRAVITY_USAGE_SINCE: [u32; 3] = [1, 1, 11];
+
+/// Whether the `agy` that printed `version` (its `--version`) answers
+/// `-p /usage`; an older one would spend the person's quota asking the model.
+pub fn antigravity_answers_usage(version: &str) -> bool {
+    let leading_number = |part: &str| part.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok();
+    version
+        .split_whitespace()
+        .find_map(|word| {
+            let mut parts = word.trim_start_matches('v').splitn(3, '.');
+            Some([leading_number(parts.next()?)?, leading_number(parts.next()?)?, leading_number(parts.next()?)?])
+        })
+        .is_some_and(|numbers| numbers >= ANTIGRAVITY_USAGE_SINCE)
 }
 
-/// `--settings` JSON instructing `agy` to emit its `statusLine` payload to
-/// `output` for this session only (never saved to `settings.json`).
-pub fn antigravity_settings(output: &Path) -> String {
-    serde_json::json!({
-        "statusLine": {
-            "type": "command",
-            "command": antigravity_statusline_command(output),
-            "enabled": true,
-        }
-    })
-    .to_string()
+/// `agy`'s arguments to print the usage of the sign-in kept in `home` as
+/// JSON, headless, and exit.
+pub fn antigravity_usage_args(home: &Path) -> Vec<String> {
+    ["--gemini_dir", &home.to_string_lossy(), "-p", "/usage", "--output-format", "json"].map(str::to_owned).to_vec()
+}
+
+/// Why `agy -p /usage` gave no answer, from what it printed: signed out, it
+/// asks for a sign-in and waits.
+pub fn antigravity_failure(printed: &str) -> UsageError {
+    if printed.contains("Authentication required") || printed.contains("not signed in") {
+        UsageError::SignedOut(Provider::Antigravity.agent())
+    } else {
+        UsageError::Unreadable(Provider::Antigravity.agent())
+    }
 }
 
 const ANTIGRAVITY_BUCKETS: [(&str, &str); 4] = [
@@ -504,38 +483,45 @@ fn antigravity_bucket_name(key: &str) -> String {
     title(key)
 }
 
+/// `agy -p /usage --output-format json`'s answer: each group's buckets.
 fn antigravity_usage(value: &Value, now_ms: i64) -> Option<PlanUsage> {
-    let quota = value.get("quota")?.as_object()?;
-    if quota.is_empty() {
+    let command = value.get("command")?;
+    if command.get("name")?.as_str()? != "usage" {
         return None;
     }
+    let buckets: serde_json::Map<String, Value> = command
+        .pointer("/data/groups")?
+        .as_array()?
+        .iter()
+        .filter_map(|group| group.get("buckets")?.as_array())
+        .flatten()
+        .filter_map(|bucket| Some((bucket.get("id")?.as_str()?.to_owned(), bucket.clone())))
+        .collect();
     let read_bucket = |key: &str, bucket: &Value| {
         let remaining = bucket.get("remaining_fraction")?.as_f64()?;
         let used = ((1.0 - remaining) * 100.0).clamp(0.0, 100.0);
-        // Unused buckets report the Unix epoch (`1970-01-01T00:00:00Z`) and 0 seconds.
-        let reset = bucket.get("reset_time").and_then(Value::as_str).and_then(parse_time).filter(|at| *at > 0).or_else(|| {
-            bucket.get("reset_in_seconds").and_then(Value::as_i64).filter(|secs| *secs > 0).map(|secs| now_ms + secs * 1000)
-        });
+        // Unused buckets report the Unix epoch (`1970-01-01T00:00:00Z`).
+        let reset = bucket.get("reset_time").and_then(Value::as_str).and_then(parse_time).filter(|at| *at > 0);
         let (used_percent, resets_at_ms) = current(used, reset, now_ms);
         Some(UsageLimit { name: antigravity_bucket_name(key), used_percent, resets_at_ms })
     };
     let mut limits = Vec::new();
     for (key, _) in ANTIGRAVITY_BUCKETS {
-        if let Some(bucket) = quota.get(key)
+        if let Some(bucket) = buckets.get(key)
             && let Some(limit) = read_bucket(key, bucket)
         {
             limits.push(limit);
         }
     }
-    let mut extra: Vec<&String> = quota.keys().filter(|key| !ANTIGRAVITY_BUCKETS.iter().any(|(known, _)| known == key)).collect();
+    let mut extra: Vec<&String> =
+        buckets.keys().filter(|key| !ANTIGRAVITY_BUCKETS.iter().any(|(known, _)| known == key)).collect();
     extra.sort();
     for key in extra {
-        if let Some(limit) = read_bucket(key, &quota[key]) {
+        if let Some(limit) = read_bucket(key, &buckets[key]) {
             limits.push(limit);
         }
     }
-    let plan = value.get("plan_tier").and_then(Value::as_str).map(str::trim).filter(|tier| !tier.is_empty()).map(str::to_owned);
-    (!limits.is_empty()).then_some(PlanUsage { plan, limits })
+    (!limits.is_empty()).then_some(PlanUsage { plan: None, limits })
 }
 
 fn title(word: &str) -> String {
@@ -723,22 +709,20 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_reads_statusline_quota_buckets_and_plan_tier() {
-        // As `agy` 1.5.18 pipes to its `statusLine` command.
-        let body = r#"{"product":"antigravity","plan_tier":"Google AI Pro","quota":{
-            "3p-5h":{"remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z","reset_in_seconds":0},
-            "3p-weekly":{"remaining_fraction":0.75,"reset_time":"2025-11-24T12:00:00Z","reset_in_seconds":604800},
-            "gemini-5h":{"remaining_fraction":0.9,"reset_time":"2025-11-17T16:00:00Z","reset_in_seconds":14400},
-            "gemini-weekly":{"remaining_fraction":0.8,"reset_time":"2025-11-17T10:00:00Z","reset_in_seconds":0},
-            "flash-5h":{"remaining_fraction":0.5,"reset_time":"1970-01-01T00:00:00Z","reset_in_seconds":1800}
-        }}"#;
-        assert_eq!(antigravity_snapshot(body), AntigravitySnapshot::Complete);
-        assert_eq!(antigravity_snapshot(r#"{"quota":{"gemini-5h":{"remaining_fraction":1}}}"#), AntigravitySnapshot::QuotaOnly);
-        assert_eq!(antigravity_snapshot(r#"{"agent_state":"authenticating"}"#), AntigravitySnapshot::Pending);
-
+    fn antigravity_reads_the_buckets_of_usage() {
+        // As `agy` 1.5.16 answers `-p /usage --output-format json`, with a bucket it may add later.
+        let body = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t80%",
+            "command":{"name":"usage","data":{"groups":[
+                {"name":"Gemini Models","buckets":[
+                    {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.8,"reset_time":"2025-11-17T10:00:00Z"},
+                    {"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2025-11-17T16:00:00Z"},
+                    {"id":"flash-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2025-11-17T12:30:00Z"}]},
+                {"name":"Claude and GPT models","buckets":[
+                    {"id":"3p-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2025-11-24T12:00:00Z"},
+                    {"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
         let home = tempfile::tempdir().expect("tempdir");
         let usage = Provider::Antigravity.read(home.path(), body, NOW).expect("read");
-        assert_eq!(usage.plan.as_deref(), Some("Google AI Pro"));
+        assert_eq!(usage.plan, None);
         assert_eq!(
             usage
                 .limits
@@ -749,12 +733,42 @@ mod tests {
                 ("Gemini · 5-hour", 10.0, Some(NOW + 4 * 3_600_000)),
                 // Its reset time passed before NOW.
                 ("Gemini · Weekly", 0.0, None),
-                // Unused bucket reports epoch zero, so no reset time is shown.
+                // An unused bucket resets at the epoch, so no reset is pending.
                 ("Claude & GPT · 5-hour", 0.0, None),
                 ("Claude & GPT · Weekly", 25.0, parse_time("2025-11-24T12:00:00Z")),
-                // Unknown future bucket falls back cleanly and uses reset_in_seconds when reset_time is epoch zero.
                 ("Flash · 5-hour", 50.0, Some(NOW + 1_800_000)),
             ]
+        );
+    }
+
+    #[test]
+    fn antigravity_takes_only_an_answer_from_usage_itself() {
+        let home = tempfile::tempdir().expect("tempdir");
+        // An `agy` that doesn't know `/usage` sends it to the model, which answers in words.
+        let prompted = r#"{"conversation_id":"8a71a2ac","status":"SUCCESS","response":"Here is your usage"}"#;
+        assert_eq!(Provider::Antigravity.read(home.path(), prompted, NOW), Err(UsageError::Unreadable("Antigravity")));
+        let other = r#"{"command":{"name":"status","data":{"groups":[]}}}"#;
+        assert_eq!(Provider::Antigravity.read(home.path(), other, NOW), Err(UsageError::Unreadable("Antigravity")));
+    }
+
+    #[test]
+    fn only_an_agy_that_answers_usage_itself_is_asked() {
+        assert!(antigravity_answers_usage("1.5.16\n"));
+        assert!(antigravity_answers_usage("agy v1.1.11"));
+        assert!(antigravity_answers_usage("2.0.0-beta"));
+        assert!(!antigravity_answers_usage("1.1.10"));
+        assert!(!antigravity_answers_usage("0.9.3"));
+        assert!(!antigravity_answers_usage("unknown option --version"));
+    }
+
+    #[test]
+    fn agy_waiting_for_a_sign_in_is_signed_out() {
+        let printed = "Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth?...";
+        assert_eq!(antigravity_failure(printed), UsageError::SignedOut("Antigravity"));
+        assert_eq!(antigravity_failure("panic: something else"), UsageError::Unreadable("Antigravity"));
+        assert_eq!(
+            antigravity_usage_args(Path::new("/home/me/.gemini")),
+            ["--gemini_dir", "/home/me/.gemini", "-p", "/usage", "--output-format", "json"]
         );
     }
 

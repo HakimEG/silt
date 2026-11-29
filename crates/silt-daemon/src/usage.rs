@@ -4,25 +4,21 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use silt_agents::sign_in::{Login, LoginEvent};
-use silt_agents::usage::{AntigravitySnapshot, PlanUsage, Provider, UsageError};
+use silt_agents::usage::{PlanUsage, Provider, UsageError};
+use tokio::io::AsyncReadExt as _;
 
 use crate::core::{CoreError, now_ms};
 use crate::protocol::{AgentUsage, UsageLimit};
 
 /// How long an answer stands before the provider is asked again.
 const KEEP: Duration = Duration::from_secs(60);
-/// Antigravity spawns `agy` to read its `statusLine`, so keep it longer.
+/// Antigravity's is asked by running `agy`, so it's kept longer.
 const KEEP_ANTIGRAVITY: Duration = Duration::from_secs(180);
 /// How long a provider may take to answer.
 const WAIT: Duration = Duration::from_secs(10);
-/// How long to wait for `plan_tier` after Antigravity's `quota` arrives.
-const ANTIGRAVITY_PLAN_WAIT: Duration = Duration::from_secs(2);
-const ANTIGRAVITY_POLL: Duration = Duration::from_millis(100);
 
 pub(crate) struct Usage {
     client: reqwest::Client,
@@ -107,71 +103,27 @@ impl Usage {
         }
     }
 
-    /// Reads Antigravity's quota from `agy`'s own `statusLine` setting in a
-    /// scratch `--gemini_dir`, so Silt never reads Antigravity's OAuth tokens
-    /// or writes into the person's `.gemini` folder (ADR 0095).
+    /// Asks `agy` itself, with the sign-in it keeps in `home`, so Silt never
+    /// reads Antigravity's OAuth tokens (ADR 0095).
     async fn ask_antigravity(&self, home: &Path, now: i64) -> Result<PlanUsage, String> {
         let agent = Provider::Antigravity.agent();
         if silt_agents::usage::antigravity_api_key(home) {
             return Err(UsageError::ApiKey(agent).to_string());
         }
-        let scratch = tempfile::tempdir().map_err(|_| format!("couldn't prepare a folder for {agent}"))?;
-        let gemini = scratch.path().join("gemini");
-        let app = gemini.join("antigravity-cli");
-        let _ = std::fs::create_dir_all(&app);
-        let real_settings = home.join("antigravity-cli/settings.json");
-        if real_settings.is_file() {
-            let _ = std::fs::copy(&real_settings, app.join("settings.json"));
+        let name = std::env::var("SILT_ANTIGRAVITY_USAGE_COMMAND").unwrap_or_else(|_| "agy".to_owned());
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let program = silt_os::find_program(&name, &path).ok_or_else(|| format!("{name} isn't on the daemon's PATH"))?;
+        let couldnt_run = |_| format!("couldn't run {name} to check {agent}'s usage");
+        let version = run_briefly(&program, &["--version".to_owned()]).await.map_err(couldnt_run)?;
+        if !silt_agents::usage::antigravity_answers_usage(&version.stdout) {
+            return Err(UsageError::Outdated(agent).to_string());
         }
-        let status_file = scratch.path().join("status.json");
-        let settings = silt_agents::usage::antigravity_settings(&status_file);
-        let program = std::env::var("SILT_ANTIGRAVITY_USAGE_COMMAND").unwrap_or_else(|_| "agy".to_owned());
-        let args = vec!["--gemini_dir".to_owned(), gemini.to_string_lossy().into_owned(), "--settings".to_owned(), settings];
-        let mut env: Vec<(String, String)> =
-            std::env::vars().filter(|(name, _)| !name.eq_ignore_ascii_case("AGY_CLI_DISABLE_AUTO_UPDATE")).collect();
-        env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned()));
-        let exited = Arc::new(AtomicBool::new(false));
-        let done = exited.clone();
-        let mut login = Login::start(&program, &args, &env, scratch.path(), move |event| {
-            if matches!(event, LoginEvent::Exited { .. }) {
-                done.store(true, Ordering::SeqCst);
-            }
-        })
-        .map_err(|_| format!("couldn't run {program} to check {agent}'s usage"))?;
-        let deadline = Instant::now() + WAIT;
-        let mut quota_since: Option<Instant> = None;
-        let mut latest: Option<String> = None;
-        loop {
-            if let Ok(body) = tokio::fs::read_to_string(&status_file).await {
-                match silt_agents::usage::antigravity_snapshot(&body) {
-                    AntigravitySnapshot::Complete => {
-                        latest = Some(body);
-                        break;
-                    }
-                    AntigravitySnapshot::QuotaOnly => {
-                        latest = Some(body);
-                        quota_since.get_or_insert_with(Instant::now);
-                    }
-                    AntigravitySnapshot::Pending => {}
-                }
-            }
-            if exited.load(Ordering::SeqCst) {
-                if let Ok(body) = tokio::fs::read_to_string(&status_file).await
-                    && silt_agents::usage::antigravity_snapshot(&body) != AntigravitySnapshot::Pending
-                {
-                    latest = Some(body);
-                }
-                break;
-            }
-            if Instant::now() >= deadline || quota_since.is_some_and(|at| at.elapsed() >= ANTIGRAVITY_PLAN_WAIT) {
-                break;
-            }
-            tokio::time::sleep(ANTIGRAVITY_POLL).await;
+        let ran = run_briefly(&program, &silt_agents::usage::antigravity_usage_args(home)).await.map_err(couldnt_run)?;
+        let failure = || silt_agents::usage::antigravity_failure(&format!("{}\n{}", ran.stdout, ran.stderr)).to_string();
+        if !ran.finished {
+            return Err(failure());
         }
-        login.stop();
-        drop(login);
-        let body = latest.ok_or_else(|| UsageError::SignedOut(agent).to_string())?;
-        Provider::Antigravity.read(home, &body, now).map_err(|error| error.to_string())
+        Provider::Antigravity.read(home, &ran.stdout, now).map_err(|_| failure())
     }
 
     async fn fetch(&self, provider: Provider, ask: silt_agents::usage::Ask) -> Result<String, String> {
@@ -190,6 +142,49 @@ impl Usage {
             status => Err(format!("{agent}'s provider answered {status}")),
         }
     }
+}
+
+/// What a program printed, and whether it exited well within [`WAIT`].
+struct Ran {
+    stdout: String,
+    stderr: String,
+    finished: bool,
+}
+
+/// Runs `program` with nothing on stdin and stops it, with whatever it
+/// started, after [`WAIT`]: signed out, `agy` waits for a sign-in.
+async fn run_briefly(program: &Path, args: &[String]) -> std::io::Result<Ran> {
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    silt_os::own_group(&mut command);
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ran = tokio::time::timeout(WAIT, async {
+        if let (Some(stdout), Some(stderr)) = (stdout.as_mut(), stderr.as_mut()) {
+            let _ = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+        }
+        child.wait().await
+    })
+    .await;
+    if ran.is_err()
+        && let Some(pid) = pid
+    {
+        silt_os::kill_tree(pid);
+    }
+    Ok(Ran {
+        stdout: String::from_utf8_lossy(&out).into_owned(),
+        stderr: String::from_utf8_lossy(&err).into_owned(),
+        finished: matches!(ran, Ok(Ok(status)) if status.success()),
+    })
 }
 
 fn view(provider: Provider, usage: PlanUsage, unavailable: Option<String>, recorded: bool, now: i64) -> AgentUsage {
