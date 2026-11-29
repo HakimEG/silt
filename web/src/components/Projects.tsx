@@ -13,7 +13,7 @@ import { useWorkspace } from '../workspace'
 import { ImportOffer } from './ImportOffer'
 import { Mock } from './Mock'
 import { Page } from './Page'
-import { ProjectRecordLimit } from './RecordLimit'
+import { ProjectRecordLimit, ProjectsRecordLimitNote } from './RecordLimit'
 import { WorkspaceBadge } from './WorkspaceSwitcher'
 
 /** Where a clone of `project` might go: next to this machine's other clones. */
@@ -665,6 +665,7 @@ export function Projects() {
           </ul>
         </section>
       ))}
+      {!hosted() && all.some((project) => project.clone) && <ProjectsRecordLimitNote />}
       {all.some(settable) && <p className="mt-2 text-2xs text-fg-2">{CHANGING}</p>}
     </Page>
   )

@@ -3,7 +3,15 @@ import { useState } from 'react'
 import { api, type Project } from '../api'
 import { projectName } from '../projects'
 import { keys, message } from '../query'
-import { RECORD_LIMIT_NOTE, inheritedMib, parseLimit, projectSource, workspaceEffect } from '../recordLimit'
+import {
+  PROJECTS_NOTE,
+  RECORD_LIMIT_NOTE,
+  inheritedMib,
+  overrideParts,
+  parseLimit,
+  projectSource,
+  workspaceEffect,
+} from '../recordLimit'
 import { Button, Input, Skeleton, cx, toast } from '../ui'
 
 const SUB = 'text-xs text-fg-2'
@@ -82,7 +90,19 @@ export function WorkspaceRecordLimit({
                 )}
               </span>
               {parsed.ok ? (
-                <span className={SUB}>{workspaceEffect(name, mib, defaultMib, overrides)}</span>
+                <span className={SUB}>
+                  {workspaceEffect(name, mib, defaultMib)}
+                  {overrides.length > 0 && ' '}
+                  {overrideParts(overrides).map((part, index) =>
+                    typeof part === 'string' ? (
+                      part
+                    ) : (
+                      <span key={index} className="font-mono">
+                        {part.project}
+                      </span>
+                    ),
+                  )}
+                </span>
               ) : (
                 <span role="alert" className={ALERT}>
                   {parsed.error}
@@ -178,4 +198,9 @@ export function ProjectRecordLimit({ project, workspaceName }: { project: Projec
       )}
     </span>
   )
+}
+
+/** Under the projects list: what the record limit is, beside the field each project has. */
+export function ProjectsRecordLimitNote() {
+  return <p className="mt-2 text-2xs text-fg-2">{PROJECTS_NOTE}</p>
 }

@@ -26,16 +26,27 @@ export function parseLimit(text: string): ParsedLimit {
 /** A project that sets its own limit, by name. */
 export type Override = { name: string; mib: number }
 
+/** Running text, with project names set apart in mono. */
+export type Part = string | { project: string }
+
 /** What a workspace's limit means for its projects, under its field. */
-export function workspaceEffect(workspace: string, mib: number | null, defaultMib: number, overrides: Override[]): string {
-  const applies =
-    mib === null
-      ? `Unset: projects here take the default, ${defaultMib} MiB.`
-      : `Files over ${mib} MiB in ${workspace}'s projects are kept by path and size.`
-  if (overrides.length === 0) return applies
-  const own = overrides.map((override) => `${override.name}: ${override.mib} MiB`).join(', ')
-  return `${applies} ${overrides.length === 1 ? 'One project sets its own' : `${overrides.length} projects set their own`}: ${own}.`
+export function workspaceEffect(workspace: string, mib: number | null, defaultMib: number): string {
+  return mib === null
+    ? `Unset: projects here take the default, ${defaultMib} MiB.`
+    : `Files over ${mib} MiB in ${workspace}'s projects are kept by path and size.`
 }
+
+/** Which of a workspace's projects set their own limit, after what it means. */
+export function overrideParts(overrides: Override[]): Part[] {
+  const [first, second] = overrides
+  if (!first) return []
+  if (!second) return [{ project: first.name }, ` sets its own: ${first.mib} MiB.`]
+  if (overrides.length === 2) return [{ project: first.name }, ' and ', { project: second.name }, ' set their own.']
+  return [`${overrides.length} projects set their own.`]
+}
+
+/** Under Settings › Projects, what the record limit is. */
+export const PROJECTS_NOTE = `Record limit: files over it are kept by path and size only, never read or uploaded. ${RECORD_LIMIT_NOTE}`
 
 /** Where a project's limit comes from, beside its field. */
 export function projectSource(view: RecordLimitView, workspaceName: string): string {

@@ -230,6 +230,14 @@ test("a record limit is set for a workspace and for a project, which can go back
   await expect(app).toContainText("its own, above workspace Work's 20")
   await page.reload()
   await expect(own).toHaveValue('2048')
+  await expect(page.getByText(/^Record limit: files over it are kept by path and size only/)).toBeVisible()
+
+  await page.goto(`${origin}/settings/workspaces${hash}`)
+  await settings.getByRole('tab', { name: /Work/ }).click()
+  await expect(workspace).toContainText(
+    "Files over 20 MiB in Work's projects are kept by path and size. app sets its own: 2048 MiB.",
+  )
+  await page.goto(`${origin}/settings/projects${hash}`)
 
   await app.getByRole('button', { name: "Use the workspace's" }).click()
   await expect(page.getByText("app takes its workspace's record limit")).toBeVisible()

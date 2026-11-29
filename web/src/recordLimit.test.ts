@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { RecordLimitView } from './api'
-import { inheritedMib, parseLimit, projectSource, workspaceEffect } from './recordLimit'
+import { inheritedMib, overrideParts, parseLimit, projectSource, workspaceEffect } from './recordLimit'
 
 const view = (workspace_mib: number | null, project_mib: number | null): RecordLimitView => ({
   workspace: 'work',
@@ -20,17 +20,24 @@ test('a limit is a whole number of MiB from 1 to a TiB, or nothing', () => {
   expect(parseLimit('-3').ok).toBe(false)
 })
 
-test("a workspace's limit says what applies and which projects set their own", () => {
-  expect(workspaceEffect('Work', null, 100, [])).toBe('Unset: projects here take the default, 100 MiB.')
-  expect(workspaceEffect('Work', 20, 100, [{ name: 'game-client', mib: 2048 }])).toBe(
-    "Files over 20 MiB in Work's projects are kept by path and size. One project sets its own: game-client: 2048 MiB.",
-  )
+test("a workspace's limit says what applies, and which projects set their own", () => {
+  expect(workspaceEffect('Work', null, 100)).toBe('Unset: projects here take the default, 100 MiB.')
+  expect(workspaceEffect('Work', 20, 100)).toBe("Files over 20 MiB in Work's projects are kept by path and size.")
+  expect(overrideParts([])).toEqual([])
+  expect(overrideParts([{ name: 'game-client', mib: 2048 }])).toEqual([{ project: 'game-client' }, ' sets its own: 2048 MiB.'])
   expect(
-    workspaceEffect('Work', 20, 100, [
+    overrideParts([
       { name: 'a', mib: 1 },
       { name: 'b', mib: 2 },
     ]),
-  ).toContain('2 projects set their own: a: 1 MiB, b: 2 MiB.')
+  ).toEqual([{ project: 'a' }, ' and ', { project: 'b' }, ' set their own.'])
+  expect(
+    overrideParts([
+      { name: 'a', mib: 1 },
+      { name: 'b', mib: 2 },
+      { name: 'c', mib: 3 },
+    ]),
+  ).toEqual(['3 projects set their own.'])
 })
 
 test("a project's limit names where it comes from", () => {
