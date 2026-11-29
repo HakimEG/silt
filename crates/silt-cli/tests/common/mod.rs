@@ -471,10 +471,10 @@ pub fn file_ops(deltas: &[silt_log::Delta], thread: silt_types::ThreadId, path: 
         .collect()
 }
 
-/// Text long enough to be recorded as a text base, not inserted
-/// (`silt_checkout::TEXT_BASE_MIN`), its lines naming `what`.
+/// Text long enough to be kept as a file of the blob store rather than a
+/// row of its database (`silt_store::ROW_MAX`), its lines naming `what`.
 pub fn long_text(what: &str) -> String {
-    (0..100).map(|line| format!("{what}, line {line:03}, long enough to be a base\n")).collect()
+    (0..100).map(|line| format!("{what}, line {line:03}, long enough to be a file\n")).collect()
 }
 
 /// The hash a text base of `text` is stored under (ADR 0146).
@@ -482,19 +482,35 @@ pub fn text_base(text: &str) -> silt_types::BlobHash {
     silt_types::BlobHash(*blake3::hash(text.as_bytes()).as_bytes())
 }
 
-/// Whether the blob store in `silt_home` holds `hash`, raw or compressed.
+/// The blobs kept as rows of `silt_home`'s database (ADR 0152).
+fn blob_rows(silt_home: &Path) -> Vec<Vec<u8>> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let Ok(connection) = rusqlite::Connection::open_with_flags(silt_home.join("silt.sqlite"), flags) else {
+        return Vec::new();
+    };
+    let _ = connection.busy_timeout(std::time::Duration::from_secs(10));
+    let Ok(mut statement) = connection.prepare("SELECT hash FROM small_blobs") else {
+        return Vec::new();
+    };
+    statement.query_map([], |row| row.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+}
+
+/// Whether the blob store in `silt_home` holds `hash`: as a row, or as a
+/// file, raw or compressed.
 pub fn holds_blob(silt_home: &Path, hash: silt_types::BlobHash) -> bool {
     let hex = hash.to_string();
     let raw = silt_home.join("blobs").join(&hex[..2]).join(&hex[2..]);
-    raw.is_file() || raw.with_extension("zst").is_file()
+    raw.is_file() || raw.with_extension("zst").is_file() || blob_rows(silt_home).iter().any(|row| row[..] == hash.0)
 }
 
-/// How many blobs the blob store in `silt_home` holds.
+/// How many blobs the blob store in `silt_home` holds, rows and files.
 pub fn blob_count(silt_home: &Path) -> usize {
+    let rows = blob_rows(silt_home).len();
     let Ok(dirs) = fs::read_dir(silt_home.join("blobs")) else {
-        return 0;
+        return rows;
     };
-    dirs.flatten()
+    rows + dirs
+        .flatten()
         .filter(|dir| dir.file_name().len() == 2)
         .flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten())
         .filter(|blob| !blob.file_name().to_string_lossy().starts_with('.'))

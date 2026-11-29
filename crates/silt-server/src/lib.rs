@@ -297,7 +297,7 @@ impl Server {
         let server = Self {
             shared: Arc::new(Shared {
                 db,
-                blobs: BlobStore::new(data_dir.join("blobs")),
+                blobs: BlobStore::with_rows(data_dir.join("blobs"), data_dir.join("server.sqlite")),
                 generation,
                 rooms: RwLock::new(
                     rooms.into_iter().map(|(family, room)| (family, Arc::new(Mutex::new(RoomSlot::new(room))))).collect(),
@@ -328,6 +328,14 @@ impl Server {
         if let Some(jobs) = jobs {
             bridge::start(Arc::downgrade(&server.shared), jobs);
         }
+        let blobs = server.shared.blobs.clone();
+        tokio::spawn(async move {
+            match blobs.move_in_rows().await {
+                Ok(0) => {}
+                Ok(moved) => tracing::info!(moved, "moved small blobs into the database"),
+                Err(error) => tracing::warn!(%error, "could not move small blobs into the database; trying again at the next start"),
+            }
+        });
         Ok(server)
     }
 

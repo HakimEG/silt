@@ -460,15 +460,22 @@ struct RenameWait {
 pub(crate) struct RepoBases<'a> {
     repo: Option<&'a Repo>,
     blobs: &'a silt_store::BlobStore,
+    /// Bases a capture batch staged and hasn't stored yet, as those kept as
+    /// rows are stored with the batch's deltas (ADR 0152).
+    staged: &'a [TextBase],
 }
 
 impl<'a> RepoBases<'a> {
     pub(crate) fn new(repo: &'a Repo, blobs: &'a silt_store::BlobStore) -> Self {
-        Self { repo: Some(repo), blobs }
+        Self { repo: Some(repo), blobs, staged: &[] }
     }
 
     pub(crate) fn maybe(repo: Option<&'a Repo>, blobs: &'a silt_store::BlobStore) -> Self {
-        Self { repo, blobs }
+        Self { repo, blobs, staged: &[] }
+    }
+
+    fn with_staged(self, staged: &'a [TextBase]) -> Self {
+        Self { staged, ..self }
     }
 }
 
@@ -476,7 +483,12 @@ impl BaseText for RepoBases<'_> {
     fn text(&mut self, base: Base) -> Option<String> {
         let bytes = match base {
             Base::Git(oid) => self.repo?.blob(oid).ok()?,
-            Base::Blob(hash) => return String::from_utf8(self.blobs.read(hash).ok()?).ok(),
+            Base::Blob(hash) => {
+                if let Some(staged) = self.staged.iter().find(|staged| staged.hash == hash) {
+                    return Some(staged.text.clone());
+                }
+                return String::from_utf8(self.blobs.read(hash).ok()?).ok();
+            }
         };
         if bytes.contains(&0) {
             return None;
@@ -534,6 +546,11 @@ impl Core {
                 Ok(0) => {}
                 Ok(moved) => info!(moved, "moved files' states into the store"),
                 Err(error) => warn!(%error, "could not move files' states into the store; trying again at the next start"),
+            }
+            match moving.blobs().move_in_rows().await {
+                Ok(0) => {}
+                Ok(moved) => info!(moved, "moved small blobs into the store"),
+                Err(error) => warn!(%error, "could not move small blobs into the store; trying again at the next start"),
             }
         });
         // Before reading anything, as loading doesn't hold up other writers:
@@ -2236,7 +2253,8 @@ impl Core {
                     continue;
                 }
             };
-            self.persist_captured(family_id, checkout_id, &ingested.deltas, &[from.clone(), to.clone()]).await?;
+            let small = self.store_bases(ingested.bases).await?;
+            self.persist_captured(family_id, checkout_id, &ingested.deltas, &[from.clone(), to.clone()], &small).await?;
             self.touched(&author, to).await?;
             self.propagate(checkout_id, &ingested.deltas).await?;
             handled.extend([from.clone(), to.clone()]);
@@ -2479,7 +2497,7 @@ impl Core {
         let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
         let ingested = checkout.bridge.ingest(
             family,
-            &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+            &mut RepoBases::new(&checkout.repo, self.store.blobs()).with_staged(&batch.bases),
             path,
             disk_file,
             &author,
@@ -2505,8 +2523,8 @@ impl Core {
         }
         let flushed: Result<Vec<String>, CoreError> = async {
             let family_id = self.checkout(checkout_id)?.family;
-            self.store_bases(bases).await?;
-            self.persist_captured(family_id, checkout_id, &deltas, &paths).await?;
+            let small = self.store_bases(bases).await?;
+            self.persist_captured(family_id, checkout_id, &deltas, &paths, &small).await?;
             let folder = &self.checkout(checkout_id)?.record.path;
             let found: Vec<_> = found.iter().map(|(path, file)| (path.as_str(), *file)).collect();
             if let Err(error) = self.store.put_folder_files(folder, &found).await {
@@ -2530,14 +2548,18 @@ impl Core {
         }
     }
 
-    /// Stores the text bases a batch's deltas name, before the deltas, so
-    /// no stored delta names a base this machine lacks. Most were stored as
-    /// their files were read; those, and a base found again, as by a second
-    /// thread in the same folder, are only kept fresh, so a sweep running
-    /// meanwhile leaves them.
-    async fn store_bases(&self, bases: Vec<TextBase>) -> Result<(), CoreError> {
-        let texts = bases.into_iter().map(|base| base.text.into_bytes()).collect();
-        Ok(self.store.blobs().put_all(texts).await?)
+    /// Stores the text bases a batch's deltas name that are files, before
+    /// the deltas, so no stored delta names a base this machine lacks, and
+    /// returns those kept as rows, stored with the deltas (ADR 0152). Most
+    /// files were stored as theirs were read; those, and a base found
+    /// again, as by a second thread in the same folder, are only kept
+    /// fresh, so a sweep running meanwhile leaves them.
+    async fn store_bases(&self, bases: Vec<TextBase>) -> Result<Vec<Vec<u8>>, CoreError> {
+        let blobs = self.store.blobs();
+        let (small, large): (Vec<Vec<u8>>, Vec<Vec<u8>>) =
+            bases.into_iter().map(|base| base.text.into_bytes()).partition(|text| blobs.keeps_as_row(text.len()));
+        blobs.put_all(large).await?;
+        Ok(small)
     }
 
     /// Stores `deltas` recorded from the checkout's files with its records
@@ -2548,10 +2570,12 @@ impl Core {
         checkout_id: CheckoutId,
         deltas: &[Delta],
         paths: &[String],
+        blobs: &[Vec<u8>],
     ) -> Result<(), CoreError> {
         let entries = self.checkout(checkout_id)?.bridge.entries();
         let files: Vec<_> = paths.iter().map(|path| (path.as_str(), entries.get(path).map(stored_entry))).collect();
-        let written = self.store.append_captured(family_id, deltas, checkout_id, &files).await;
+        let blobs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        let written = self.store.append_captured(family_id, deltas, checkout_id, &files, &blobs).await;
         self.persisted(family_id, deltas, written).await
     }
 
@@ -3725,13 +3749,14 @@ fn look(
     }
     let scan =
         disk::scan(root, path, entry.filter(|_| !mode_changed).and_then(|entry| entry.hash), looking.git, looking.limit, blobs)?;
-    // Text git doesn't track, new to this checkout, becomes a text base: it's
-    // stored here, off the core, as a binary is, rather than when its batch
-    // is stored (ADR 0146). One a clean filter changes is left to the batch.
+    // Text git doesn't track, new to this checkout, becomes a text base: one
+    // kept as a file is stored here, off the core, as a binary is, rather
+    // than when its batch is stored (ADR 0146). One kept as a row is stored
+    // with its batch (ADR 0152), and so is one a clean filter changes.
     if entry.is_none()
         && looking.git.is_none()
         && let Scan::Found(Scanned { body: Body::Text(text), .. }) = &scan
-        && text.len() >= silt_checkout::TEXT_BASE_MIN
+        && !blobs.keeps_as_row(text.len())
     {
         let stored = blobs.put_blocking(text)?;
         return Ok((scan, Some(stored)));

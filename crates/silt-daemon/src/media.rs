@@ -18,10 +18,24 @@ use crate::remote::RemoteConfig;
 pub(crate) struct BlobSource {
     /// The blob store that holds it, when this machine has it.
     pub(crate) store: Option<PathBuf>,
+    /// The database its small blobs are rows of (ADR 0152).
+    #[serde(default)]
+    pub(crate) database: Option<PathBuf>,
     pub(crate) remote: Option<RemoteConfig>,
     /// Why the server won't keep it, when it refused it from here.
     #[serde(default)]
     pub(crate) refused: Option<String>,
+}
+
+impl BlobSource {
+    /// The blob store that holds it, when this machine has it.
+    pub(crate) fn blobs(&self) -> Option<silt_store::BlobStore> {
+        let store = self.store.clone()?;
+        Some(match &self.database {
+            Some(database) => silt_store::BlobStore::with_rows(store, database),
+            None => silt_store::BlobStore::new(store),
+        })
+    }
 }
 
 /// Where the files a person sent before their prompt wait for it.
@@ -110,6 +124,7 @@ impl Core {
         }
         Ok(BlobSource {
             store: self.store.blobs().contains(hash).then(|| self.store.blobs().root().to_owned()),
+            database: self.store.blobs().database().map(Path::to_owned),
             remote: self.remote_for(thread).map(|remote| remote.config.clone()),
             refused: self.store.blobs().refused(hash),
         })

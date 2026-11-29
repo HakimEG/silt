@@ -574,17 +574,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_blob_stored_again_since_the_sweep_began_stays() {
-        let (_data, store, _, unnamed) = store_naming(|_| Vec::new()).await;
+        let (_data, store, _, _) = store_naming(|_| Vec::new()).await;
         let cutoff = SystemTime::now() - Duration::from_secs(1);
         let old = SystemTime::now() - Duration::from_secs(10);
-        // Small, so it's kept raw, under its hash.
+        // Too large for a row and too random to compress, so it's a file
+        // under its hash.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let bytes: Vec<u8> = (0..2 * silt_store::ROW_MAX)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect();
+        let unnamed = store.blobs().put(&bytes).await.expect("put");
         let hex = unnamed.to_string();
         std::fs::File::options()
             .write(true)
             .open(store.blobs().root().join(&hex[..2]).join(&hex[2..]))
             .and_then(|file| file.set_modified(old))
             .expect("ages");
-        store.blobs().put(b"named by nothing").await.expect("stored again");
+        store.blobs().put(&bytes).await.expect("stored again");
         assert!(!store.blobs().remove_if_older(unnamed, cutoff).await.expect("looks"));
         assert!(store.blobs().contains(unnamed));
     }

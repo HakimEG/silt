@@ -2,8 +2,7 @@
 //! hundred bytes each, which a file each rounded up to a block of 4 KiB.
 
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use silt_types::BlobHash;
@@ -19,15 +18,14 @@ const ROWS_PER_INSERT: usize = 1000;
 /// on the pool's.
 #[derive(Debug, Clone)]
 pub struct FileStates {
-    database: PathBuf,
-    connection: Arc<Mutex<Option<rusqlite::Connection>>>,
+    connection: crate::rows::Lazy,
     /// Where states were kept before, read until the daemon moves them in.
     legacy: BlobStore,
 }
 
 impl FileStates {
     pub(crate) fn new(database: PathBuf, legacy: PathBuf) -> Self {
-        Self { database, connection: Arc::default(), legacy: BlobStore::recoverable(legacy) }
+        Self { connection: crate::rows::Lazy::reading(database), legacy: BlobStore::recoverable(legacy) }
     }
 
     /// The state's bytes. One whose hash doesn't match counts as missing,
@@ -58,25 +56,11 @@ impl FileStates {
     }
 
     fn with<T>(&self, read: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>) -> io::Result<T> {
-        let mut held = self.connection.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if held.is_none() {
-            *held = Some(open(&self.database).map_err(io::Error::other)?);
-        }
-        read(held.as_ref().expect("opened above")).map_err(io::Error::other)
+        self.connection.with(|connection| read(connection))
     }
 }
 
-fn open(database: &Path) -> rusqlite::Result<rusqlite::Connection> {
-    use rusqlite::OpenFlags;
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let connection = rusqlite::Connection::open_with_flags(database, flags)?;
-    connection.busy_timeout(Duration::from_secs(10))?;
-    Ok(connection)
-}
-
-fn millis(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
-}
+use crate::rows::millis;
 
 fn hash_of(bytes: &[u8]) -> Result<BlobHash, StoreError> {
     Ok(BlobHash(bytes.try_into().map_err(|_| StoreError::Corrupt { what: "file state hash" })?))
@@ -187,6 +171,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use silt_types::FamilyId;
 
     use super::*;
