@@ -153,7 +153,8 @@ pub struct CheckoutRecord {
 pub struct DiskFile {
     /// The id of the delta that created the file's inode.
     pub inode: DeltaId,
-    /// `None` for a file listed as matching its version, not yet read.
+    /// `None` for a file not read: listed as matching its version and not
+    /// read yet (#333), or over the record limit (ADR 0146).
     pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,

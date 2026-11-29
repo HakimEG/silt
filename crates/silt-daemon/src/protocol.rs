@@ -1281,6 +1281,11 @@ pub enum Request {
         repo: String,
         home: String,
     },
+    /// A project's record limit, or the default workspace's (ADR 0146).
+    RecordLimit {
+        repo: Option<String>,
+    },
+    SetRecordLimit(silt_proto::view::SetRecordLimit),
     /// Sends the person's draft, with teammates' drafts, as the next prompt,
     /// or queues it while the agent is busy (ADR 0022).
     AcpPrompt {
@@ -3188,6 +3193,8 @@ mod tests {
             CutView::decl(&config),
             silt_proto::view::ArtifactView::decl(&config),
             silt_proto::view::AutoView::decl(&config),
+            silt_proto::view::RecordLimitView::decl(&config),
+            silt_proto::view::SetRecordLimit::decl(&config),
             silt_proto::artifact::ArtifactFile::decl(&config),
             silt_proto::view::ArtifactListed::decl(&config),
             crate::connectors::PageConnector::decl(&config),

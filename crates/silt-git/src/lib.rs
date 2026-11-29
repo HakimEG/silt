@@ -374,6 +374,11 @@ impl Repo {
             .collect())
     }
 
+    /// A blob's size, from its header, without reading it.
+    pub fn blob_size(&self, oid: GitOid) -> Result<u64, GitError> {
+        Ok(self.repo.find_header(object_id(oid)).map_err(GitError::gix)?.size())
+    }
+
     pub fn blob(&self, oid: GitOid) -> Result<Vec<u8>, GitError> {
         let blob = self.repo.find_blob(object_id(oid)).map_err(GitError::gix)?;
         Ok(blob.data.clone())

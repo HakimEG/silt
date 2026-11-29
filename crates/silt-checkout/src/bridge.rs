@@ -13,7 +13,8 @@ use crate::policy::{TEXT_BASE_MIN, TEXT_LIMIT};
 pub struct DiskEntry {
     pub inode: InodeId,
     /// Hash of the bytes on disk, to recognise our own writes; `None` for a
-    /// file listed as matching `version` but not read yet (#333).
+    /// file not read: listed as matching `version` and not read yet (#333),
+    /// or over the record limit (ADR 0146).
     pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
@@ -29,7 +30,8 @@ pub struct DiskEntry {
 pub struct DiskFile {
     pub content: DiskContent,
     pub executable: bool,
-    pub hash: BlobHash,
+    /// `None` when the bytes weren't read.
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
 }
@@ -42,6 +44,9 @@ pub enum DiskContent {
     Blob(BlobHash),
     /// A git blob that isn't text, written byte for byte.
     GitBlob(GitOid),
+    /// Over the record limit, so never read: its size as found (ADR 0146).
+    /// Never written, as there's nothing to write.
+    Unrecorded { size: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,14 +284,7 @@ impl Bridge {
         }
         self.entries.insert(
             path.to_owned(),
-            DiskEntry {
-                inode,
-                hash: Some(disk.hash),
-                size: disk.size,
-                mtime_ns: disk.mtime_ns,
-                executable: disk.executable,
-                version,
-            },
+            DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, executable: disk.executable, version },
         );
         let bases = match (based, disk.content) {
             (Some(hash), DiskContent::Text(text)) => vec![TextBase { hash, text }],
@@ -381,7 +379,7 @@ impl Bridge {
         writer.tree_op(self.actor, Op::Move { inode, parent, name })?;
         self.entries.remove(from);
         self.entries
-            .insert(to.to_owned(), DiskEntry { inode, hash: Some(disk.hash), size: disk.size, mtime_ns: disk.mtime_ns, ..entry });
+            .insert(to.to_owned(), DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, ..entry });
         Ok(Some(Ingested { deltas: writer.deltas, ..Ingested::default() }))
     }
 
@@ -491,6 +489,7 @@ impl<'a> Writer<'a> {
             DiskContent::Text(text) => self.text_content(text),
             DiskContent::Blob(hash) => Content::Blob(*hash),
             DiskContent::GitBlob(oid) => Content::GitText(*oid),
+            DiskContent::Unrecorded { size } => Content::Unrecorded { size: *size },
         };
         let inline = content == Content::Empty;
         let created =
@@ -594,6 +593,11 @@ impl<'a> Writer<'a> {
             DiskContent::GitBlob(oid) => {
                 self.tree_op(actor, Op::SetContent { inode, content: Content::GitText(*oid) })?;
             }
+            // Its stat moved, which is all that's known: a change, even at
+            // the same size (ADR 0146).
+            DiskContent::Unrecorded { size } => {
+                self.tree_op(actor, Op::SetContent { inode, content: Content::Unrecorded { size: *size } })?;
+            }
         }
         if disk.executable != self.family.thread_view(self.thread).is_executable(inode) {
             self.tree_op(actor, Op::SetExecutable { inode, executable: disk.executable })?;
@@ -638,7 +642,7 @@ mod tests {
         DiskFile {
             content: DiskContent::Text(text.to_owned()),
             executable: false,
-            hash: BlobHash(hash),
+            hash: Some(BlobHash(hash)),
             size: text.len() as u64,
             mtime_ns: 0,
         }

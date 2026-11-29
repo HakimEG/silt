@@ -194,6 +194,10 @@ pub struct Defaults {
     /// thread's own agent when unset (ADR 0132).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_judge: Option<crate::Judge>,
+    /// Files over this many MiB are recorded by path and size, never read;
+    /// 100 when unset (ADR 0146).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_limit_mib: Option<u32>,
 }
 
 /// An agent's mode and settings (its model, effort, …) by the ids the
@@ -266,6 +270,8 @@ pub enum InvalidWorkspaces {
     LocalOnlyServer(WorkspaceId),
     #[error("{workspace}'s folder {folder:?} has a wildcard; a folder rule takes one folder and covers everything under it")]
     WildcardFolder { workspace: WorkspaceId, folder: String },
+    #[error("{0}'s record limit: {1}")]
+    RecordLimit(WorkspaceId, crate::BadRecordLimit),
     #[error("{workspace} hands its sandboxes {folder:?}, which {why}")]
     SandboxFolder { workspace: WorkspaceId, folder: String, why: &'static str },
 }
@@ -305,6 +311,9 @@ impl Workspaces {
         for (index, workspace) in self.workspaces.iter().enumerate() {
             if self.workspaces[..index].iter().any(|other| other.id == workspace.id) {
                 return Err(InvalidWorkspaces::Duplicate(workspace.id.clone()));
+            }
+            if let Some(mib) = workspace.defaults.record_limit_mib {
+                crate::check_record_limit(mib).map_err(|bad| InvalidWorkspaces::RecordLimit(workspace.id.clone(), bad))?;
             }
             if workspace.policy.local_only && workspace.server.is_some() {
                 return Err(InvalidWorkspaces::LocalOnlyServer(workspace.id.clone()));

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use silt_checkout::TEXT_LIMIT;
 use silt_store::BlobStore;
 use silt_types::{BlobHash, GitOid};
+use silt_workspace::RecordLimit;
 
 /// A file's bytes and metadata as found on disk.
 #[cfg(test)]
@@ -33,6 +34,13 @@ pub enum Scan {
         mtime_ns: i64,
     },
     Found(Scanned),
+    /// A file over the record limit, by its stat alone: never opened
+    /// (ADR 0146).
+    Unrecorded {
+        size: u64,
+        mtime_ns: i64,
+        executable: bool,
+    },
 }
 
 /// A file as read for recording.
@@ -160,14 +168,26 @@ pub fn read(root: &Path, path: &str) -> io::Result<Option<RawFile>> {
 /// Reads a regular file to record it, holding at most [`TEXT_LIMIT`] of it:
 /// a text candidate is read whole, and anything larger is streamed into
 /// `blobs` as it's hashed. A file whose bytes hash to `known` is only read,
-/// never stored, and so is one that isn't text and is git's blob `git`. It
-/// blocks; capture runs it on blocking threads.
-pub fn scan(root: &Path, path: &str, known: Option<BlobHash>, git: Option<GitOid>, blobs: &BlobStore) -> io::Result<Scan> {
+/// never stored, and so is one that isn't text and is git's blob `git`. A
+/// file over `limit` isn't opened. It blocks; capture runs it on blocking
+/// threads.
+pub fn scan(
+    root: &Path,
+    path: &str,
+    known: Option<BlobHash>,
+    git: Option<GitOid>,
+    limit: RecordLimit,
+    blobs: &BlobStore,
+) -> io::Result<Scan> {
     use std::io::{Read as _, Seek as _};
     let observed_ns = now_ns();
     let Some((full, metadata)) = regular(root, path)? else {
         return Ok(Scan::Absent);
     };
+    if limit.exceeded_by(metadata.len()) {
+        let (size, mtime_ns, executable) = (metadata.len(), mtime_ns(&metadata), silt_os::is_executable(&metadata));
+        return Ok(Scan::Unrecorded { size, mtime_ns, executable });
+    }
     let mut file = match fs::File::open(&full) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Scan::Absent),
@@ -506,17 +526,24 @@ mod tests {
         let (dir, data) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
         let blobs = BlobStore::new(data.path());
         write(dir.path(), "a.txt", b"text\n", false).expect("writes");
-        let Scan::Found(text) = scan(dir.path(), "a.txt", None, None, &blobs).expect("scans") else { panic!("found") };
+        let Scan::Found(text) = scan(dir.path(), "a.txt", None, None, RecordLimit::DEFAULT, &blobs).expect("scans") else {
+            panic!("found")
+        };
         assert_eq!(text.body, Body::Text(b"text\n".to_vec()));
         assert!(!blobs.contains(text.hash), "text isn't stored as a blob");
 
         write(dir.path(), "img.bin", &[1, 0, 2], false).expect("writes");
-        let Scan::Found(binary) = scan(dir.path(), "img.bin", None, None, &blobs).expect("scans") else { panic!("found") };
+        let Scan::Found(binary) = scan(dir.path(), "img.bin", None, None, RecordLimit::DEFAULT, &blobs).expect("scans") else {
+            panic!("found")
+        };
         assert!(binary.body == Body::Stored && blobs.contains(binary.hash) && binary.size == 3);
 
         let large: Vec<u8> = (0..TEXT_LIMIT + 4096).map(|n| b'a' + (n % 26) as u8).collect();
         std::fs::write(dir.path().join("large.txt"), &large).expect("writes");
-        let Scan::Found(streamed) = scan(dir.path(), "large.txt", None, None, &blobs).expect("scans") else { panic!("found") };
+        let Scan::Found(streamed) = scan(dir.path(), "large.txt", None, None, RecordLimit::DEFAULT, &blobs).expect("scans")
+        else {
+            panic!("found")
+        };
         assert_eq!((streamed.hash, streamed.size), (BlobStore::hash(&large), large.len() as u64));
         assert_eq!(streamed.body, Body::Stored, "over the limit, text is kept whole as a blob");
         assert_eq!(blobs.read(streamed.hash).expect("stored"), large);
@@ -525,20 +552,60 @@ mod tests {
         let none = BlobStore::new(empty.path());
         for (path, hash) in [("img.bin", binary.hash), ("large.txt", streamed.hash), ("a.txt", text.hash)] {
             assert!(
-                matches!(scan(dir.path(), path, Some(hash), None, &none).expect("scans"), Scan::Known { .. }),
+                matches!(
+                    scan(dir.path(), path, Some(hash), None, RecordLimit::DEFAULT, &none).expect("scans"),
+                    Scan::Known { .. }
+                ),
                 "{path} as expected"
             );
         }
         assert!(std::fs::read_dir(empty.path()).map_or(true, |mut entries| entries.next().is_none()), "and nothing stored");
-        let Scan::Found(changed) = scan(dir.path(), "large.txt", Some(binary.hash), None, &none).expect("scans") else {
+        let Scan::Found(changed) =
+            scan(dir.path(), "large.txt", Some(binary.hash), None, RecordLimit::DEFAULT, &none).expect("scans")
+        else {
             panic!("found")
         };
         assert_eq!(changed.hash, streamed.hash, "a large file not as expected is stored");
         assert!(none.contains(changed.hash));
 
-        assert!(matches!(scan(dir.path(), "missing", None, None, &blobs).expect("scans"), Scan::Absent));
+        assert!(matches!(scan(dir.path(), "missing", None, None, RecordLimit::DEFAULT, &blobs).expect("scans"), Scan::Absent));
         assert_eq!(hash(dir.path(), "large.txt").expect("hashes"), Some((streamed.hash, large.len() as u64)));
         assert_eq!(hash(dir.path(), "missing").expect("hashes"), None);
+    }
+
+    /// This process's bytes read and peak resident memory, where Linux
+    /// says.
+    #[cfg(target_os = "linux")]
+    fn read_and_peak() -> (u64, u64) {
+        let field = |file: &str, name: &str| {
+            let text = std::fs::read_to_string(file).expect("reads /proc");
+            let line = text.lines().find(|line| line.starts_with(name)).expect("has the field");
+            line[name.len()..].trim().trim_end_matches(" kB").trim().parse::<u64>().expect("a number")
+        };
+        (field("/proc/self/io", "rchar:"), field("/proc/self/status", "VmHWM:") << 10)
+    }
+
+    #[test]
+    fn a_file_over_the_record_limit_is_never_read() {
+        let (dir, data) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        let blobs = BlobStore::new(data.path());
+        // Sparse: a terabyte on record, nothing on disk. NTFS has sparse
+        // files only when asked, and allocates what `set_len` gives.
+        let size = if cfg!(windows) { 256 << 20 } else { 1 << 40 };
+        fs::File::create(dir.path().join("big.iso")).and_then(|file| file.set_len(size)).expect("makes a sparse file");
+        #[cfg(target_os = "linux")]
+        let before = read_and_peak();
+        let limit = RecordLimit::from_bytes(1 << 20);
+        let scanned = scan(dir.path(), "big.iso", None, None, limit, &blobs).expect("scans");
+        assert!(matches!(scanned, Scan::Unrecorded { size: found, .. } if found == size), "{scanned:?}");
+        #[cfg(target_os = "linux")]
+        {
+            let after = read_and_peak();
+            // Other tests read meanwhile, but nothing near the file's size.
+            assert!(after.0 - before.0 < 1 << 30, "read {} bytes", after.0 - before.0);
+            assert!(after.1 - before.1 < 256 << 20, "peak memory grew by {} bytes", after.1 - before.1);
+        }
+        assert!(std::fs::read_dir(data.path()).map_or(true, |mut entries| entries.next().is_none()), "nothing stored");
     }
 
     /// Bytes that don't compress.
@@ -575,7 +642,8 @@ mod tests {
         for folder in checkout_folders() {
             let cloned = silt_os::clones_between(folder.path(), data.path());
             fs::write(folder.path().join("asset.bin"), &bytes).expect("writes");
-            let Scan::Found(found) = scan(folder.path(), "asset.bin", None, None, &blobs).expect("scans") else {
+            let Scan::Found(found) = scan(folder.path(), "asset.bin", None, None, RecordLimit::DEFAULT, &blobs).expect("scans")
+            else {
                 panic!("found")
             };
             assert_eq!((found.hash, found.body), (BlobStore::hash(&bytes), Body::Stored));
@@ -623,7 +691,9 @@ mod tests {
         fs::write(folder.join("model.bin"), &bytes).expect("writes");
         let before = used(dir.path());
 
-        let Scan::Found(found) = scan(&folder, "model.bin", None, None, &blobs).expect("scans") else { panic!("found") };
+        let Scan::Found(found) = scan(&folder, "model.bin", None, None, RecordLimit::DEFAULT, &blobs).expect("scans") else {
+            panic!("found")
+        };
         assert_eq!((found.hash, found.size), (BlobStore::hash(&bytes), SIZE as u64));
         let written = replace_from_blob(&checkout, "model.bin", &blobs, found.hash, false, |_| true)
             .expect("writes")

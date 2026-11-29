@@ -1543,3 +1543,32 @@ mod cut_tests {
         assert_eq!(cut.cut, Some(CutView { lines: 0, bytes: 300 }));
     }
 }
+
+/// A project's record limit, and what sets it (ADR 0146): files over it are
+/// recorded by path and size, never read. Workspaces are a machine's, so a
+/// server has none to answer with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RecordLimitView {
+    /// The workspace it's in.
+    pub workspace: String,
+    /// The workspace's own limit; `None` takes the default.
+    pub workspace_mib: Option<u32>,
+    /// The project's own, above the workspace's.
+    pub project_mib: Option<u32>,
+    /// What capture holds to.
+    pub effective_mib: u32,
+    pub default_mib: u32,
+}
+
+/// Sets a record limit: a project's, when `repo` names one, else
+/// `workspace`'s. `None` drops it, for the one under it to apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetRecordLimit {
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    pub mib: Option<u32>,
+}

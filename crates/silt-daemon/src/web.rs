@@ -265,6 +265,7 @@ fn api_routes() -> Router<Web> {
         .route("/api/found/import", post(import_found))
         .route("/api/folders", get(subfolders))
         .route("/api/projects/home", axum::routing::put(project_home))
+        .route("/api/projects/record-limit", get(record_limit).put(set_record_limit))
         .route("/api/chats/settings", get(chat_settings).put(set_chat_settings))
         .route("/api/models", get(models))
         .route("/api/models/pull", post(model_pull))
@@ -2206,6 +2207,20 @@ async fn clone_project(State(web): State<Web>, Json(body): Json<CloneProject>) -
 struct ProjectHome {
     repo: String,
     home: String,
+}
+
+#[derive(Deserialize)]
+struct RecordLimitQuery {
+    #[serde(default)]
+    repo: Option<String>,
+}
+
+async fn record_limit(State(web): State<Web>, Query(query): Query<RecordLimitQuery>) -> HttpResponse {
+    ask(&web, Request::RecordLimit { repo: query.repo }).await
+}
+
+async fn set_record_limit(State(web): State<Web>, Json(body): Json<silt_proto::view::SetRecordLimit>) -> HttpResponse {
+    ask(&web, Request::SetRecordLimit(body)).await
 }
 
 async fn project_home(State(web): State<Web>, Json(body): Json<ProjectHome>) -> HttpResponse {

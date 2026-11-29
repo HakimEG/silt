@@ -128,6 +128,7 @@ impl Request {
             | Self::Devices { .. }
             | Self::ThreadLinks { .. }
             | Self::Workspaces { .. }
+            | Self::RecordLimit { .. }
             | Self::Queue { .. }
             | Self::Models { .. }
             | Self::ChatSettings { .. }
@@ -279,6 +280,7 @@ impl Request {
             | Self::SetWorkspaces { .. }
             | Self::AssignProject { .. }
             | Self::ProjectHome { .. }
+            | Self::SetRecordLimit(_)
             | Self::Compact { .. }
             | Self::Shutdown { .. }
             | Self::LanStatus { .. }

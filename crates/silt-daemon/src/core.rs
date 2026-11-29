@@ -13,6 +13,7 @@ use silt_redact::Redactor;
 use silt_store::{CheckoutId, CheckoutRecord, SearchRow, SessionRead, SessionRecord, Store, ThreadRecord};
 use silt_sync::{ClientSync, Outcome};
 use silt_types::{ActorId, BlobHash, DeviceId, FamilyId, Frontier, GitOid, ThreadId};
+use silt_workspace::RecordLimit;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
@@ -299,6 +300,12 @@ pub struct Core {
     pub(crate) project_workspaces: HashMap<String, silt_workspace::WorkspaceId>,
     /// The workspace each family was made in.
     pub(crate) family_workspaces: HashMap<FamilyId, silt_workspace::WorkspaceId>,
+    /// Each project's settings on this machine, above its workspace's.
+    pub(crate) project_settings: silt_workspace::ProjectsSettings,
+    /// Whether the workspaces, which projects and families are in, and
+    /// projects' settings were read, as a hook's own core reads them only
+    /// when capture needs them.
+    pub(crate) workspace_choices_loaded: bool,
     /// Org policies as last fetched, by server and org.
     pub(crate) org_policies: HashMap<(String, String), silt_workspace::OrgPolicy>,
     /// The server the request being handled asks, for what belongs to no
@@ -726,6 +733,8 @@ impl Core {
             workspaces: None,
             project_workspaces: HashMap::new(),
             family_workspaces: HashMap::new(),
+            project_settings: silt_workspace::ProjectsSettings::new(),
+            workspace_choices_loaded: false,
             org_policies: HashMap::new(),
             asked_server: None,
             scope: None,
@@ -1700,6 +1709,12 @@ impl Core {
             Request::Subfolders { dir } => return answer_later(reply, Ok(crate::projects::subfolders(dir))),
             Request::CloneProject { url, path } => return answer_later(reply, self.clone_project(&url, &path)),
             Request::ProjectHome { repo, home } => to_response(self.set_project_home(&repo, &home).await),
+            Request::RecordLimit { repo } => to_response(Ok::<_, CoreError>(self.record_limit_view(repo.as_deref()))),
+            Request::SetRecordLimit(set) => to_response(match (set.repo, set.workspace) {
+                (Some(repo), _) => self.set_project_record_limit(&repo, set.mib),
+                (None, Some(workspace)) => self.set_workspace_record_limit(&workspace, set.mib),
+                (None, None) => Err(CoreError::Invalid("say which project or workspace".into())),
+            }),
             Request::Workspaces => to_response(Ok::<_, CoreError>(self.workspaces_view())),
             Request::RunRules { thread, cwd, agent, args } => {
                 to_response(self.run_rules_here(thread.as_deref(), cwd.as_deref(), &agent, &args).await)
@@ -2024,6 +2039,7 @@ impl Core {
     /// What [`Self::ingest_paths`] must read under `paths`, found without
     /// reading any file but those moved.
     pub(crate) async fn plan_ingest(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<Planned, CoreError> {
+        let limit = self.checkout_record_limit(checkout_id).await?;
         let checkout = self.checkout(checkout_id)?;
         let root = checkout.record.path.clone();
         if paths.iter().any(|path| path.file_name() == Some(".gitattributes".as_ref())) {
@@ -2057,16 +2073,33 @@ impl Core {
             kind == Some(silt_crdt::InodeKind::Dir)
         };
         let (entries, now) = (checkout.bridge.entries(), now_ms());
+        // Left unread under a limit raised since, so read now (ADR 0146).
+        // Asking the family loads the file's state, and most unread entries
+        // are files listed as matching their import, so only those that
+        // were ever over a limit are asked about.
+        let newly_under: HashSet<&str> = self
+            .families
+            .get(&checkout.family)
+            .map(|family| {
+                entries
+                    .iter()
+                    .filter(|(_, entry)| entry.hash.is_none() && RecordLimit::MIN.exceeded_by(entry.size))
+                    .filter(|(_, entry)| !limit.exceeded_by(entry.size) && family.is_unrecorded(entry.inode))
+                    .map(|(path, _)| path.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
         // A file of the same size, modification time and mode as recorded is
         // unchanged, as `ingest_files` would find; left out here, by the stat
         // git's listing took, so comparing a whole checkout doesn't take each
         // file in turn. Only a match is trusted, to leave a file out.
         let mut recorded = Recorded::new(entries);
         let maybe_changed = |file: &ListedFile| {
-            !unchanged.as_ref().is_some_and(|unchanged| unchanged.contains(&file.path))
-                && !matches!((recorded.get(&file.path), file.stat), (Some(entry), Some(stat))
-                    if entry.size == stat.size && entry.mtime_ns == stat.mtime_ns && settled(stat.mtime_ns, now)
-                        && (entry.executable == file.executable || !modes_count))
+            newly_under.contains(file.path.as_str())
+                || (!unchanged.as_ref().is_some_and(|unchanged| unchanged.contains(&file.path))
+                    && !matches!((recorded.get(&file.path), file.stat), (Some(entry), Some(stat))
+                        if entry.size == stat.size && entry.mtime_ns == stat.mtime_ns && settled(stat.mtime_ns, now)
+                            && (entry.executable == file.executable || !modes_count)))
         };
         let thread_paths = family_paths.keys().map(String::as_str);
         let Candidates { paths, listed } = candidates(probes, entries.keys(), thread_paths, is_dir, maybe_changed);
@@ -2113,6 +2146,7 @@ impl Core {
         paths: &[String],
         listed: &HashSet<String>,
     ) -> Result<Vec<String>, CoreError> {
+        let limit = self.checkout_record_limit(checkout_id).await?;
         let root = self.checkout(checkout_id)?.record.path.clone();
         let mut vanished: BTreeMap<(BlobHash, u64), Vec<String>> = BTreeMap::new();
         let mut unrecorded = Vec::new();
@@ -2142,7 +2176,7 @@ impl Core {
         let hashing = unrecorded.into_iter().map(|path| {
             let (root, sizes) = (root.clone(), sizes.clone());
             move || {
-                let (size, ..) = disk::stat(&root, &path).ok().flatten()?;
+                let (size, ..) = disk::stat(&root, &path).ok().flatten().filter(|(size, ..)| !limit.exceeded_by(*size))?;
                 let (hash, size) = disk::hash(&root, &path).ok().flatten().filter(|_| sizes.contains(&size))?;
                 Some((path, hash, size))
             }
@@ -2166,8 +2200,9 @@ impl Core {
             };
             let from = &from;
             let (scan_root, scan_path, blobs) = (root.clone(), to.clone(), self.store.blobs().clone());
-            let scanned =
-                self.answering_views(tokio::task::spawn_blocking(move || disk::scan(&scan_root, &scan_path, None, None, &blobs)));
+            let scanned = self.answering_views(tokio::task::spawn_blocking(move || {
+                disk::scan(&scan_root, &scan_path, None, None, limit, &blobs)
+            }));
             // Changed again since it was hashed: recorded as a delete and a
             // new file instead, by `ingest_files`.
             let Ok(Ok(Scan::Found(scanned))) = scanned.await else {
@@ -2317,6 +2352,9 @@ impl Core {
     /// meanwhile and need another pass. One file that can't be recorded
     /// doesn't keep the rest from being recorded.
     pub(crate) async fn ingest_files(&mut self, checkout_id: CheckoutId, paths: Vec<String>) -> Vec<String> {
+        let Ok(limit) = self.checkout_record_limit(checkout_id).await else {
+            return Vec::new();
+        };
         let Ok(checkout) = self.checkout(checkout_id) else {
             return Vec::new();
         };
@@ -2324,18 +2362,21 @@ impl Core {
         // A file the thread still has as git has it is compared with git's
         // blob, so an unchanged one that isn't text isn't stored again.
         let view = self.families.get(&checkout.family).map(|family| (family.thread_view(checkout.record.thread), family));
-        let git_base = |path: &str| {
+        let recorded_as = |path: &str| {
             let (view, family) = view.as_ref()?;
-            match family.file(*view.paths().get(path)?)? {
-                silt_log::FileView::GitText(oid) => Some(oid),
-                _ => None,
-            }
+            family.file(*view.paths().get(path)?)
         };
         let modes_count = checkout.repo.tracks_file_mode();
         let looking = paths.into_iter().map(|path| {
-            let (root, blobs, entry, git) = (root.clone(), blobs.clone(), entries.get(&path).cloned(), git_base(&path));
+            let recorded = recorded_as(&path);
+            let git = match recorded {
+                Some(silt_log::FileView::GitText(oid)) => Some(oid),
+                _ => None,
+            };
+            let unread = matches!(recorded, Some(silt_log::FileView::Unrecorded { .. }));
+            let (root, blobs, entry) = (root.clone(), blobs.clone(), entries.get(&path).cloned());
             move || {
-                let scan = look(&root, &path, entry.as_ref(), modes_count, git, &blobs);
+                let scan = look(&root, &path, entry.as_ref(), Looking { modes_count, git, unread, limit }, &blobs);
                 (path, entry, scan)
             }
         });
@@ -2425,6 +2466,9 @@ impl Core {
                     observed_ns: scanned.observed_ns,
                 });
                 Some(self.disk_file(checkout_id, path, scanned).await?)
+            }
+            Scan::Unrecorded { size, mtime_ns, executable } => {
+                Some(self.unrecorded_file(checkout_id, path, entry.as_ref(), size, mtime_ns, executable)?)
             }
         };
         let author = match self.as_first_listed(checkout_id, path, found.map(|found| found.stat)) {
@@ -2534,18 +2578,50 @@ impl Core {
             Body::Stored => DiskContent::Blob(scanned.hash),
             Body::Git(oid) => DiskContent::GitBlob(*oid),
         };
+        let executable = self.executable(checkout, path, scanned.executable)?;
+        Ok(DiskFile { content, executable, hash: Some(scanned.hash), size: scanned.size, mtime_ns: scanned.mtime_ns })
+    }
+
+    /// Whether the file at `path`, found `executable` on disk, is.
+    fn executable(&self, checkout: CheckoutId, path: &str, executable: bool) -> Result<bool, CoreError> {
         let checkout = self.checkout(checkout)?;
-        let executable = if checkout.repo.tracks_file_mode() {
-            scanned.executable
-        } else {
-            // The filesystem can't keep the bit, so what the thread says
-            // stands.
-            self.families.get(&checkout.family).is_some_and(|family| {
-                let view = family.thread_view(checkout.record.thread);
-                view.paths().get(path).is_some_and(|inode| view.is_executable(*inode))
-            })
+        if checkout.repo.tracks_file_mode() {
+            return Ok(executable);
+        }
+        // The filesystem can't keep the bit, so what the thread says stands.
+        Ok(self.families.get(&checkout.family).is_some_and(|family| {
+            let view = family.thread_view(checkout.record.thread);
+            view.paths().get(path).is_some_and(|inode| view.is_executable(*inode))
+        }))
+    }
+
+    /// A file over the record limit, as its stat has it (ADR 0146). One the
+    /// thread has as git has it, never recorded here and the size of git's
+    /// blob, is taken to be git's: reading it to tell is what the limit
+    /// spares. Once recorded, any change to its stat is a change.
+    fn unrecorded_file(
+        &self,
+        checkout_id: CheckoutId,
+        path: &str,
+        entry: Option<&DiskEntry>,
+        size: u64,
+        mtime_ns: i64,
+        executable: bool,
+    ) -> Result<DiskFile, CoreError> {
+        let checkout = self.checkout(checkout_id)?;
+        let git = self.families.get(&checkout.family).and_then(|family| {
+            let view = family.thread_view(checkout.record.thread);
+            match family.file(*view.paths().get(path)?)? {
+                silt_log::FileView::GitText(oid) => Some(oid),
+                _ => None,
+            }
+        });
+        let content = match git {
+            Some(oid) if entry.is_none() && checkout.repo.blob_size(oid).ok() == Some(size) => DiskContent::GitBlob(oid),
+            _ => DiskContent::Unrecorded { size },
         };
-        Ok(DiskFile { content, executable, hash: scanned.hash, size: scanned.size, mtime_ns: scanned.mtime_ns })
+        let executable = self.executable(checkout_id, path, executable)?;
+        Ok(DiskFile { content, executable, hash: None, size, mtime_ns })
     }
 
     /// Brings other checkouts of the family up to date with `deltas`, taking
@@ -2655,6 +2731,8 @@ impl Core {
                 // The bytes come first: fetching them may wait, and the disk
                 // must be checked after any wait, right before writing.
                 let source = match content {
+                    // Never read, so there's nothing to write (ADR 0146).
+                    DiskContent::Unrecorded { .. } => return Ok(None),
                     DiskContent::Text(text) => {
                         WriteSource::Bytes(self.checkout(checkout_id)?.repo.filters()?.to_worktree(&path, text.as_bytes())?)
                     }
@@ -3604,6 +3682,18 @@ fn on_blocking_threads<T: Send + 'static>(
     futures_util::stream::iter(jobs).map(tokio::task::spawn_blocking).buffered(parallel_reads())
 }
 
+/// What the thread has of a file [`look`] looks at.
+#[derive(Clone, Copy)]
+struct Looking {
+    /// Whether the checkout's file system keeps the executable bit.
+    modes_count: bool,
+    /// Git's blob, when the thread has the file as git has it.
+    git: Option<GitOid>,
+    /// The thread has it unrecorded, over the record limit.
+    unread: bool,
+    limit: RecordLimit,
+}
+
 /// What capture finds at `path`, on a blocking thread: a file of the same
 /// size and modification time as recorded is unchanged, without reading
 /// it, which a rescan would do for every file. With it, the text base it
@@ -3612,28 +3702,34 @@ fn look(
     root: &Path,
     path: &str,
     entry: Option<&DiskEntry>,
-    modes_count: bool,
-    git: Option<GitOid>,
+    looking: Looking,
     blobs: &silt_store::BlobStore,
 ) -> std::io::Result<(Scan, Option<BlobHash>)> {
     let stat = disk::stat(root, path).ok().flatten();
     // `chmod` leaves the size, the modification time and the bytes as they
     // were, so only the mode says the file changed.
-    let mode_changed = modes_count && entry.zip(stat).is_some_and(|(entry, (_, _, executable))| entry.executable != executable);
+    let mode_changed =
+        looking.modes_count && entry.zip(stat).is_some_and(|(entry, (_, _, executable))| entry.executable != executable);
     if let (Some(entry), Some((size, mtime_ns, _))) = (entry, stat)
         && !mode_changed
         && entry.size == size
         && entry.mtime_ns == mtime_ns
-        && settled(mtime_ns, now_ms())
     {
-        return Ok((Scan::Known { size, mtime_ns }, None));
+        // One over the limit has only its stat to compare, recent or not,
+        // and one left unread under a limit raised since is read now.
+        let over = looking.unread && looking.limit.exceeded_by(size);
+        let newly_under = looking.unread && !over;
+        if (over || settled(mtime_ns, now_ms())) && !newly_under {
+            return Ok((Scan::Known { size, mtime_ns }, None));
+        }
     }
-    let scan = disk::scan(root, path, entry.filter(|_| !mode_changed).and_then(|entry| entry.hash), git, blobs)?;
+    let scan =
+        disk::scan(root, path, entry.filter(|_| !mode_changed).and_then(|entry| entry.hash), looking.git, looking.limit, blobs)?;
     // Text git doesn't track, new to this checkout, becomes a text base: it's
     // stored here, off the core, as a binary is, rather than when its batch
     // is stored (ADR 0146). One a clean filter changes is left to the batch.
     if entry.is_none()
-        && git.is_none()
+        && looking.git.is_none()
         && let Scan::Found(Scanned { body: Body::Text(text), .. }) = &scan
         && text.len() >= silt_checkout::TEXT_BASE_MIN
     {
@@ -3679,10 +3775,10 @@ impl Captured {
     }
 }
 
-/// The hash a checkout's record of a file stands for. A file listed as
-/// matching its version and not read since is taken to hold what's there
-/// now while its size and modification time are as listed, as a scan takes
-/// it to be unchanged.
+/// The hash a checkout's record of a file stands for. A file not read,
+/// listed as matching its version or over the record limit, is taken to
+/// hold what's there now while its size and modification time are as
+/// recorded, as a scan takes it to be unchanged.
 fn recorded_hash(entry: Option<&DiskEntry>, current: Option<&disk::Hashed>) -> Option<BlobHash> {
     let entry = entry?;
     entry.hash.or_else(|| {
@@ -4051,6 +4147,10 @@ mod tests {
         std::io::Write::write_all(&mut &image, b"boot").expect("writes");
         drop(image);
         std::fs::write(repo.path().join("notes.md"), "beside it\n").expect("writes");
+        // Under the record limit, so it's read.
+        let mut workspaces = silt_workspace::Workspaces::single(None);
+        workspaces.workspaces[0].defaults.record_limit_mib = Some(2048);
+        crate::workspaces::save(data.path(), &workspaces).expect("saves");
         let store = Store::open(data.path()).await.expect("opens");
         let (events, _inbox) = mpsc::unbounded_channel();
         let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
