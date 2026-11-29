@@ -30,6 +30,13 @@ export function greetedYear(date: Date): { year: number; begun: boolean } {
   return date.getMonth() === 11 ? { year: date.getFullYear() + 1, begun: false } : { year: date.getFullYear(), begun: true }
 }
 
+/** Milliseconds from `now` to the next local midnight. */
+export function untilMidnight(now: number): number {
+  const next = new Date(now)
+  next.setHours(24, 0, 0, 0)
+  return next.getTime() - now
+}
+
 /** Whether the decorations show: only in the desktop app, and on Auto only in season. */
 export function decorated(settings: SeasonalSettings, date: Date, desktop: boolean): boolean {
   if (!desktop) return false

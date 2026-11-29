@@ -34,6 +34,7 @@ pub const BUNDLED: &[(&str, &str)] = &[
     ("solarized.json", include_str!("../themes/solarized.json")),
     ("nord.json", include_str!("../themes/nord.json")),
     ("yule.json", include_str!("../themes/yule.json")),
+    ("gilt.json", include_str!("../themes/gilt.json")),
 ];
 
 /// The theme shown when the one picked is gone.

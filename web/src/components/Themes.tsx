@@ -73,9 +73,7 @@ function SeasonalSettingsRow({
     <div className="flex flex-col gap-1.5 pt-2">
       <span id="seasonal-label" className="text-xs text-fg-2">
         Seasonal touches
-        {seasonal.show === 'auto' && (
-          <span className="text-fg-3"> · {when}</span>
-        )}
+        {seasonal.show === 'auto' && <span className="text-fg-3"> · {when}</span>}
       </span>
       <div
         role="radiogroup"
@@ -100,8 +98,8 @@ function SeasonalSettingsRow({
       </div>
       <p className="text-xs text-fg-2">
         For Christmas, lights under each page's header, a hat on the workspace, snow on the composer and a tree on empty screens.
-        For New Year, streamers, a party hat, confetti and fireworks. They take their colours from the theme you use, which
-        stays as it is.
+        For New Year, streamers, a party hat, confetti and fireworks. They take their colours from the theme you use, which stays
+        as it is.
       </p>
       <label className="flex items-start gap-2 pt-1 text-sm text-fg-1">
         <input

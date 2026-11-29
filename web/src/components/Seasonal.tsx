@@ -4,7 +4,7 @@
 // theme's tokens, so the theme stays as it is.
 
 import { useEffect, useId, useRef, useState } from 'react'
-import { greetedYear, useMotionReduced, useSeasonal } from '../seasonal'
+import { greetedYear, untilMidnight, useMotionReduced, useSeasonal } from '../seasonal'
 import { cx } from '../ui'
 
 /** The bulbs' and baubles' colours, in turn: the theme's own. */
@@ -49,7 +49,7 @@ function Streamers() {
     <span
       ref={ref}
       aria-hidden="true"
-      data-testid="seasonal-lights"
+      data-testid="seasonal-streamers"
       className="pointer-events-none absolute inset-x-0 top-full -mt-px block h-4 overflow-hidden"
     >
       {width > 0 && (
@@ -160,7 +160,7 @@ function PartyHat() {
   return (
     <svg
       aria-hidden="true"
-      data-testid="seasonal-hat"
+      data-testid="seasonal-party-hat"
       width={15}
       height={17}
       viewBox="0 0 15 17"
@@ -214,39 +214,58 @@ export function SnowDrift({ seed = 11, className }: { seed?: number; className?:
   )
 }
 
-/** Confetti come to rest on the top edge of the box it's in, the same pieces for the same `seed`. */
-function ConfettiRest({ seed, className }: { seed: number; className?: string }) {
-  const [ref, width] = useWidth<SVGSVGElement>()
+interface Piece {
+  x: number
+  y: number
+  tone: string
+  round: boolean
+  turn: number
+}
+
+/** The same pieces for the same `seed`, so they don't shift as the page draws again. */
+function confetti(seed: number, width: number): Piece[] {
   let state = seed
   const next = () => (state = (state * 9301 + 49297) % 233280) / 233280
-  const pieces = []
-  for (let x = 4 + next() * 10, at = 0; x < width - 4; x += 12 + next() * 22, at++) {
-    const tone = TONES[Math.floor(next() * TONES.length)]
+  const pieces: Piece[] = []
+  for (let x = 4 + next() * 10; x < width - 4; x += 12 + next() * 22) {
+    const tone = TONES[Math.floor(next() * TONES.length)] ?? 'var(--accent)'
     const y = 2.6 + next() * 2.6
-    if (next() < 0.25) pieces.push(<circle key={at} cx={x} cy={y + 0.6} r={1.2} fill={tone} />)
-    else
-      pieces.push(
-        <rect
-          key={at}
-          x={x - 2}
-          y={y - 0.85}
-          width={4}
-          height={1.7}
-          rx={0.4}
-          fill={tone}
-          transform={`rotate(${Math.round(next() * 160 - 80)} ${x} ${y})`}
-        />,
-      )
+    const round = next() < 0.25
+    pieces.push({ x, y, tone, round, turn: Math.round(next() * 160 - 80) })
   }
+  return pieces
+}
+
+/** Confetti come to rest on the top edge of the box it's in, which must be positioned. */
+function ConfettiRest({ seed, className }: { seed: number; className?: string }) {
+  const [ref, width] = useWidth<SVGSVGElement>()
   return (
     <svg
       ref={ref}
       aria-hidden="true"
-      data-testid="seasonal-drift"
+      data-testid="seasonal-confetti"
       height={8}
-      className={cx('pointer-events-none absolute -top-[7px] -right-px -left-px z-[1] w-[calc(100%+2px)] overflow-visible', className)}
+      className={cx(
+        'pointer-events-none absolute -top-[7px] -right-px -left-px z-[1] w-[calc(100%+2px)] overflow-visible',
+        className,
+      )}
     >
-      {pieces}
+      {confetti(seed, width).map((piece, at) =>
+        piece.round ? (
+          <circle key={at} cx={piece.x} cy={piece.y + 0.6} r={1.2} fill={piece.tone} />
+        ) : (
+          <rect
+            key={at}
+            x={piece.x - 2}
+            y={piece.y - 0.85}
+            width={4}
+            height={1.7}
+            rx={0.4}
+            fill={piece.tone}
+            transform={`rotate(${piece.turn} ${piece.x} ${piece.y})`}
+          />
+        ),
+      )}
     </svg>
   )
 }
@@ -315,13 +334,13 @@ export function BranchTree({ lit = 8, dark = false, className }: { lit?: number;
   )
 }
 
-/** The tree over an empty screen's question; it sits above it, so nothing under it moves. */
+/** The tree over an empty screen's question; it sits above it, so nothing under it moves. A phone's header would cut it off. */
 export function SeasonalTree() {
   const { on, season, now } = useSeasonal()
   if (!on) return null
   if (season === 'new-year') return <SeasonalFireworks now={now} />
   return (
-    <BranchTree className="pointer-events-none absolute bottom-full left-1/2 mb-4 h-[107px] w-[84px] -translate-x-1/2 [@media(max-height:640px)]:hidden" />
+    <BranchTree className="pointer-events-none absolute bottom-full left-1/2 mb-4 h-[107px] w-[84px] -translate-x-1/2 max-md:hidden [@media(max-height:640px)]:hidden" />
   )
 }
 
@@ -377,7 +396,10 @@ export function BranchFireworks({
       {BURSTS.map((burst, at) => {
         const on = !dark && at < lit
         const tone = on ? burst.tone : 'var(--surface-3)'
-        const rise = burst.x === mid ? `M${mid} ${burst.from} V${burst.y + 8}` : `M${mid} ${burst.from} C ${mid} ${burst.from - 22}, ${burst.x} ${burst.y + 34}, ${burst.x} ${burst.y + 8}`
+        const rise =
+          burst.x === mid
+            ? `M${mid} ${burst.from} V${burst.y + 8}`
+            : `M${mid} ${burst.from} C ${mid} ${burst.from - 22}, ${burst.x} ${burst.y + 34}, ${burst.x} ${burst.y + 8}`
         return (
           <g key={at}>
             <path
@@ -447,31 +469,56 @@ export function BranchFireworks({
   )
 }
 
-/** Milliseconds from `now` to the next local midnight. */
-function untilMidnight(now: number): number {
-  const next = new Date(now)
-  next.setHours(24, 0, 0, 0)
-  return next.getTime() - now
+/** The last year the fireworks went off for, so they go off once a year; without storage they may go off again, which is harmless. */
+const BURST_FOR = 'silt-new-year-burst'
+
+function burstFor(): number | null {
+  try {
+    return Number(localStorage.getItem(BURST_FOR)) || null
+  } catch {
+    return null
+  }
 }
 
-/** The fireworks over an empty screen's question. If the app is open at midnight on 31 December, they go off once. */
+function rememberBurst(year: number) {
+  try {
+    localStorage.setItem(BURST_FOR, String(year))
+  } catch {
+    // Unremembered, they go off again next time: harmless.
+  }
+}
+
+/** How long the bursts take to go off, the last one's delay included. */
+const BURST_MS = 2500
+
+/**
+ * The fireworks over an empty screen's question. They go off once a year: at
+ * midnight on 31 December if the screen is open then, else the first time it
+ * opens in the new year.
+ */
 function SeasonalFireworks({ now }: { now: number }) {
   const { year, begun } = greetedYear(new Date(now))
   const [bursting, setBursting] = useState(false)
   useEffect(() => {
-    if (begun) return
-    const wait = untilMidnight(Date.now())
-    const go = setTimeout(() => setBursting(true), wait)
-    const stop = setTimeout(() => setBursting(false), wait + 4000)
-    return () => {
-      clearTimeout(go)
-      clearTimeout(stop)
-    }
-  }, [begun])
-  const shown = bursting ? { year, begun: true } : { year, begun }
+    if (begun && burstFor() === year) return
+    const go = setTimeout(
+      () => {
+        rememberBurst(year)
+        setBursting(true)
+      },
+      begun ? 0 : untilMidnight(Date.now()),
+    )
+    return () => clearTimeout(go)
+  }, [year, begun])
+  useEffect(() => {
+    if (!bursting) return
+    const done = setTimeout(() => setBursting(false), BURST_MS)
+    return () => clearTimeout(done)
+  }, [bursting])
   return (
     <BranchFireworks
-      {...shown}
+      year={year}
+      begun={begun || bursting}
       bursting={bursting}
       className="pointer-events-none absolute bottom-full left-1/2 mb-4 h-[107px] w-[84px] -translate-x-1/2 max-md:hidden [@media(max-height:640px)]:hidden"
     />
