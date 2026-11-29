@@ -14,7 +14,7 @@ use silt_store::{CheckoutId, CheckoutRecord, SearchRow, SessionRead, SessionReco
 use silt_sync::{ClientSync, Outcome};
 use silt_types::{ActorId, BlobHash, DeviceId, FamilyId, Frontier, GitOid, ThreadId};
 use tokio::sync::{mpsc, oneshot};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::disk::{self, Body, Scan, Scanned};
 use crate::homes::Home;
@@ -521,6 +521,14 @@ impl Core {
         events: mpsc::UnboundedSender<Event>,
     ) -> Result<Self, CoreError> {
         let mut core = Self::open(store, actor, data_dir, events, true).await?;
+        let moving = core.store.clone();
+        tokio::spawn(async move {
+            match moving.move_in_file_states().await {
+                Ok(0) => {}
+                Ok(moved) => info!(moved, "moved files' states into the store"),
+                Err(error) => warn!(%error, "could not move files' states into the store; trying again at the next start"),
+            }
+        });
         // Before reading anything, as loading doesn't hold up other writers:
         // catching up afterwards takes in what they stored meanwhile.
         core.positions = core.store.positions().await?;

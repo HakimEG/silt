@@ -1,5 +1,6 @@
 mod blobs;
 mod chunks;
+mod file_states;
 mod folder_files;
 mod named;
 mod packed;
@@ -17,6 +18,7 @@ use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
 
 pub use blobs::{Blob, BlobStore, ChunkError, Chunked, hash_file};
+pub use file_states::FileStates;
 pub use folder_files::FolderFile;
 pub use plugin_calls::{GrantRecord, PluginCallRecord};
 pub use queue::{QueuedFile, QueuedPrompt};
@@ -447,8 +449,9 @@ pub struct RunToken {
 pub struct Store {
     pool: SqlitePool,
     blobs: BlobStore,
-    /// Families' files' states, kept apart from their snapshots (ADR 0116).
-    files: BlobStore,
+    /// Families' files' states, kept apart from their snapshots (ADR 0116,
+    /// ADR 0151).
+    file_states: FileStates,
     watch: Arc<tokio::sync::Mutex<Watch>>,
 }
 
@@ -505,7 +508,7 @@ impl Store {
         Ok(Self {
             pool,
             blobs: BlobStore::new(dir.join("blobs")),
-            files: BlobStore::recoverable(dir.join("files")),
+            file_states: FileStates::new(dir.join("silt.sqlite"), dir.join("files")),
             watch: Arc::new(tokio::sync::Mutex::new(watch)),
         })
     }
@@ -705,10 +708,6 @@ impl Store {
 
     pub fn blobs(&self) -> &BlobStore {
         &self.blobs
-    }
-
-    pub fn files(&self) -> &BlobStore {
-        &self.files
     }
 
     pub async fn create_thread(&self, thread: &ThreadRecord) -> Result<(), StoreError> {
@@ -1556,19 +1555,8 @@ impl Store {
     }
 
     pub async fn put_snapshot(&self, family: FamilyId, snapshot: &Snapshot) -> Result<(), StoreError> {
-        let family = id_bytes(family.0);
-        let covers = i64::try_from(snapshot.covers).unwrap_or(i64::MAX);
-        sqlx::query!(
-            "INSERT INTO family_snapshots (family_id, format, covers, data) VALUES (?, ?, ?, ?)
-             ON CONFLICT (family_id) DO UPDATE SET format = excluded.format, covers = excluded.covers, data = excluded.data",
-            family,
-            snapshot.format,
-            covers,
-            snapshot.data,
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut connection = self.pool.acquire().await?;
+        put_snapshot_in(&mut connection, family, snapshot).await
     }
 
     /// About how many bytes the store holds of the family: its deltas as
@@ -2263,4 +2251,25 @@ fn lamport_i64(lamport: Lamport) -> i64 {
 
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// Stores a family's snapshot on `connection`, in a transaction or not.
+pub(crate) async fn put_snapshot_in(
+    connection: &mut sqlx::SqliteConnection,
+    family: FamilyId,
+    snapshot: &Snapshot,
+) -> Result<(), StoreError> {
+    let family = id_bytes(family.0);
+    let covers = i64::try_from(snapshot.covers).unwrap_or(i64::MAX);
+    sqlx::query!(
+        "INSERT INTO family_snapshots (family_id, format, covers, data) VALUES (?, ?, ?, ?)
+             ON CONFLICT (family_id) DO UPDATE SET format = excluded.format, covers = excluded.covers, data = excluded.data",
+        family,
+        snapshot.format,
+        covers,
+        snapshot.data,
+    )
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
 }
