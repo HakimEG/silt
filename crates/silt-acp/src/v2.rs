@@ -24,8 +24,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
 
 use crate::host::{
-    Changing, Command, Event, HostError, Located, Permission, Question, Shared, StopReason, TaskNews, Update, answered,
-    label,
+    Changing, Command, Event, HostError, Located, Permission, Question, Shared, StopReason, TaskNews, Update, answered, label,
 };
 use crate::modes::{Setting, commands_v2, modes_in, settings_v2, with_change};
 use crate::prompt::{Accepts, blocks_v2};
@@ -384,11 +383,9 @@ fn permission(id: u64, request: RequestPermissionRequest) -> Permission {
             };
             (call.tool_call_id.to_string(), kind, locations)
         }
-        Some(RequestPermissionSubject::Command(command)) => (
-            command.tool_call_id.as_ref().map(ToString::to_string).unwrap_or_default(),
-            Some("execute".to_owned()),
-            Vec::new(),
-        ),
+        Some(RequestPermissionSubject::Command(command)) => {
+            (command.tool_call_id.as_ref().map(ToString::to_string).unwrap_or_default(), Some("execute".to_owned()), Vec::new())
+        }
         _ => (String::new(), None, Vec::new()),
     };
     Permission { id, title: request.title, options, tool_kind, tool_call_id, option_kinds, locations }

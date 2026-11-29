@@ -19,8 +19,7 @@ use agent_client_protocol::{Agent, Client, ConnectTo};
 use serde_json::Value;
 
 use crate::host::{
-    Changing, Command, Event, HostError, Located, Permission, Question, Shared, StopReason, TaskNews, Update, answered,
-    label,
+    Changing, Command, Event, HostError, Located, Permission, Question, Shared, StopReason, TaskNews, Update, answered, label,
 };
 use crate::modes::{commands_of, modes_of, settings_of, with_change};
 use crate::prompt::{Accepts, blocks};

@@ -895,7 +895,11 @@ fn an_acp_agent_editing_a_file_not_yet_read_has_it_read_first() {
         }
         let api = Api::open(&env);
         let prompt = "add acp Ahead";
-        let thread = start_fake_acp_in(&env, &api, &serde_json::json!({"clone": env.repo, "agent": agent, "prompt": prompt, "here": true}));
+        let thread = start_fake_acp_in(
+            &env,
+            &api,
+            &serde_json::json!({"clone": env.repo, "agent": agent, "prompt": prompt, "here": true}),
+        );
         settled_history(&api, &thread, &format!("Done: {prompt}"));
         let read = eventually(|| api.call("GET", &format!("/api/threads/{thread}/files/history?path=a/19999.txt"), None).0);
         assert!(read, "{agent}: the first scan ends");
@@ -903,7 +907,10 @@ fn an_acp_agent_editing_a_file_not_yet_read_has_it_read_first() {
         let history = api.ok("GET", &format!("/api/threads/{thread}/files/history?path=src/main.rs"), None);
         let touches = history.as_array().expect("touches");
         let (agents, others): (Vec<_>, Vec<_>) = touches.iter().partition(|touch| touch["by_agent"] == true);
-        assert_eq!(others.len(), 1, "{agent}: the file's base is recorded once: {history}");
+        // HEAD's, imported, then what the person changed since, read once.
+        let read: Vec<_> = others.iter().filter(|touch| touch["prompt"].is_string()).collect();
+        assert_eq!(read.len(), 1, "{agent}: the file is read once: {history}");
+        assert!(read[0]["inserted"].as_u64() > Some(0), "{agent}: what it held, not found unread: {history}");
         let added = "fn acp() {}\n".chars().count();
         assert_eq!(
             (agents.len(), agents[0]["inserted"].as_u64(), agents[0]["deleted"].as_u64()),
