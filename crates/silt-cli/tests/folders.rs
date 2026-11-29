@@ -121,3 +121,30 @@ fn first_commit(machine: &Machine, folder: &Path) -> silt_types::GitOid {
     let head = fs::read_to_string(git_dir.join("refs/heads/main")).expect("main");
     head.trim().parse().expect("a commit")
 }
+
+#[test]
+fn silt_project_home_gives_a_folder_without_git_a_server_home() {
+    let world = world();
+    let (laptop, home, folder) = (&world.laptop, &world.home, &world.folder);
+    let project = silt_git::normalize_remote(&folder.to_string_lossy());
+
+    let unrecorded =
+        laptop.command(&["project", "home", &world.server.url], &[]).current_dir(folder).output().expect("silt runs");
+    assert!(!unrecorded.status.success());
+    assert!(String::from_utf8_lossy(&unrecorded.stderr).contains("start a thread here first"));
+
+    in_folder(laptop, folder, &["claude"]);
+    let thread = threads_in(laptop, &project).pop().expect("recorded in the folder's project");
+    let named = laptop.command(&["project", "set", "--name", "Photos"], &[]).current_dir(folder).output().expect("silt runs");
+    assert!(!named.status.success());
+    assert!(
+        String::from_utf8_lossy(&named.stderr).contains("give it a server home first"),
+        "{}",
+        String::from_utf8_lossy(&named.stderr)
+    );
+
+    let moved = in_folder(laptop, folder, &["project", "home", &world.server.url]);
+    let said = String::from_utf8_lossy(&moved.stdout);
+    assert!(said.contains(&format!("new threads of {project} sync with {}", world.server.url)), "{said}");
+    assert!(eventually(|| home.try_stdout(&["show", &thread]).contains("src/main.rs")), "the thread reaches the other machine");
+}

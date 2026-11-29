@@ -395,15 +395,51 @@ pub fn org_change(change: OrgChange) -> Result<(), Exn<CliError>> {
     Ok(())
 }
 
-/// The project at `cwd`: its origin remote, normalized.
-pub fn project_here() -> Result<String, Exn<CliError>> {
+fn repo_here() -> Result<silt_git::Repo, Exn<CliError>> {
     let cwd = env::current_dir().or_raise(|| CliError("cannot read the current directory".into()))?;
-    let repo = silt_git::Repo::discover(&cwd).or_raise(|| CliError("not in a git repository".into()))?;
-    repo.remote_url("origin")
-        .ok()
-        .flatten()
-        .map(|url| silt_git::normalize_remote(&url))
-        .ok_or_else(|| fail("this clone has no origin remote"))
+    silt_git::Repo::discover(&cwd).map_err(|_| {
+        fail("not in a git repository or a folder Silt records; start a thread here first, such as with `silt claude`")
+    })
+}
+
+/// The project at `cwd`, named as the daemon names it (ADR 0053): its
+/// origin remote, else its folder.
+pub fn project_here() -> Result<String, Exn<CliError>> {
+    repo_here()?.project().or_raise(|| CliError("cannot tell this folder's project".into()))
+}
+
+/// The project at `cwd`, for a change the server makes: a project without
+/// a remote is known to a server only once its threads sync there.
+pub fn server_project_here() -> Result<String, Exn<CliError>> {
+    let repo = repo_here()?;
+    let project = repo.project().or_raise(|| CliError("cannot tell this folder's project".into()))?;
+    if repo.remote_url("origin").ok().flatten().is_none() {
+        crate::commands::ensure_daemon()?;
+        let projects: Vec<silt_proto::view::Project> = call(&silt_daemon::protocol::Request::Projects)?;
+        let home = projects.into_iter().find(|listed| listed.repo == project).and_then(|listed| listed.home);
+        if home.is_none_or(|home| home == "local") {
+            return Err(fail(format!(
+                "{project} has no remote and its threads stay on this machine, so no server knows it; give it a server home first with `silt project home <server>`"
+            )));
+        }
+    }
+    Ok(project)
+}
+
+/// Changes a project's settings, saying what to do when the server has it in no org.
+pub fn project_settings(repo: &str, change: OrgChange) -> Result<(), Exn<CliError>> {
+    let remote = remote_client()?;
+    match runtime()?.block_on(remote.org_change(&change)) {
+        Ok(()) => {
+            println!("done");
+            Ok(())
+        }
+        Err(remote::RemoteError::Refused(silt_proto::ErrorReply::NotFound)) => Err(fail(format!(
+            "{} has {repo} in no org, and only an org's projects have settings; put it in one first with `silt project move <org>`",
+            remote.config.url
+        ))),
+        Err(error) => Err(fail(error.to_string())),
+    }
 }
 
 pub fn parse_visibility(text: &str) -> Result<Visibility, String> {
