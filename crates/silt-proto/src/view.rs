@@ -1662,6 +1662,8 @@ pub struct OnlyOn {
     /// What the files whose size is known come to.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub size: u64,
+    /// The machine is uploading some of them now.
+    pub handing_off: bool,
 }
 
 impl OnlyOn {
@@ -1669,7 +1671,7 @@ impl OnlyOn {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         files.dedup_by(|a, b| a.path == b.path);
         let size = files.iter().filter_map(|file| file.size).sum();
-        Self { device, here, files, size }
+        Self { device, here, files, size, handing_off: false }
     }
 }
 
@@ -1749,31 +1751,35 @@ pub struct HandoffView {
 /// The Handoff section from the machine's own held-back files, when it's a
 /// machine, and the files waiting for content that another machine holds.
 pub fn handoff_view(here: Option<OnlyOn>, waiting: &[WaitingFile], run: Option<HandoffRun>) -> HandoffView {
-    let mut elsewhere: Vec<(Option<String>, Vec<HeldFile>)> = Vec::new();
+    let mut elsewhere: Vec<(Option<String>, Vec<HeldFile>, bool)> = Vec::new();
     for file in waiting {
-        let from = match &file.why {
-            Waiting::NotUploaded { from } | Waiting::Uploading { from } => from.clone(),
-            Waiting::Refused { .. } => None,
+        let (from, moving) = match &file.why {
+            Waiting::NotUploaded { from } => (from.clone(), false),
+            Waiting::Uploading { from } => (from.clone(), true),
+            Waiting::Refused { .. } => (None, false),
             _ => continue,
         };
         // A refused file is still on the machine that named it, which the
         // reason doesn't carry; it counts with that machine's when there's one.
         let held = HeldFile { path: file.path.clone(), size: file.size };
-        match elsewhere.iter_mut().find(|(device, _)| *device == from) {
-            Some((_, files)) => files.push(held),
-            None => elsewhere.push((from, vec![held])),
+        match elsewhere.iter_mut().find(|(device, ..)| *device == from) {
+            Some((_, files, handing_off)) => {
+                files.push(held);
+                *handing_off |= moving;
+            }
+            None => elsewhere.push((from, vec![held], moving)),
         }
     }
     if elsewhere.len() > 1
-        && let Some(at) = elsewhere.iter().position(|(device, _)| device.is_none())
+        && let Some(at) = elsewhere.iter().position(|(device, ..)| device.is_none())
     {
-        let (_, refused) = elsewhere.remove(at);
+        let (_, refused, _) = elsewhere.remove(at);
         elsewhere[0].1.extend(refused);
     }
     elsewhere.sort_by(|a, b| a.0.cmp(&b.0));
-    let only_on =
-        here.into_iter().chain(elsewhere.into_iter().map(|(device, files)| OnlyOn::new(device, false, files))).collect();
-    HandoffView { only_on, run }
+    let others =
+        elsewhere.into_iter().map(|(device, files, handing_off)| OnlyOn { handing_off, ..OnlyOn::new(device, false, files) });
+    HandoffView { only_on: here.into_iter().chain(others).collect(), run }
 }
 
 #[cfg(test)]
@@ -1821,6 +1827,7 @@ mod waiting_tests {
         assert_eq!(view.only_on[0].device, desktop);
         assert_eq!(paths, ["a.uasset", "b.mov", "c.psd"], "what has arrived or is gone isn't only on desktop");
         assert_eq!(view.only_on[0].size, 80, "a size not known yet adds nothing");
+        assert!(view.only_on[0].handing_off, "a.uasset is uploading");
 
         let here = OnlyOn::new(Some("laptop".into()), true, vec![HeldFile { path: "x.bin".into(), size: Some(10) }]);
         let view = handoff_view(Some(here), &[], None);

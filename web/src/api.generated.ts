@@ -1271,7 +1271,11 @@ here: boolean, files: Array<HeldFile>,
 /**
  * What the files whose size is known come to.
  */
-size: number, };
+size: number, 
+/**
+ * The machine is uploading some of them now.
+ */
+handing_off: boolean, };
 
 export type HandoffFileState = { "state": "next" } | { "state": "moving" } | { "state": "done" } | { "state": "refused", reason: string, };
 

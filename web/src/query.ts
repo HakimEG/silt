@@ -24,6 +24,7 @@ export const keys = {
   commits: (id: string) => ['thread', id, 'commits'] as const,
   unwritten: (id: string) => ['thread', id, 'unwritten'] as const,
   waiting: (id: string) => ['thread', id, 'waiting'] as const,
+  handoff: (id: string) => ['thread', id, 'handoff'] as const,
   fileAt: (id: string, path: string, at: string | undefined) => ['thread', id, 'file', path, at ?? 'head'] as const,
   graph: (query: object) => ['graph', query] as const,
   comments: (id: string) => ['thread', id, 'comments'] as const,
