@@ -108,16 +108,24 @@ fn each_agent_s_plan_usage_is_read_with_its_own_sign_in() {
     let fake_agy = common::fake_agent("agy").to_string_lossy().into_owned();
     let agy_count = root.path().join("agy-usage-count");
     let agy_count_str = agy_count.to_string_lossy().into_owned();
+    // As `agy -p /usage --output-format json` answers; it asks with the sign-in it keeps in its home.
     let agy_payload = json!({
-        "product": "antigravity",
-        "plan_tier": "Google AI Pro",
-        "quota": {
-            "gemini-5h": {"remaining_fraction": 0.9, "reset_time": "2099-01-01T14:00:00Z", "reset_in_seconds": 3600},
-            "gemini-weekly": {"remaining_fraction": 0.8, "reset_time": "2099-01-06T07:00:00Z", "reset_in_seconds": 86400},
-            "3p-5h": {"remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z", "reset_in_seconds": 0},
-        },
+        "conversation_id": "",
+        "status": "SUCCESS",
+        "command": {"name": "usage", "data": {"groups": [
+            {"name": "Gemini Models", "buckets": [
+                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.8, "reset_time": "2099-01-06T07:00:00Z"},
+                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.9, "reset_time": "2099-01-01T14:00:00Z"},
+            ]},
+            {"name": "Claude and GPT models", "buckets": [
+                {"id": "3p-5h", "window": "5h", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z"},
+            ]},
+        ]}},
     })
     .to_string();
+    let agy_home = laptop.agents.join("gemini/antigravity-cli");
+    fs::create_dir_all(&agy_home).expect("agy home");
+    fs::write(agy_home.join("antigravity-oauth-token"), "{}").expect("agy sign-in");
     laptop.run(&["daemon", "stop"]);
     laptop.silt_with(
         &["open", "--no-browser"],
@@ -164,7 +172,7 @@ fn each_agent_s_plan_usage_is_read_with_its_own_sign_in() {
 
     let agy = laptop.web("GET", "/api/agents/antigravity-acp/usage", None);
     assert_eq!(agy["agent"], "Antigravity");
-    assert_eq!(agy["plan"], "Google AI Pro");
+    assert_eq!(agy["plan"], serde_json::Value::Null);
     assert_eq!(agy["page"], "https://antigravity.google/docs/plans");
     let agy_limits: Vec<(&str, f64, bool)> = agy["limits"]
         .as_array()
