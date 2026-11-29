@@ -6,7 +6,7 @@ use std::path::Path;
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use std::io::{Read, Seek, SeekFrom};
 
 use crate::range::{Ranged, range};
 
@@ -15,35 +15,69 @@ use crate::range::{Ranged, range};
 const SANDBOX: &str = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'";
 
 /// The media type a blob is served as: an image or a video it is, by its
-/// first bytes, else bytes to save.
-pub async fn media_type_of(path: &Path) -> std::io::Result<&'static str> {
-    let mut head = vec![0u8; crate::HEAD];
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut read = 0;
-    while read < head.len() {
-        let got = file.read(&mut head[read..]).await?;
-        if got == 0 {
-            break;
-        }
-        read += got;
-    }
-    Ok(crate::sniff(&head[..read]).map_or("application/octet-stream", |(media_type, _)| media_type))
+/// first bytes, else bytes to save. It leaves `source` where it found it.
+fn media_type_of(source: &mut impl Source) -> std::io::Result<&'static str> {
+    let start = source.stream_position()?;
+    let mut head = Vec::with_capacity(crate::HEAD);
+    source.by_ref().take(crate::HEAD as u64).read_to_end(&mut head)?;
+    source.seek(SeekFrom::Start(start))?;
+    Ok(crate::sniff(&head).map_or("application/octet-stream", |(media_type, _)| media_type))
 }
 
-/// The file at `path`, all of it or the part `range_header` asks for, as
-/// immutable: a blob named by its hash never changes. `download` names the
-/// file to save it as.
+/// What a blob is served from: a file, or a blob store's reader of a blob
+/// kept compressed, which gives its raw bytes.
+pub trait Source: Read + Seek + Send + 'static {}
+
+impl<T: Read + Seek + Send + 'static> Source for T {}
+
+/// The file at `path`, as [`source`] serves it.
 pub async fn file(path: &Path, etag: &str, range_header: Option<&str>, download: Option<&str>) -> Response {
-    match respond(path, etag, range_header, download).await {
-        Ok(response) => response,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    let path = path.to_owned();
+    let opened = tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        Ok((file, size))
+    })
+    .await
+    .map_err(std::io::Error::other)
+    .flatten();
+    match opened {
+        Ok((file, size)) => source(file, size, etag, range_header, download).await,
+        Err(error) => failed(&error),
     }
 }
 
-async fn respond(path: &Path, etag: &str, range_header: Option<&str>, download: Option<&str>) -> std::io::Result<Response> {
-    let size = tokio::fs::metadata(path).await?.len();
-    let media_type = media_type_of(path).await?;
+/// The `size` bytes `source` gives, all of them or the part `range_header`
+/// asks for, as immutable: a blob named by its hash never changes.
+/// `download` names the file to save it as.
+pub async fn source(source: impl Source, size: u64, etag: &str, range_header: Option<&str>, download: Option<&str>) -> Response {
+    match respond(source, size, etag, range_header, download).await {
+        Ok(response) => response,
+        Err(error) => failed(&error),
+    }
+}
+
+fn failed(error: &std::io::Error) -> Response {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        StatusCode::NOT_FOUND.into_response()
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    }
+}
+
+/// How much of a body is read at a time.
+const CHUNK: u64 = 256 << 10;
+
+async fn respond(
+    mut source: impl Source,
+    size: u64,
+    etag: &str,
+    range_header: Option<&str>,
+    download: Option<&str>,
+) -> std::io::Result<Response> {
+    let (media_type, source) = tokio::task::spawn_blocking(move || media_type_of(&mut source).map(|found| (found, source)))
+        .await
+        .map_err(std::io::Error::other)??;
     let mut builder = Response::builder()
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
@@ -73,9 +107,27 @@ async fn respond(path: &Path, etag: &str, range_header: Option<&str>, download: 
                 .unwrap_or_default());
         }
     };
-    let mut file = tokio::fs::File::open(path).await?;
-    file.seek(std::io::SeekFrom::Start(start)).await?;
-    let body = Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file.take(length), 256 << 10));
+    // Each chunk is read on a blocking thread of its own, so a slow client
+    // holds none while it waits.
+    let chunks = futures_util::stream::try_unfold((Some(source), start, length), |(source, at, left)| async move {
+        let Some(mut source) = source.filter(|_| left > 0) else {
+            return Ok(None);
+        };
+        let (chunk, source) = tokio::task::spawn_blocking(move || {
+            source.seek(SeekFrom::Start(at))?;
+            let mut chunk = Vec::with_capacity(usize::try_from(left.min(CHUNK)).unwrap_or_default());
+            source.by_ref().take(left.min(CHUNK)).read_to_end(&mut chunk)?;
+            Ok::<_, std::io::Error>((chunk, source))
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        if chunk.is_empty() {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the blob ended early"));
+        }
+        let read = chunk.len() as u64;
+        Ok(Some((axum::body::Bytes::from(chunk), (Some(source), at + read, left - read))))
+    });
+    let body = Body::from_stream(chunks);
     Ok(builder.status(status).header(header::CONTENT_LENGTH, length).body(body).unwrap_or_default())
 }
 
@@ -85,17 +137,17 @@ fn safe_name(name: &str) -> String {
     if name.trim().is_empty() { "file".to_owned() } else { name }
 }
 
-/// Where the preview of `edge` px of the image at `original` is kept under
-/// `cache`, made the first time it's asked for; the original itself when
-/// it's no larger, or can't be decoded.
-pub async fn preview(original: &Path, cache: &Path, key: &str, edge: u32) -> std::path::PathBuf {
+/// Where the preview of `edge` px of the image `original` gives is kept
+/// under `cache`, made the first time it's asked for; `None` when the
+/// original is no larger, or can't be decoded, so it's served itself.
+pub async fn preview(original: impl Source, cache: &Path, key: &str, edge: u32) -> Option<std::path::PathBuf> {
     let cached = cache.join(format!("{key}-{edge}"));
     if cached.is_file() {
-        return cached;
+        return Some(cached);
     }
-    let (from, to) = (original.to_owned(), cached.clone());
+    let to = cached.clone();
     let made = tokio::task::spawn_blocking(move || -> Result<bool, crate::MediaError> {
-        let Some(preview) = crate::preview(&from, edge)? else {
+        let Some(preview) = crate::preview(original, edge)? else {
             return Ok(false);
         };
         if let Some(dir) = to.parent() {
@@ -107,7 +159,7 @@ pub async fn preview(original: &Path, cache: &Path, key: &str, edge: u32) -> std
         Ok(true)
     })
     .await;
-    if matches!(made, Ok(Ok(true))) { cached } else { original.to_owned() }
+    matches!(made, Ok(Ok(true))).then_some(cached)
 }
 
 #[cfg(test)]

@@ -1047,16 +1047,27 @@ async fn thread_blob(
         Err(failed) => return failed.into_response(),
     };
     let range = request.headers().get(header::RANGE).and_then(|value| value.to_str().ok()).map(str::to_owned);
-    if let Some(path) = source.path {
-        let (path, etag) = match query.preview {
+    if let (Some(store), Ok(hash)) = (source.store, blob.parse()) {
+        let blobs = silt_store::BlobStore::new(store);
+        let download = query.download.as_deref();
+        match query.preview {
             Some(edge) if silt_media::PREVIEW_EDGES.contains(&edge) => {
                 let previews = crate::paths::data_dir().join("previews");
-                (silt_media::serve::preview(&path, &previews, &blob, edge).await, format!("{blob}-{edge}"))
+                let Ok(original) = blobs.open(hash) else {
+                    return StatusCode::NOT_FOUND.into_response();
+                };
+                if let Some(preview) = silt_media::serve::preview(original, &previews, &blob, edge).await {
+                    return silt_media::serve::file(&preview, &format!("{blob}-{edge}"), range.as_deref(), download).await;
+                }
             }
             Some(_) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "a preview is 960 or 2048 px"}))).into_response(),
-            None => (path, blob),
+            None => {}
+        }
+        let Ok(original) = blobs.open(hash) else {
+            return StatusCode::NOT_FOUND.into_response();
         };
-        return silt_media::serve::file(&path, &etag, range.as_deref(), query.download.as_deref()).await;
+        let size = original.len();
+        return silt_media::serve::source(original, size, &blob, range.as_deref(), download).await;
     }
     let Some(remote) = source.remote.map(crate::remote::Remote::new) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "this file isn't on this machine"}))).into_response();
@@ -1108,8 +1119,8 @@ async fn thread_blob_state(State(web): State<Web>, Path((thread, blob)): Path<(S
         Ok(source) => source,
         Err(failed) => return failed.into_response(),
     };
-    if let Some(path) = source.path {
-        let size = tokio::fs::metadata(path).await.ok().map(|meta| meta.len());
+    if let (Some(store), Ok(hash)) = (source.store, blob.parse()) {
+        let size = silt_store::BlobStore::new(store).size(hash);
         let state = silt_proto::BlobState {
             stored: true,
             received: size.unwrap_or_default(),
