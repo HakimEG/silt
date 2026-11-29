@@ -62,6 +62,9 @@ enum WatchMode {
     Rescan,
 }
 
+/// Walks a directory takes at most while directories keep appearing in it.
+const REWALKS: usize = 4;
+
 enum Job {
     Register(PathBuf),
     /// Paths under a root that were created, removed or renamed, or whose
@@ -219,36 +222,46 @@ impl Watchers {
     /// shouldn't, telling the root's checkouts about the directories newly
     /// watched when `report`, as what's in them was never heard about.
     fn rewalk(&self, root: &Path, dir: &Path, repos: &mut Repos, report: bool) {
-        let found: BTreeSet<PathBuf> = dirs_to_watch(repos, root, dir).into_iter().collect();
-        let (polled, stale, wanted) = {
-            let mut shared = lock(&self.shared);
-            let Some(state) = shared.roots.get_mut(root).filter(|state| !state.recursive) else {
-                return;
+        let mut reported = Vec::new();
+        // A directory made between a walk and the watch on its parent sends
+        // no event, so the walk is taken again until it finds nothing new.
+        for _ in 0..REWALKS {
+            let found: BTreeSet<PathBuf> = dirs_to_watch(repos, root, dir).into_iter().collect();
+            let (polled, stale, wanted) = {
+                let mut shared = lock(&self.shared);
+                let Some(state) = shared.roots.get_mut(root).filter(|state| !state.recursive) else {
+                    return;
+                };
+                let polled = match state.mode {
+                    WatchMode::Native => false,
+                    WatchMode::Polled => true,
+                    WatchMode::Starting | WatchMode::Rescan => return,
+                };
+                let under: Vec<PathBuf> =
+                    state.dirs.range(dir.to_owned()..).take_while(|path| path.starts_with(dir)).cloned().collect();
+                let stale: Vec<PathBuf> = under.iter().filter(|path| !found.contains(*path)).cloned().collect();
+                for path in &stale {
+                    state.dirs.remove(path);
+                }
+                let wanted: Vec<PathBuf> = found.into_iter().filter(|path| !under.contains(path)).collect();
+                let stale = stale.into_iter().filter(|path| !watched_elsewhere(&shared.roots, root, path)).collect::<Vec<_>>();
+                (polled, stale, wanted)
             };
-            let polled = match state.mode {
-                WatchMode::Native => false,
-                WatchMode::Polled => true,
-                WatchMode::Starting | WatchMode::Rescan => return,
-            };
-            let under: Vec<PathBuf> =
-                state.dirs.range(dir.to_owned()..).take_while(|path| path.starts_with(dir)).cloned().collect();
-            let stale: Vec<PathBuf> = under.iter().filter(|path| !found.contains(*path)).cloned().collect();
-            for path in &stale {
-                state.dirs.remove(path);
+            self.remove(polled, stale);
+            if wanted.is_empty() {
+                break;
             }
-            let wanted: Vec<PathBuf> = found.into_iter().filter(|path| !under.contains(path)).collect();
-            let stale = stale.into_iter().filter(|path| !watched_elsewhere(&shared.roots, root, path)).collect::<Vec<_>>();
-            (polled, stale, wanted)
-        };
-        self.remove(polled, stale);
-        let (added, failed) = self.add(polled, false, &wanted);
-        let added = self.keep(root, polled, added);
-        if let Some(error) = failed {
-            self.fall_back(root, &error);
-        } else if report && !added.is_empty() {
+            let (added, failed) = self.add(polled, false, &wanted);
+            reported.extend(self.keep(root, polled, added));
+            if let Some(error) = failed {
+                self.fall_back(root, &error);
+                return;
+            }
+        }
+        if report && !reported.is_empty() {
             let shared = lock(&self.shared);
             for route in shared.routes.iter().filter(|route| route.root == root) {
-                (route.on_change)(added.clone());
+                (route.on_change)(reported.clone());
             }
         }
     }
