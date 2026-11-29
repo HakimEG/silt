@@ -40,7 +40,11 @@ pub fn volume(path: &Path) -> io::Result<u64> {
 }
 
 pub fn is_executable(metadata: &fs::Metadata) -> bool {
-    metadata.permissions().mode() & 0o111 != 0
+    mode_is_executable(metadata.permissions().mode())
+}
+
+pub fn mode_is_executable(mode: u32) -> bool {
+    mode & 0o111 != 0
 }
 
 pub fn stat_extra(metadata: &fs::Metadata) -> (i64, u64, u32) {
