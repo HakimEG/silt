@@ -770,8 +770,11 @@ fn read_block(reader: &mut impl io::Read, block: &mut [u8]) -> io::Result<usize>
 }
 
 fn temporary_name() -> String {
+    // The clock alone can repeat between threads: macOS's counts microseconds.
+    static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-    format!(".{}-{unique}.tmp", std::process::id())
+    let taken = TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!(".{}-{unique}-{taken}.tmp", std::process::id())
 }
 
 fn list_blobs(root: &Path) -> io::Result<Vec<(BlobHash, SystemTime)>> {
@@ -800,6 +803,51 @@ fn list_blobs(root: &Path) -> io::Result<Vec<(BlobHash, SystemTime)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_names_never_repeat_across_threads() {
+        let names: Vec<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> =
+                (0..8).map(|_| scope.spawn(|| (0..2_000).map(|_| temporary_name()).collect::<Vec<_>>())).collect();
+            threads.into_iter().flat_map(|thread| thread.join().expect("joins")).collect()
+        });
+        let unique: std::collections::HashSet<&String> = names.iter().collect();
+        assert_eq!(unique.len(), names.len());
+    }
+
+    #[test]
+    fn blobs_stored_from_many_threads_at_once_are_all_kept() {
+        let dir = tempfile::tempdir().expect("dir");
+        let blobs = BlobStore::new(dir.path().join("blobs"));
+        // Half the same blob on every thread, half each thread's own.
+        let texts: Vec<Vec<u8>> = (0..16).map(|thread| format!("blob {}\n", thread % 2 * thread).into_bytes()).collect();
+        std::thread::scope(|scope| {
+            for text in &texts {
+                let blobs = &blobs;
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        blobs.put_reader(&text[..]).expect("stored");
+                    }
+                });
+            }
+        });
+        for text in &texts {
+            assert_eq!(blobs.read(BlobStore::hash(text)).expect("read"), *text);
+        }
+        let left: Vec<_> = walk(&dir.path().join("blobs")).into_iter().filter(|name| name.ends_with(".tmp")).collect();
+        assert!(left.is_empty(), "no temporary file is left behind: {left:?}");
+    }
+
+    fn walk(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|entry| {
+                if entry.path().is_dir() { walk(&entry.path()) } else { vec![entry.file_name().to_string_lossy().into_owned()] }
+            })
+            .collect()
+    }
 
     #[tokio::test]
     async fn a_file_is_stored_by_its_hash_and_taken_when_asked() {
