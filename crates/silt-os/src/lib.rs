@@ -147,6 +147,12 @@ impl FileStat {
         let (ctime_ns, ino, mode) = imp::stat_extra(metadata);
         Self { size: metadata.len(), mtime_ns, ctime_ns, ino, mode }
     }
+
+    /// Whether the file it was taken of could be run, as [`is_executable`]
+    /// says of its metadata.
+    pub fn is_executable(&self) -> bool {
+        imp::mode_is_executable(self.mode)
+    }
 }
 
 /// Lets the owner run `path`, and everyone who can read it.
