@@ -289,8 +289,8 @@ impl Delta {
     /// The blob the delta refers to, which has to travel with it.
     pub fn blob(&self) -> Option<BlobHash> {
         match &self.op {
-            Op::Create { content: Content::Blob(hash), .. }
-            | Op::SetContent { content: Content::Blob(hash), .. }
+            Op::Create { content: Content::Blob(hash) | Content::TextBlob(hash), .. }
+            | Op::SetContent { content: Content::Blob(hash) | Content::TextBlob(hash), .. }
             | Op::Conv(ConvOp::Attachment { blob: hash, .. })
             | Op::Conv(ConvOp::SessionTranslated { lines: hash, .. })
             | Op::Git(GitOp::Bundle { blob: hash, .. })
@@ -327,6 +327,12 @@ pub enum Content {
     GitText(GitOid),
     /// Content kept whole rather than as text: binary or very large files.
     Blob(BlobHash),
+    /// Text whose base is the blob `hash`, edited as `GitText` is (ADR 0146).
+    TextBlob(BlobHash),
+    /// A file over the record limit: its size when found, nothing else.
+    Unrecorded {
+        size: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

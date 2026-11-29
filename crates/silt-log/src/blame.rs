@@ -4,7 +4,7 @@
 use silt_crdt::TextOp;
 use silt_types::{DeltaId, ThreadId};
 
-use crate::delta::{Author, ConvOp, Delta, Op, TurnMark};
+use crate::delta::{Author, Content, ConvOp, Delta, Op, TurnMark};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineOrigin {
@@ -16,7 +16,8 @@ pub struct LineOrigin {
     pub time_ms: i64,
 }
 
-/// The family's text inserts, found by the ids of their characters.
+/// The family's text inserts, found by the ids of their characters, and
+/// the deltas that set a text base, whose lines are theirs (ADR 0146).
 #[derive(Debug, Default)]
 pub struct Origins {
     /// Sorted by actor, then first lamport.
@@ -30,7 +31,9 @@ impl Origins {
         for delta in log {
             match &delta.op {
                 Op::Conv(ConvOp::Turn { mark: TurnMark::PromptSubmitted, .. }) => *turns.entry(delta.thread).or_default() += 1,
-                Op::Text { op: TextOp::Insert { .. }, .. } => {
+                Op::Text { op: TextOp::Insert { .. }, .. }
+                | Op::Create { content: Content::TextBlob(_), .. }
+                | Op::SetContent { content: Content::TextBlob(_), .. } => {
                     inserts.push((delta.clone(), turns.get(&delta.thread).copied()));
                 }
                 _ => {}
@@ -59,7 +62,7 @@ mod tests {
     use silt_types::{ActorId, Frontier};
 
     use super::*;
-    use crate::{Content, Family, SessionRef};
+    use crate::{Family, SessionRef};
 
     #[test]
     fn each_line_names_the_turn_and_author_that_wrote_it() {
@@ -93,7 +96,7 @@ mod tests {
         apply(&mut family, Author::User, Op::Text { inode, op: TextOp::Insert { pos: 9, content: "three\n".into() } });
 
         let vv = family.graph().version_vector(family.graph().frontier());
-        let lines = family.lines_at("a.rs", &vv).expect("a text file");
+        let lines = family.lines_at("a.rs", &vv, &mut std::collections::HashMap::new()).expect("a text file");
         let origins = Origins::new(family.log());
         let shown: Vec<(&str, Option<usize>, bool)> = lines
             .iter()
@@ -105,6 +108,10 @@ mod tests {
         assert_eq!(shown, [("one", Some(1), true), ("2two", Some(2), false), ("three", Some(2), false)]);
 
         let before = family.graph().version_vector(&Frontier::single(DeltaId::new(ActorId(1), first.lamport.offset(7))));
-        assert_eq!(family.lines_at("a.rs", &before).expect("there").len(), 2, "the text as it was then");
+        assert_eq!(
+            family.lines_at("a.rs", &before, &mut std::collections::HashMap::new()).expect("there").len(),
+            2,
+            "the text as it was then"
+        );
     }
 }

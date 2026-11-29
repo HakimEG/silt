@@ -1251,7 +1251,7 @@ async fn blob_state(
     let received = server.shared.blobs.received(&caller.user.to_string(), hash).await.map_err(ServerError::from)?;
     let readable = server.readable_blob(caller.user, hash).await?;
     if server.shared.blobs.contains(hash) && readable {
-        let size = server.shared.blobs.file(hash).and_then(|path| std::fs::metadata(path).ok()).map(|meta| meta.len());
+        let size = server.shared.blobs.size(hash);
         return Ok(Json(server.blob_note(hash).await.state(true, size.unwrap_or_default(), size)));
     }
     // What's known of it only for someone who may read it, or its uploader.
@@ -1272,9 +1272,10 @@ async fn get_blob(
     if !server.readable_blob(caller.user, hash).await? {
         return Err(ApiError(StatusCode::NOT_FOUND, ErrorReply::NotFound));
     }
-    let path = server.shared.blobs.file(hash).ok_or(ApiError(StatusCode::NOT_FOUND, ErrorReply::NotFound))?;
+    let blob = server.shared.blobs.open(hash).map_err(|_| ApiError(StatusCode::NOT_FOUND, ErrorReply::NotFound))?;
     let range = headers.get(axum::http::header::RANGE).and_then(|value| value.to_str().ok());
-    Ok(silt_media::serve::file(&path, &hash_hex, range, None).await)
+    let size = blob.len();
+    Ok(silt_media::serve::source(blob, size, &hash_hex, range, None).await)
 }
 
 impl Server {

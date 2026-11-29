@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use silt_crdt::{InodeId, InodeKind, Parent};
-use silt_log::{Author, BaseText, Content, Delta, Family, FileView, LogError, Op, ViewKey};
+use silt_log::{Author, Base, BaseText, Content, Delta, Family, FileView, LogError, Op, ViewKey};
 use silt_types::{ActorId, BlobHash, Frontier, GitOid, ThreadId};
 
 use crate::diff::text_edits;
@@ -16,6 +16,9 @@ pub struct DiskEntry {
     pub hash: BlobHash,
     pub size: u64,
     pub mtime_ns: i64,
+    /// Whether the file on disk was executable, as `chmod` changes no other
+    /// stat a scan compares.
+    pub executable: bool,
     /// A family version whose content of this file is what's on disk.
     pub version: Frontier,
 }
@@ -251,8 +254,10 @@ impl Bridge {
                 moved_from: None,
             });
         }
-        self.entries
-            .insert(path.to_owned(), DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, version });
+        self.entries.insert(
+            path.to_owned(),
+            DiskEntry { inode, hash: disk.hash, size: disk.size, mtime_ns: disk.mtime_ns, executable: disk.executable, version },
+        );
         Ok(Ingested { deltas, actions })
     }
 
@@ -283,8 +288,15 @@ impl Bridge {
             let content = match view.file(inode) {
                 Some(FileView::Text(text)) => DiskContent::Text(text),
                 Some(FileView::Blob(hash)) => DiskContent::Blob(hash),
-                Some(FileView::GitText(oid)) => bases.text(oid).map_or(DiskContent::GitBlob(oid), DiskContent::Text),
-                None => continue,
+                Some(FileView::GitText(oid)) => bases.text(Base::Git(oid)).map_or(DiskContent::GitBlob(oid), DiskContent::Text),
+                // A text base not here yet leaves the file as it is on disk
+                // until it arrives: its bytes need git's filters (ADR 0146).
+                Some(FileView::TextBlob(hash)) => match bases.text(Base::Blob(hash)) {
+                    Some(text) => DiskContent::Text(text),
+                    None => continue,
+                },
+                // Never read, so there's nothing to write (ADR 0146).
+                Some(FileView::Unrecorded { .. }) | None => continue,
             };
             actions.push(DiskAction::Write {
                 path,
@@ -383,7 +395,7 @@ fn current_content(family: &Family, thread: ThreadId, inode: InodeId) -> Option<
     match family.thread_view(thread).file(inode)? {
         FileView::Text(text) => Some(DiskContent::Text(text)),
         FileView::Blob(hash) => Some(DiskContent::Blob(hash)),
-        FileView::GitText(_) => None,
+        FileView::GitText(_) | FileView::TextBlob(_) | FileView::Unrecorded { .. } => None,
     }
 }
 
@@ -500,8 +512,10 @@ impl<'a> Writer<'a> {
             Some(FileView::Text(_)) => true,
             // A git blob that isn't text (it was binary until now), or is
             // too long to hold as text, isn't edited; the new text replaces it.
-            Some(FileView::GitText(oid)) => self.bases.text(oid).is_some_and(|base| base.len() <= TEXT_LIMIT),
-            _ => false,
+            Some(view @ (FileView::GitText(_) | FileView::TextBlob(_))) => {
+                view.base().and_then(|base| self.bases.text(base)).is_some_and(|base| base.len() <= TEXT_LIMIT)
+            }
+            Some(FileView::Blob(_) | FileView::Unrecorded { .. }) | None => false,
         };
         match &disk.content {
             DiskContent::Text(text) if editable => {
@@ -528,9 +542,9 @@ impl<'a> Writer<'a> {
     }
 
     fn text_at(&mut self, inode: InodeId, version: &Frontier) -> Result<String, BridgeError> {
-        match self.family.file(inode) {
-            Some(FileView::GitText(oid)) => Ok(self.bases.text(oid).ok_or(LogError::MissingBase(oid))?),
-            _ => Ok(self.family.text_doc(inode).map(|doc| doc.text_at(self.family.graph(), version)).unwrap_or_default()),
+        match self.family.file(inode).and_then(|view| view.base()) {
+            Some(base) => Ok(self.bases.text(base).ok_or(LogError::MissingBase(base))?),
+            None => Ok(self.family.text_doc(inode).map(|doc| doc.text_at(self.family.graph(), version)).unwrap_or_default()),
         }
     }
 

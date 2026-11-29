@@ -328,7 +328,7 @@ impl Core {
     /// A side's content's size in bytes, unless it's a blob this machine lacks.
     fn content_size(&self, change: &FileChange) -> Option<u64> {
         match change.new_blob {
-            Some(hash) => std::fs::metadata(self.store.blobs().file(hash)?).ok().map(|meta| meta.len()),
+            Some(hash) => self.store.blobs().size(hash),
             None => Some(change.new_text.len() as u64),
         }
     }
@@ -578,6 +578,8 @@ fn kept_side(now: Option<&FileView>, ours: &FileChange, theirs: &FileChange) -> 
         (Some(FileView::Blob(hash)), Some(blob)) => *hash == blob,
         (Some(FileView::Blob(hash)), None) => *hash == BlobHash(*blake3::hash(change.new_text.as_bytes()).as_bytes()),
         (Some(FileView::Text(text)), None) => *text == change.new_text,
+        // A text base's hash is of its text as recorded (ADR 0146).
+        (Some(FileView::TextBlob(hash)), None) => *hash == BlobHash(*blake3::hash(change.new_text.as_bytes()).as_bytes()),
         _ => false,
     };
     if holds(theirs) {
@@ -908,6 +910,16 @@ mod tests {
         assert_eq!(holds(2), Some(MrSide::Fork));
         assert_eq!(holds(1), Some(MrSide::Target));
         assert_eq!(holds(9), None, "changed again since");
+    }
+
+    #[test]
+    fn a_side_whose_text_is_held_as_a_text_base_is_the_kept_one() {
+        let text_change = |text: &str| FileChange { new_text: text.to_owned(), ..blob_change(1, "notes.txt", None) };
+        let (ours, theirs) = (text_change("ours\n"), text_change("theirs\n"));
+        let base = |text: &str| FileView::TextBlob(BlobHash(*blake3::hash(text.as_bytes()).as_bytes()));
+        assert_eq!(kept_side(Some(&base("theirs\n")), &ours, &theirs), Some(MrSide::Fork));
+        assert_eq!(kept_side(Some(&base("ours\n")), &ours, &theirs), Some(MrSide::Target));
+        assert_eq!(kept_side(Some(&base("neither\n")), &ours, &theirs), None);
     }
 
     #[test]

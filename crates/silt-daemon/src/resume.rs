@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use silt_agents::{Agent, CheckedSession, Entry, RecordedSession, Rewrites, SessionIds, Transcripts, render_transcript};
 use silt_crdt::InodeKind;
 use silt_git::Repo;
-use silt_log::{Author, ConvOp, Delta, Family, GitOp, HistorySource, LogError, Op, SessionFile, SessionRef};
+use silt_log::{Author, Content, ConvOp, Delta, Family, GitOp, HistorySource, LogError, Op, SessionFile, SessionRef};
 use silt_store::{CheckoutId, ThreadRecord};
 use silt_types::{BlobHash, DeltaId, FamilyId, GitOid, ThreadId};
 use tracing::warn;
@@ -139,6 +139,7 @@ impl Core {
         if let Some(base) = base {
             self.ensure_commit(&repo, record.family, thread, base).await?;
         }
+        self.fetch_text_bases(record.family).await?;
         self.project_family(record.family, &repo)?;
         // A chat's folder is bound by whoever picked it, as a fork's isn't its source's.
         if record.repo_root.as_os_str().is_empty() && !silt_types::is_chat(&record.repo) {
@@ -365,6 +366,30 @@ impl Core {
         }
     }
 
+    /// Fetches the text bases a family known only from the server names and
+    /// this machine lacks, which projecting it reads (ADR 0146).
+    pub(crate) async fn fetch_text_bases(&mut self, family_id: FamilyId) -> Result<(), CoreError> {
+        let Some(deltas) = self.families.raw(&family_id) else {
+            return Ok(());
+        };
+        let mut missing: Vec<BlobHash> = deltas
+            .iter()
+            .filter_map(|delta| match &delta.op {
+                Op::Create { content: Content::TextBlob(hash), .. } | Op::SetContent { content: Content::TextBlob(hash), .. } => {
+                    Some(*hash)
+                }
+                _ => None,
+            })
+            .filter(|hash| !self.store.blobs().contains(*hash))
+            .collect();
+        missing.sort_unstable_by_key(|hash| hash.0);
+        missing.dedup();
+        for hash in missing {
+            self.blob(family_id, hash).await?;
+        }
+        Ok(())
+    }
+
     /// Turns a family known only from the server into a projection, reading
     /// git blobs from `repo`.
     /// The raw deltas stay until the projection succeeds, so a clone that
@@ -376,7 +401,7 @@ impl Core {
         };
         let mut family = Family::new();
         for delta in deltas {
-            match family.apply(delta.clone(), &mut RepoBases(repo)) {
+            match family.apply(delta.clone(), &mut RepoBases::new(repo, self.store.blobs())) {
                 Ok(_) => {}
                 Err(error @ LogError::MissingBase(_)) => return Err(error.into()),
                 Err(error) => warn!(%error, id = %delta.span.first(), "skipping a delta that can't apply here"),
@@ -423,12 +448,16 @@ impl Core {
     /// thread deleted, so the following rescan finds nothing to record.
     async fn materialize(&mut self, checkout_id: CheckoutId) -> Result<(), CoreError> {
         let checkout = &self.checkouts[&checkout_id];
-        let family_id = checkout.family;
+        let (family_id, thread) = (checkout.family, checkout.record.thread);
+        let view = self.families[&family_id].thread_view(thread);
+        let files: Vec<_> =
+            view.paths().values().copied().filter(|inode| view.tree().kind(*inode) != Some(InodeKind::Dir)).collect();
+        self.fetch_bases_of(family_id, thread, &files).await;
+        let checkout = &self.checkouts[&checkout_id];
         let family = &self.families[&family_id];
-        let view = family.thread_view(checkout.record.thread);
+        let view = family.thread_view(thread);
         let paths = view.paths();
-        let files: Vec<_> = paths.values().copied().filter(|inode| view.tree().kind(*inode) != Some(InodeKind::Dir)).collect();
-        let actions = checkout.bridge.reconcile(family, &mut RepoBases(&checkout.repo), files);
+        let actions = checkout.bridge.reconcile(family, &mut RepoBases::new(&checkout.repo, self.store.blobs()), files);
         let root = checkout.record.path.clone();
         let stale: Vec<String> = checkout
             .repo

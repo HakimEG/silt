@@ -10,7 +10,7 @@ use silt_proto::SeenMark;
 use silt_proto::view::{FileSeen, FileTurns, LineSpan, MarkSeen, Seen, ThreadSeenView, TurnRun};
 use silt_types::{DeltaId, Frontier, ThreadId};
 
-use crate::core::{Core, CoreError, now_ms};
+use crate::core::{Core, CoreError, RepoBases, now_ms};
 use crate::views::{Only, TurnRange, diff_range, prompt_marks};
 
 /// A file's lines, each with the id of its newest character.
@@ -32,7 +32,7 @@ impl Core {
         let (_, family) = self.diff_family(thread)?;
         let graph = family.graph();
         let range = diff_range(family, thread, turns, base)?;
-        let shown = Shown::new(family, range.to(), if range.is_versions() { hide } else { Hide::default() });
+        let shown = Shown::new(family, self.store.blobs(), range.to(), if range.is_versions() { hide } else { Hide::default() });
         let marks: Vec<VersionVector> = prompt_marks(family, thread).iter().map(|mark| graph.version_vector(mark)).collect();
         Ok(changes
             .iter()
@@ -66,13 +66,13 @@ impl Core {
         let graph = family.graph();
         let range = diff_range(family, thread, turns, base)?;
         let to = range.to().clone();
-        let shown = Shown::new(family, &to, if range.is_versions() { hide } else { Hide::default() });
+        let shown = Shown::new(family, self.store.blobs(), &to, if range.is_versions() { hide } else { Hide::default() });
         let files = changes
             .iter()
             .filter_map(|change| change.new_path.as_deref().or(change.old_path.as_deref()))
             .filter_map(|path| {
                 let mark = self.personal.thread_mark(thread, path).filter(|mark| mark.seen)?;
-                let lines = family.lines_at(path, &to);
+                let lines = shown.whole(path);
                 if fingerprint(lines.as_deref()) == mark.hash {
                     return Some(FileSeen { path: path.to_owned(), seen: Seen::Seen, new_lines: Vec::new() });
                 }
@@ -103,7 +103,9 @@ impl Core {
             .ok()
             .filter(|at| !at.is_empty() && at.ids().iter().all(|id| graph.is_ancestor(*id, &head)))
             .ok_or_else(|| CoreError::Invalid(format!("{} isn't a version of this thread", mark.at)))?;
-        let hash = fingerprint(family.lines_at(&mark.path, &graph.version_vector(&at)).as_deref());
+        let hash = fingerprint(
+            family.lines_at(&mark.path, &graph.version_vector(&at), &mut RepoBases::maybe(None, self.store.blobs())).as_deref(),
+        );
         let seen = SeenMark { path: mark.path, hash, seen: mark.seen, at_ms: now_ms(), version: Some(at.to_string()) };
         self.put_thread_mark(thread, seen).await;
         Ok("marked")
@@ -114,21 +116,32 @@ impl Core {
 /// without what it leaves out.
 struct Shown<'a> {
     family: &'a Family,
+    /// Where a text base's lines are read from (ADR 0146).
+    blobs: &'a silt_store::BlobStore,
     to: &'a VersionVector,
     hidden: Option<Hidden>,
 }
 
 impl<'a> Shown<'a> {
-    fn new(family: &'a Family, to: &'a VersionVector, hide: Hide) -> Self {
+    fn new(family: &'a Family, blobs: &'a silt_store::BlobStore, to: &'a VersionVector, hide: Hide) -> Self {
         let hidden = Hidden::of(family.log(), hide).filter(|hidden| !hidden.is_empty());
-        Self { family, to, hidden }
+        Self { family, blobs, to, hidden }
+    }
+
+    fn bases(&self) -> RepoBases<'a> {
+        RepoBases::maybe(None, self.blobs)
     }
 
     fn lines(&self, path: &str) -> Option<Vec<(String, Option<DeltaId>)>> {
         match &self.hidden {
-            None => self.family.lines_at(path, self.to),
-            Some(hidden) => self.family.lines_where(path, |id| self.to.contains(id) && !hidden.contains(id)),
+            None => self.whole(path),
+            Some(hidden) => self.family.lines_where(path, |id| self.to.contains(id) && !hidden.contains(id), &mut self.bases()),
         }
+    }
+
+    /// The lines at its version, with nothing left out.
+    fn whole(&self, path: &str) -> Option<Vec<(String, Option<DeltaId>)>> {
+        self.family.lines_at(path, self.to, &mut self.bases())
     }
 }
 

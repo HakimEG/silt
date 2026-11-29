@@ -132,9 +132,10 @@ pub fn previews(path: &Path) -> Result<Previewed, MediaError> {
     previews_of(BufReader::new(std::fs::File::open(path)?), &PREVIEW_EDGES)
 }
 
-/// [`previews`] for one edge, as a file page asks for its image's preview.
-pub fn preview(path: &Path, edge: u32) -> Result<Option<Preview>, MediaError> {
-    Ok(previews_of(BufReader::new(std::fs::File::open(path)?), &[edge])?.previews.pop())
+/// [`previews`] for one edge of the image `reader` gives, as a file page
+/// asks for its image's preview.
+pub fn preview(reader: impl std::io::Read + Seek, edge: u32) -> Result<Option<Preview>, MediaError> {
+    Ok(previews_of(BufReader::new(reader), &[edge])?.previews.pop())
 }
 
 fn previews_of(mut reader: impl BufRead + Seek, edges: &[u32]) -> Result<Previewed, MediaError> {

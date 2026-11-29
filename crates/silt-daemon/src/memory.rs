@@ -572,9 +572,11 @@ mod tests {
         let (_data, store, _, unnamed) = store_naming(|_| Vec::new()).await;
         let cutoff = SystemTime::now() - Duration::from_secs(1);
         let old = SystemTime::now() - Duration::from_secs(10);
+        // Small, so it's kept raw, under its hash.
+        let hex = unnamed.to_string();
         std::fs::File::options()
             .write(true)
-            .open(store.blobs().file(unnamed).expect("stored"))
+            .open(store.blobs().root().join(&hex[..2]).join(&hex[2..]))
             .and_then(|file| file.set_modified(old))
             .expect("ages");
         store.blobs().put(b"named by nothing").await.expect("stored again");

@@ -341,9 +341,7 @@ pub fn replace_from_blob(
             let size = file.metadata()?.len();
             return Ok((file, hash, size));
         }
-        let stored =
-            blobs.file(hash).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("blob {hash} isn't stored")))?;
-        copy_into(temporary, &mut fs::File::open(stored)?)
+        copy_into(temporary, &mut blobs.open(hash)?)
     };
     replace_with(root, path, fill, executable, unchanged)
 }
@@ -591,14 +589,15 @@ mod tests {
         fs::create_dir_all(&checkout).expect("creates");
         let blobs = BlobStore::new(dir.path().join("blobs"));
         assert!(silt_os::clones(dir.path()), "SILT_TEST_CLONE_DIR is on a volume with clones");
-        // No zeros, so no block of it is a hole.
+        // Noise: kept raw, as compressing it saves nothing, and with no block
+        // of zeros to leave as a hole.
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let bytes: Vec<u8> = (0..SIZE)
             .map(|_| {
                 state ^= state << 13;
                 state ^= state >> 7;
                 state ^= state << 17;
-                (state as u8) | 1
+                state as u8
             })
             .collect();
         fs::write(folder.join("model.bin"), &bytes).expect("writes");

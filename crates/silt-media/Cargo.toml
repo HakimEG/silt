@@ -12,14 +12,14 @@ workspace = true
 
 [features]
 # Serving a blob by range over HTTP, for the daemon and the server.
-serve = ["dep:axum", "dep:tokio", "dep:tokio-util"]
+serve = ["dep:axum", "dep:futures-util", "dep:tokio"]
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, optional = true }
+futures-util = { version = "0.3.34", default-features = false, optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.0", features = ["fs", "io-util", "rt"], optional = true }
-tokio-util = { version = "0.7.20", features = ["io"], optional = true }
+tokio = { version = "1.54.0", features = ["rt"], optional = true }
 
 [dev-dependencies]
 tempfile = "3.27.0"

@@ -74,9 +74,11 @@ export class LiveReplica {
     }
   }
 
+  /** Fetches each base the replica asks for: `git:<oid>` by the git route, `blob:<hash>` by the blob route (ADR 0146). */
   private async fill(needed: string | undefined): Promise<void> {
     while (needed) {
-      const text = await api.gitText(this.thread, needed)
+      const [kind, id] = needed.split(':', 2)
+      const text = kind === 'blob' ? await api.blobText(this.thread, id) : await api.gitText(this.thread, id)
       const base = needed
       needed = this.use((replica) => replica.add_base(base, text))
     }
@@ -86,7 +88,7 @@ export class LiveReplica {
     return this.use((replica) => replica.paths())
   }
 
-  /** Fetches the git text the file still needs, so `showNow` can read it. */
+  /** Fetches the base text the file still needs, so `showNow` can read it. */
   async prepare(path: string): Promise<void> {
     await this.fill(this.use((replica) => replica.needed_base(path)))
   }
