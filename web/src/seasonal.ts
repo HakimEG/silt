@@ -1,5 +1,5 @@
-// December's decorations in the desktop app (ADR 0133): when they show, and
-// whether anything in them may move.
+// The desktop app's seasonal touches (ADR 0133): which season it is, when
+// they show, and whether anything in them may move.
 
 import { useSyncExternalStore } from 'react'
 import type { SeasonalSettings } from './api'
@@ -10,10 +10,24 @@ import { useAppearance } from './theme'
 
 export const DEFAULT_SEASONAL: SeasonalSettings = { show: 'auto', snow: true }
 
-/** 1 December to 6 January, by the local calendar. */
-export function inSeason(date: Date): boolean {
+export type Season = 'christmas' | 'new-year'
+
+/** Christmas from 1 to 30 December, New Year from 31 December to 6 January, by the local calendar. */
+export function seasonOf(date: Date): Season | null {
   const month = date.getMonth()
-  return month === 11 || (month === 0 && date.getDate() <= 6)
+  const day = date.getDate()
+  if (month === 11) return day === 31 ? 'new-year' : 'christmas'
+  if (month === 0 && day <= 6) return 'new-year'
+  return null
+}
+
+export function inSeason(date: Date): boolean {
+  return seasonOf(date) !== null
+}
+
+/** The year New Year's touches greet, and whether it has begun: on 31 December it's still to come. */
+export function greetedYear(date: Date): { year: number; begun: boolean } {
+  return date.getMonth() === 11 ? { year: date.getFullYear() + 1, begun: false } : { year: date.getFullYear(), begun: true }
 }
 
 /** Whether the decorations show: only in the desktop app, and on Auto only in season. */
@@ -27,13 +41,14 @@ export function seasonalOffered(): boolean {
   return inDesktop() && !hosted()
 }
 
-/** Whether the decorations show now, and whether snow may fall. */
-export function useSeasonal(): { on: boolean; snow: boolean } {
+/** Whether the decorations show now, which season's, and whether snow or confetti may fall. */
+export function useSeasonal(): { on: boolean; snow: boolean; season: Season; now: number } {
   const { settings } = useAppearance()
-  const now = useNow(15 * 60_000)
+  const now = useNow(60_000)
   const seasonal = settings.seasonal ?? DEFAULT_SEASONAL
-  const on = decorated(seasonal, new Date(now), seasonalOffered())
-  return { on, snow: on && seasonal.snow }
+  const date = new Date(now)
+  const on = decorated(seasonal, date, seasonalOffered())
+  return { on, snow: on && seasonal.snow, season: seasonOf(date) ?? 'christmas', now }
 }
 
 function motionReduced(): boolean {

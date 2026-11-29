@@ -1,9 +1,10 @@
-// December's decorations in the desktop app (ADR 0133). Each one is drawn over
-// the page, takes no pointer events and is hidden from screen readers, and
-// takes its colours from the theme's tokens, so the theme stays as it is.
+// The desktop app's seasonal touches (ADR 0133): Christmas in December, New
+// Year from 31 December. Each one is drawn over the page, takes no pointer
+// events and is hidden from screen readers, and takes its colours from the
+// theme's tokens, so the theme stays as it is.
 
-import { useEffect, useRef, useState } from 'react'
-import { useMotionReduced, useSeasonal } from '../seasonal'
+import { useEffect, useId, useRef, useState } from 'react'
+import { greetedYear, useMotionReduced, useSeasonal } from '../seasonal'
 import { cx } from '../ui'
 
 /** The bulbs' and baubles' colours, in turn: the theme's own. */
@@ -29,7 +30,68 @@ const SPAN = 66
 
 /** A string of lights hanging from the bottom edge of a page's header. */
 export function SeasonalLights() {
-  return useSeasonal().on ? <Lights /> : null
+  const { on, season } = useSeasonal()
+  if (!on) return null
+  return season === 'new-year' ? <Streamers /> : <Lights />
+}
+
+/** Four-point sparkle, centred on `x`,`y`. */
+function sparkle(x: number, y: number, r: number): string {
+  const k = r * 0.28
+  return `M${x} ${y - r} L${x + k} ${y - k} L${x + r} ${y} L${x + k} ${y + k} L${x} ${y + r} L${x - k} ${y + k} L${x - r} ${y} L${x - k} ${y - k} Z`
+}
+
+/** New Year's streamers, draped from the bottom edge of a page's header, with a sparkle where each pair meets. */
+function Streamers() {
+  const [ref, width] = useWidth<HTMLSpanElement>()
+  const scallops = Math.ceil(width / SPAN)
+  return (
+    <span
+      ref={ref}
+      aria-hidden="true"
+      data-testid="seasonal-lights"
+      className="pointer-events-none absolute inset-x-0 top-full -mt-px block h-4 overflow-hidden"
+    >
+      {width > 0 && (
+        <svg width={width} height={16} viewBox={`0 0 ${width} 16`} className="block">
+          {Array.from({ length: scallops }, (_, at) => {
+            const x = at * SPAN
+            const mid = x + SPAN / 2
+            const tone = TONES[at % TONES.length]
+            return (
+              <g key={at}>
+                <path
+                  d={`M${x} 1 Q ${mid} 12 ${x + SPAN} 1`}
+                  fill="none"
+                  stroke={tone}
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                  opacity={0.85}
+                />
+                <path
+                  d={`M${mid} 6.6 c 2.6 1 2.6 3 0 3.6 c -2.6 .6 -2.6 2.6 0 3`}
+                  fill="none"
+                  stroke={tone}
+                  strokeWidth={1.3}
+                  strokeLinecap="round"
+                  opacity={0.85}
+                />
+              </g>
+            )
+          })}
+          {Array.from({ length: scallops + 1 }, (_, at) => (
+            <path
+              key={at}
+              d={sparkle(at * SPAN, 3.4, 3.2)}
+              fill="var(--warn)"
+              className="silt-twinkle"
+              style={{ animationDelay: `${-((at * 1.37) % 3.6)}s` }}
+            />
+          ))}
+        </svg>
+      )}
+    </span>
+  )
 }
 
 function Lights() {
@@ -73,8 +135,9 @@ function Lights() {
 
 /** A hat on the workspace's tile, at its top right. */
 export function SeasonalHat() {
-  const { on } = useSeasonal()
+  const { on, season } = useSeasonal()
   if (!on) return null
+  if (season === 'new-year') return <PartyHat />
   return (
     <svg
       aria-hidden="true"
@@ -87,6 +150,32 @@ export function SeasonalHat() {
       <path d="M2.5 11.5 C4 5 8 1.2 13 2.4 C15.6 3 16.4 6 15.2 8.6 C14 6.8 12.4 6.4 11.4 7.4 L12.6 11.5 Z" fill="var(--danger)" />
       <circle cx={15.3} cy={9.4} r={1.9} fill={SNOW} stroke={SNOW_EDGE} strokeWidth={0.8} />
       <rect x={1} y={10.6} width={13.4} height={3.6} rx={1.8} fill={SNOW} stroke={SNOW_EDGE} strokeWidth={0.8} />
+    </svg>
+  )
+}
+
+/** New Year's party hat: a striped cone with a pompom. */
+function PartyHat() {
+  const clip = useId()
+  return (
+    <svg
+      aria-hidden="true"
+      data-testid="seasonal-hat"
+      width={15}
+      height={17}
+      viewBox="0 0 15 17"
+      className="pointer-events-none absolute -top-2.5 -right-2 rotate-[16deg] overflow-visible"
+    >
+      <clipPath id={clip}>
+        <path d="M1.6 15.4 L8 3 L13.4 15.4 Z" />
+      </clipPath>
+      <path d="M1.6 15.4 L8 3 L13.4 15.4 Z" fill="var(--info)" />
+      <g clipPath={`url(#${clip})`} fill="var(--warn)">
+        <path d="M0 9 L16 5 L16 7.4 L0 11.4 Z" />
+        <path d="M0 14 L16 10 L16 12.4 L0 16.4 Z" />
+      </g>
+      <path d="M1.6 15.4 L8 3 L13.4 15.4 Z" fill="none" stroke="var(--bg)" strokeWidth={0.8} strokeLinejoin="round" />
+      <circle cx={8} cy={2.6} r={2.1} fill="var(--danger)" stroke="var(--bg)" strokeWidth={0.8} />
     </svg>
   )
 }
@@ -106,8 +195,9 @@ function drift(seed: number): string {
 
 /** Snow resting on the top edge of the box it's in, which must be positioned. */
 export function SnowDrift({ seed = 11, className }: { seed?: number; className?: string }) {
-  const { on } = useSeasonal()
+  const { on, season } = useSeasonal()
   if (!on) return null
+  if (season === 'new-year') return <ConfettiRest seed={seed} className={className} />
   const top = drift(seed)
   return (
     <svg
@@ -120,6 +210,43 @@ export function SnowDrift({ seed = 11, className }: { seed?: number; className?:
     >
       <path d={`${top} L 400 9.6 L 0 9.6 Z`} fill={SNOW} />
       <path d={`${top} L 400 9`} fill="none" stroke={SNOW_EDGE} strokeWidth={0.8} vectorEffect="non-scaling-stroke" />
+    </svg>
+  )
+}
+
+/** Confetti come to rest on the top edge of the box it's in, the same pieces for the same `seed`. */
+function ConfettiRest({ seed, className }: { seed: number; className?: string }) {
+  const [ref, width] = useWidth<SVGSVGElement>()
+  let state = seed
+  const next = () => (state = (state * 9301 + 49297) % 233280) / 233280
+  const pieces = []
+  for (let x = 4 + next() * 10, at = 0; x < width - 4; x += 12 + next() * 22, at++) {
+    const tone = TONES[Math.floor(next() * TONES.length)]
+    const y = 2.6 + next() * 2.6
+    if (next() < 0.25) pieces.push(<circle key={at} cx={x} cy={y + 0.6} r={1.2} fill={tone} />)
+    else
+      pieces.push(
+        <rect
+          key={at}
+          x={x - 2}
+          y={y - 0.85}
+          width={4}
+          height={1.7}
+          rx={0.4}
+          fill={tone}
+          transform={`rotate(${Math.round(next() * 160 - 80)} ${x} ${y})`}
+        />,
+      )
+  }
+  return (
+    <svg
+      ref={ref}
+      aria-hidden="true"
+      data-testid="seasonal-drift"
+      height={8}
+      className={cx('pointer-events-none absolute -top-[7px] -right-px -left-px z-[1] w-[calc(100%+2px)] overflow-visible', className)}
+    >
+      {pieces}
     </svg>
   )
 }
@@ -190,10 +317,164 @@ export function BranchTree({ lit = 8, dark = false, className }: { lit?: number;
 
 /** The tree over an empty screen's question; it sits above it, so nothing under it moves. */
 export function SeasonalTree() {
-  const { on } = useSeasonal()
+  const { on, season, now } = useSeasonal()
   if (!on) return null
+  if (season === 'new-year') return <SeasonalFireworks now={now} />
   return (
     <BranchTree className="pointer-events-none absolute bottom-full left-1/2 mb-4 h-[107px] w-[84px] -translate-x-1/2 [@media(max-height:640px)]:hidden" />
+  )
+}
+
+/** The fireworks' bursts: where each goes off, where its rocket leaves `main`, and its tone. */
+const BURSTS = [
+  { x: 32, y: 50, from: 124, tone: 'var(--danger)' },
+  { x: 66, y: 30, from: 104, tone: 'var(--warn)' },
+  { x: 100, y: 46, from: 114, tone: 'var(--info)' },
+]
+
+/**
+ * New Year's fireworks drawn as a branch graph: rockets fork off `main` and
+ * burst into rings of commits, over a tag for the year. `lit` bursts are lit;
+ * `dark` puts out the tag too. `begun` is false on 31 December, when the tag
+ * is still to be pushed and shows dashed.
+ */
+export function BranchFireworks({
+  lit = 3,
+  dark = false,
+  year,
+  begun,
+  bursting = false,
+  className,
+}: {
+  lit?: number
+  dark?: boolean
+  year: number
+  begun: boolean
+  bursting?: boolean
+  className?: string
+}) {
+  const mid = 66
+  const id = useId()
+  return (
+    <svg aria-hidden="true" data-testid="seasonal-fireworks" viewBox="0 0 132 168" className={cx('overflow-visible', className)}>
+      <defs>
+        {BURSTS.map((burst, at) => (
+          <linearGradient
+            key={at}
+            id={`${id}${at}`}
+            gradientUnits="userSpaceOnUse"
+            x1={mid}
+            y1={burst.from}
+            x2={burst.x}
+            y2={burst.y}
+          >
+            <stop offset="0" stopColor={burst.tone} stopOpacity={0.15} />
+            <stop offset="1" stopColor={burst.tone} stopOpacity={0.95} />
+          </linearGradient>
+        ))}
+      </defs>
+      <path d={`M${mid} 140 V${BURSTS[1]?.from ?? 104}`} fill="none" stroke="var(--ok)" strokeWidth={2} strokeLinecap="round" />
+      {BURSTS.map((burst, at) => {
+        const on = !dark && at < lit
+        const tone = on ? burst.tone : 'var(--surface-3)'
+        const rise = burst.x === mid ? `M${mid} ${burst.from} V${burst.y + 8}` : `M${mid} ${burst.from} C ${mid} ${burst.from - 22}, ${burst.x} ${burst.y + 34}, ${burst.x} ${burst.y + 8}`
+        return (
+          <g key={at}>
+            <path
+              d={rise}
+              fill="none"
+              stroke={on ? `url(#${id}${at})` : 'var(--surface-3)'}
+              strokeWidth={2}
+              strokeLinecap="round"
+            />
+            <circle cx={mid} cy={burst.from} r={2.6} fill="var(--ok)" stroke="var(--bg)" strokeWidth={1.5} />
+            <g
+              className={bursting && on ? 'silt-burst' : undefined}
+              style={{ animationDelay: `${at * 0.35}s`, transformOrigin: `${burst.x}px ${burst.y}px` }}
+            >
+              {Array.from({ length: 8 }, (_, ray) => {
+                const angle = (ray / 8) * Math.PI * 2 + at * 0.4
+                const [dx, dy] = [Math.cos(angle), Math.sin(angle)]
+                return (
+                  <g key={ray}>
+                    <line
+                      x1={burst.x + dx * 6}
+                      y1={burst.y + dy * 6}
+                      x2={burst.x + dx * 13}
+                      y2={burst.y + dy * 13}
+                      stroke={tone}
+                      strokeWidth={1.6}
+                      strokeLinecap="round"
+                      opacity={0.6}
+                    />
+                    <circle
+                      cx={burst.x + dx * 17.5}
+                      cy={burst.y + dy * 17.5}
+                      r={ray % 2 ? 2.2 : 3}
+                      fill={on && ray % 2 ? 'var(--accent)' : tone}
+                      stroke="var(--bg)"
+                      strokeWidth={1.4}
+                    />
+                  </g>
+                )
+              })}
+              <circle cx={burst.x} cy={burst.y} r={2.4} fill={tone} />
+            </g>
+          </g>
+        )
+      })}
+      <rect x={mid - 9} y={140} width={18} height={12} rx={2} fill="var(--surface-2)" stroke="var(--border-strong)" />
+      <path
+        d={`M${mid - 22} 161 l5 -5.5 h37 a2 2 0 0 1 2 2 v7 a2 2 0 0 1 -2 2 h-37 z`}
+        fill={begun && !dark ? 'var(--surface-2)' : 'none'}
+        stroke={dark ? 'var(--surface-3)' : begun ? 'var(--accent)' : 'var(--border-strong)'}
+        strokeWidth={1}
+        strokeDasharray={begun ? undefined : '2.4 1.8'}
+      />
+      <circle cx={mid - 15.5} cy={161} r={1.3} fill={dark ? 'var(--surface-3)' : begun ? 'var(--accent)' : 'var(--fg-3)'} />
+      <text
+        x={mid + 2}
+        y={164.4}
+        textAnchor="middle"
+        fontFamily="var(--font-mono)"
+        fontSize={10}
+        fontWeight={500}
+        fill={dark ? 'var(--fg-3)' : begun ? 'var(--fg-1)' : 'var(--fg-3)'}
+      >
+        v{year}
+      </text>
+    </svg>
+  )
+}
+
+/** Milliseconds from `now` to the next local midnight. */
+function untilMidnight(now: number): number {
+  const next = new Date(now)
+  next.setHours(24, 0, 0, 0)
+  return next.getTime() - now
+}
+
+/** The fireworks over an empty screen's question. If the app is open at midnight on 31 December, they go off once. */
+function SeasonalFireworks({ now }: { now: number }) {
+  const { year, begun } = greetedYear(new Date(now))
+  const [bursting, setBursting] = useState(false)
+  useEffect(() => {
+    if (begun) return
+    const wait = untilMidnight(Date.now())
+    const go = setTimeout(() => setBursting(true), wait)
+    const stop = setTimeout(() => setBursting(false), wait + 4000)
+    return () => {
+      clearTimeout(go)
+      clearTimeout(stop)
+    }
+  }, [begun])
+  const shown = bursting ? { year, begun: true } : { year, begun }
+  return (
+    <BranchFireworks
+      {...shown}
+      bursting={bursting}
+      className="pointer-events-none absolute bottom-full left-1/2 mb-4 h-[107px] w-[84px] -translate-x-1/2 max-md:hidden [@media(max-height:640px)]:hidden"
+    />
   )
 }
 
@@ -204,6 +485,8 @@ interface Flake {
   alpha: number
   fall: number
   sway: number
+  tone: number
+  spin: number
 }
 
 function luminance(color: string): number {
@@ -216,7 +499,8 @@ function luminance(color: string): number {
  * less motion, and stops while the window is hidden.
  */
 export function Snowfall() {
-  const { snow } = useSeasonal()
+  const { snow, season } = useSeasonal()
+  const confetti = season === 'new-year'
   const reduced = useMotionReduced()
   const canvas = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
@@ -244,11 +528,33 @@ export function Snowfall() {
         alpha: 0.45 + next() * 0.45,
         fall: 8 + next() * 14,
         sway: next() * 6.28,
+        tone: Math.floor(next() * 5),
+        spin: next() * 6.28,
       }))
     }
     const paint = () => {
       const light = luminance(getComputedStyle(document.body).backgroundColor) > 0.5
       context.clearRect(0, 0, width, height)
+      if (confetti) {
+        // Tokens may be `light-dark()`, which a canvas can't take, so each is resolved through the element's colour.
+        const tones = TONES.map((tone) => {
+          element.style.color = tone
+          return getComputedStyle(element).color
+        })
+        element.style.color = SNOW
+        for (const flake of flakes) {
+          context.globalAlpha = 0.5 + flake.alpha * 0.4
+          context.fillStyle = tones[flake.tone] || 'gray'
+          context.save()
+          context.translate(flake.x, flake.y)
+          context.rotate(flake.spin)
+          context.scale(1, Math.cos(flake.sway * 2.2))
+          context.fillRect(-flake.r * 1.3, -flake.r * 0.6, flake.r * 2.6, flake.r * 1.2)
+          context.restore()
+        }
+        context.globalAlpha = 1
+        return
+      }
       context.fillStyle = getComputedStyle(element).color
       context.shadowColor = light ? 'rgba(0, 0, 0, 0.35)' : 'transparent'
       context.shadowBlur = light ? 2 : 0
@@ -267,6 +573,7 @@ export function Snowfall() {
         flake.y += flake.fall * seconds
         flake.sway += seconds * 0.8
         flake.x += Math.sin(flake.sway) * 6 * seconds
+        flake.spin += seconds * 0.6
         if (flake.y > height + 4) {
           flake.y = -4
           flake.x = Math.random() * width
@@ -297,7 +604,7 @@ export function Snowfall() {
       resized?.disconnect()
       document.removeEventListener('visibilitychange', run)
     }
-  }, [snow, reduced])
+  }, [snow, reduced, confetti])
   if (!snow) return null
   return (
     <canvas

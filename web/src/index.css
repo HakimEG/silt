@@ -277,3 +277,29 @@
 :root[data-motion='reduced'] .silt-twinkle {
   animation: none;
 }
+
+/* New Year's fireworks go off once at midnight; with less motion they're simply lit. */
+@keyframes silt-burst {
+  0% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.silt-burst {
+  animation: silt-burst 1.2s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion='full']) .silt-burst {
+    animation: none;
+  }
+}
+:root[data-motion='reduced'] .silt-burst {
+  animation: none;
+}
