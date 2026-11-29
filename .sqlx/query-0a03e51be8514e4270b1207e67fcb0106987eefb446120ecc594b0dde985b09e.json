@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT json_group_array(json_array(path, hex(inode), hex(hash), size, mtime_ns, hex(version))) AS \"rows!: String\"\n               FROM disk_files WHERE checkout_id = ?",
+  "query": "SELECT json_group_array(json_array(path, hex(inode), hex(hash), size, mtime_ns, executable, hex(version))) AS \"rows!: String\"\n               FROM disk_files WHERE checkout_id = ?",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       true
     ]
   },
-  "hash": "19fc7811e96dde5f815cbf0bd339d4e2d556f9d82de576d91ce68d16c514ab03"
+  "hash": "0a03e51be8514e4270b1207e67fcb0106987eefb446120ecc594b0dde985b09e"
 }
