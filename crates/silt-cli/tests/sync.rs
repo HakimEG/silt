@@ -237,7 +237,10 @@ fn an_adopted_file_changed_before_its_upload_never_reaches_the_server() {
     let old = blake3::hash(&first).to_hex().to_string();
     let server_blobs = world.server.data.join("blobs");
     assert!(!dir_has_name(&server_blobs, &old[2..]), "the server holds no part of the version that changed");
-    assert!(!dir_contains(&server_blobs, &first[1 << 20..(1 << 20) + 64]), "none of its bytes were sent");
+    assert!(
+        !server_blobs.exists() || !dir_contains(&server_blobs, &first[1 << 20..(1 << 20) + 64]),
+        "none of its bytes were sent"
+    );
 }
 
 /// Whether a file under `dir` is named with `name` in it.
