@@ -470,8 +470,8 @@ impl Core {
     }
 
     /// Fetches the text bases of `inodes` in `thread` that this machine
-    /// lacks, so the checkout writes them through git's filters. One that
-    /// can't be fetched leaves its file as it is on disk (ADR 0146).
+    /// lacks, so the checkout writes them through git's filters at once. One
+    /// that can't be fetched now waits, parked, and is retried (ADR 0146).
     pub(crate) async fn fetch_bases_of(&mut self, family_id: FamilyId, thread: ThreadId, inodes: &[InodeId]) {
         let Some(family) = self.families.get(&family_id) else {
             return;
@@ -488,7 +488,7 @@ impl Core {
         missing.dedup();
         for hash in missing {
             if let Err(error) = self.blob(family_id, hash).await {
-                warn!(%error, %hash, family = %family_id, "a file's text base couldn't be fetched; it's left as it is on disk");
+                warn!(%error, %hash, family = %family_id, "a file's text base couldn't be fetched yet; trying again shortly");
             }
         }
     }
@@ -820,7 +820,8 @@ const DOWNLOADS: &str = "downloads";
 /// How soon a blob the server lacks yet is asked for again.
 const FETCH_RETRY: Duration = Duration::from_secs(2);
 
-/// Checkout writes waiting for a blob this machine lacks (ADR 0121).
+/// Checkout writes waiting for a blob this machine lacks: a large file's
+/// content (ADR 0121) or a file's text base (ADR 0146).
 #[derive(Debug, Default)]
 pub(crate) struct BlobFetches {
     waiting: HashMap<BlobHash, (FamilyId, Vec<Parked>)>,
