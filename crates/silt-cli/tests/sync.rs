@@ -402,8 +402,8 @@ fn edit_on_a_fetched_text_base(base: Vec<u8>, compressed: bool) {
     assert!(eventually(|| home.log_line(&short).is_some()), "{}", home.stdout(&["log"]));
     let checkout = checkout_from(&home.silt(&["resume", &short]).stderr);
 
-    // Nothing records a text base yet (ADR 0146), so the laptop's browser
-    // adds one, kept in the laptop's blob store as capture would.
+    // The laptop's browser adds a file on a text base and an edit on it in
+    // one go, the base kept in the laptop's blob store as capture keeps one.
     let base = &base[..];
     let hash = silt_types::BlobHash(*blake3::hash(base).as_bytes());
     let hex = hash.to_string();
@@ -487,4 +487,64 @@ fn edit_on_a_fetched_text_base(base: Vec<u8>, compressed: bool) {
         fs::read_to_string(&written),
         home.daemon_log()
     );
+}
+
+#[test]
+fn untracked_text_is_one_base_the_other_machine_resumes_and_edits() {
+    use silt_log::Content;
+
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    let notes = common::long_text("untracked notes");
+    let notes = notes.as_str();
+    fs::write(laptop.repo.join("notes.md"), notes).expect("write");
+    laptop.silt(&["claude"]);
+    let short = thread_of(laptop);
+    let base = common::text_base(notes);
+    assert!(common::holds_blob(&laptop.silt_home, base), "the base is stored once: {}", laptop.daemon_log());
+    let id = full_id(laptop, &short);
+    let thread: silt_types::ThreadId = id.parse().expect("an id");
+    let deltas = common::replica_deltas(|path| laptop.web("GET", path, None), &id);
+    let based = format!("{:?}", Content::TextBlob(base));
+    assert_eq!(common::file_ops(&deltas, thread, "notes.md"), std::slice::from_ref(&based), "a base and no insert");
+
+    // A second thread in the same folder names the same base and stores nothing more.
+    let blobs = common::blob_count(&laptop.silt_home);
+    laptop.silt(&["claude"]);
+    let second = laptop.web("GET", "/api/threads", None);
+    let second = second
+        .as_array()
+        .and_then(|all| all.iter().find_map(|summary| summary["id"].as_str().filter(|other| *other != id)))
+        .expect("a second thread")
+        .to_owned();
+    let second_deltas = common::replica_deltas(|path| laptop.web("GET", path, None), &second);
+    let second_thread: silt_types::ThreadId = second.parse().expect("an id");
+    assert_eq!(common::file_ops(&second_deltas, second_thread, "notes.md"), [based]);
+    assert_eq!(common::blob_count(&laptop.silt_home), blobs, "no blob added");
+
+    // The home machine fetches the base, writes the file, and its edit is text on it.
+    assert!(eventually(|| home.log_line(&short).is_some()), "{}", home.stdout(&["log"]));
+    let checkout = checkout_from(&home.silt(&["resume", &short]).stderr);
+    assert_eq!(fs::read_to_string(checkout.join("notes.md")).expect("written at home"), notes);
+    fs::write(checkout.join("notes.md"), format!("{notes}edited at home\n")).expect("edit");
+    home.next_turn();
+    assert!(
+        eventually(|| laptop.stdout(&["diff", &short]).contains("+edited at home")),
+        "the laptop sees the edit: {}\n{}",
+        laptop.stdout(&["diff", &short]),
+        laptop.daemon_log()
+    );
+    let deltas = common::replica_deltas(|path| laptop.web("GET", path, None), &id);
+    let ops = common::file_ops(&deltas, thread, "notes.md");
+    assert!(ops.len() > 1 && ops[1..].iter().all(|op| op == "text"), "edited as text: {ops:?}");
+}
+
+/// The full id of the thread whose short id is `short`.
+fn full_id(machine: &Machine, short: &str) -> String {
+    let summaries = machine.web("GET", "/api/threads", None);
+    summaries
+        .as_array()
+        .and_then(|all| all.iter().find_map(|summary| summary["id"].as_str().filter(|id| id.ends_with(short))))
+        .expect("the thread")
+        .to_owned()
 }
