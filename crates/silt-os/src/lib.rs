@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod clone;
 mod secrets;
 mod wsl;
 
@@ -38,6 +39,7 @@ pub use wsl::{WslPath, in_wsl, is_distribution_name, linux_path, wsl_path};
 /// Makes `dir`, or an existing one, reachable by this user alone. One that
 /// isn't a plain directory of this user's is refused: in a shared place it
 /// could be a trap.
+pub use clone::{VolumeId, clone_file, clones, clones_between, volume};
 pub use secrets::{secret, set_secret};
 
 pub fn make_private_dir(dir: &Path) -> io::Result<()> {
@@ -120,6 +122,31 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 /// by a bit on the file, so nothing on disk says so there.
 pub fn is_executable(metadata: &fs::Metadata) -> bool {
     imp::is_executable(metadata)
+}
+
+/// What a file's `stat` says beyond its size and modification time: the
+/// change time, the file's number on its volume and its mode, which git's
+/// index also compares, as a file replaced by another of the same size and
+/// time keeps neither. Zero where the platform doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileStat {
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub ctime_ns: i64,
+    pub ino: u64,
+    pub mode: u32,
+}
+
+impl FileStat {
+    pub fn of(metadata: &fs::Metadata) -> Self {
+        let mtime_ns = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |duration| i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX));
+        let (ctime_ns, ino, mode) = imp::stat_extra(metadata);
+        Self { size: metadata.len(), mtime_ns, ctime_ns, ino, mode }
+    }
 }
 
 /// Lets the owner run `path`, and everyone who can read it.
@@ -277,10 +304,19 @@ pub fn resume(pid: u32) -> io::Result<()> {
     imp::resume(pid)
 }
 
+/// `cp`'s flags for copying a tree with its links, modes and times, sharing
+/// blocks where the file system can. macOS' BSD `cp` has no `--reflink`.
+pub const COPY_TREE: &[&str] = if cfg!(target_os = "macos") { &["-a"] } else { &["-a", "--reflink=auto"] };
+
 /// Makes `link` point at `target`. Where Windows refuses a symlink without
 /// Developer Mode, a directory gets a junction and a file a copy.
 pub fn link(target: &Path, link: &Path) -> io::Result<()> {
     imp::link(target, link)
+}
+
+/// Removes a link [`link`] made, leaving what it points at.
+pub fn unlink(link: &Path) -> io::Result<()> {
+    imp::unlink(link)
 }
 
 /// The user's home: `$HOME`, else on Windows `%USERPROFILE%`, where the
@@ -289,6 +325,27 @@ pub fn home_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
     let home = if cfg!(windows) { home.or_else(|| std::env::var_os("USERPROFILE")) } else { home };
     home.filter(|home| !home.is_empty()).map(PathBuf::from)
+}
+
+/// Where Silt keeps its data: `$SILT_HOME`, else `$XDG_DATA_HOME/silt`, else
+/// `~/.local/share/silt`; on Windows `%LOCALAPPDATA%\silt\data`, which
+/// doesn't roam, as the store and blobs are too big to. Not
+/// `%LOCALAPPDATA%\silt` itself: the desktop app's installer puts the app
+/// there, as Windows doesn't tell `Silt` from `silt`.
+pub fn data_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("SILT_HOME") {
+        return PathBuf::from(home);
+    }
+    if cfg!(windows)
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(local).join("silt").join("data");
+    }
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(data).join("silt");
+    }
+    let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
+    home.join(".local").join("share").join("silt")
 }
 
 /// The machine's memory in bytes, which a CPU-only model runs in.

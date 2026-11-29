@@ -11,6 +11,8 @@ pub enum Limit {
     Ratio(f64),
     /// CPU time over wall time, where 1.0 is one core kept busy.
     CoreShare(f64),
+    /// Bytes of memory.
+    Bytes(u64),
     /// Checked somewhere else, or not set yet.
     Described(&'static str),
 }
@@ -23,6 +25,13 @@ impl Limit {
             Self::Time(limit) => Self::Time(limit.mul_f64(factor)),
             Self::Ratio(limit) => Self::Ratio(limit * factor),
             Self::CoreShare(limit) => Self::CoreShare(limit * factor),
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss,
+                reason = "a size raised by a percentage"
+            )]
+            Self::Bytes(limit) => Self::Bytes((limit as f64 * factor) as u64),
             Self::Described(text) => Self::Described(text),
         }
     }
@@ -33,13 +42,14 @@ pub enum Measured {
     Time(Duration),
     Ratio(f64),
     CoreShare(f64),
+    Bytes(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Enforced,
-    /// Not met yet; the task named makes it pass and enforces it.
-    #[expect(dead_code, reason = "every budget is met for now; a new one starts pending (ADR 0034)")]
+    /// Not met yet; the task named makes it pass and enforces it. The gate
+    /// measures and reports it, and never fails on it.
     Pending(&'static str),
     /// Measured outside `silt-bench`.
     Elsewhere(&'static str),
@@ -122,6 +132,7 @@ pub const STORE_SIZE: &str = "store.size";
 pub const DAEMON_STARTUP: &str = "daemon.startup";
 pub const DAEMON_READY: &str = "daemon.ready";
 pub const CHECKOUT_RESCAN: &str = "checkout.rescan";
+pub const CAPTURE_VIEW_WAIT: &str = "capture.view_wait";
 pub const DAEMON_IDLE: &str = "daemon.idle";
 pub const SYNC_PUSH: &str = "sync.push";
 pub const SYNC_PULL: &str = "sync.pull";
@@ -130,6 +141,22 @@ pub const APP_HISTORY: &str = "app.history";
 pub const PAGE_FOLD: &str = "page.fold";
 pub const DOC_REPLAY: &str = "doc.replay";
 pub const SHEET_EVAL: &str = "sheet.eval";
+pub const BLOB_SIZE: &str = "blob.size";
+pub const BLOB_STORE: &str = "blob.store";
+pub const BLOB_READ: &str = "blob.read";
+pub const BLOB_RANGE: &str = "blob.range";
+pub const REPO_START: &str = "tree.repo.start";
+pub const REPO_MEMORY: &str = "tree.repo.memory";
+pub const REPO_DISK: &str = "tree.repo.disk";
+pub const REPO_VIEW: &str = "tree.repo.view_wait";
+pub const FOLDER_START: &str = "tree.folder.start";
+pub const FOLDER_MEMORY: &str = "tree.folder.memory";
+pub const FOLDER_DISK: &str = "tree.folder.disk";
+pub const FOLDER_VIEW: &str = "tree.folder.view_wait";
+
+/// What turns the large working trees' budgets enforced (ADR 0145).
+const TREES_FIXED: &str = "until the stage 1 fixes of #324 land";
+const MIB: u64 = 1 << 20;
 
 pub const BUDGETS: &[Budget] = &[
     Budget {
@@ -194,6 +221,14 @@ pub const BUDGETS: &[Budget] = &[
         dev: Limit::Time(Duration::from_millis(200)),
         cloud: Limit::Time(Duration::from_millis(850)),
         ci: Limit::Time(Duration::from_millis(520)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: CAPTURE_VIEW_WAIT,
+        measures: "the longest a thread listing, asked every 10 ms, waits while a new thread's first scan captures a 2 GB file",
+        dev: Limit::Time(Duration::from_millis(100)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
         status: Status::Enforced,
     },
     Budget {
@@ -284,6 +319,102 @@ pub const BUDGETS: &[Budget] = &[
         ci: Limit::Time(Duration::from_millis(25)),
         status: Status::Enforced,
     },
+    Budget {
+        name: BLOB_SIZE,
+        measures: "the blob store's bytes on disk over the raw bytes of the 100 MB transcript stored as a blob",
+        dev: Limit::Ratio(0.5),
+        cloud: Limit::Ratio(0.5),
+        ci: Limit::Ratio(0.5),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: BLOB_STORE,
+        measures: "storing the 100 MB transcript as a blob, compressed and synced",
+        dev: Limit::Time(Duration::from_millis(250)),
+        cloud: Limit::Time(Duration::from_millis(450)),
+        ci: Limit::Time(Duration::from_millis(450)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: BLOB_READ,
+        measures: "reading that blob back whole, decoded and its hash checked",
+        dev: Limit::Time(Duration::from_millis(150)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: BLOB_RANGE,
+        measures: "the slowest of 64 reads of 256 KiB spread over that blob, as a video's seeks are",
+        dev: Limit::Time(Duration::from_millis(5)),
+        cloud: Limit::Time(Duration::from_millis(10)),
+        ci: Limit::Time(Duration::from_millis(10)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: REPO_START,
+        measures: "a new thread's `StartSession` answered, in a 20,000-file repository with 5% modified and 2,000 untracked",
+        dev: Limit::Time(Duration::from_millis(500)),
+        cloud: Limit::Time(Duration::from_secs(2)),
+        ci: Limit::Time(Duration::from_millis(1300)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: REPO_MEMORY,
+        measures: "the daemon's peak memory, started and through that thread's capture",
+        dev: Limit::Bytes(256 * MIB),
+        cloud: Limit::Bytes(256 * MIB),
+        ci: Limit::Bytes(256 * MIB),
+        status: Status::Pending(TREES_FIXED),
+    },
+    Budget {
+        name: REPO_DISK,
+        measures: "the data dir that capture added, over the working tree's size",
+        dev: Limit::Ratio(0.1),
+        cloud: Limit::Ratio(0.1),
+        ci: Limit::Ratio(0.1),
+        status: Status::Pending(TREES_FIXED),
+    },
+    Budget {
+        name: REPO_VIEW,
+        measures: "the longest a thread listing, asked every 10 ms, waits from `StartSession` to the end of its capture",
+        dev: Limit::Time(Duration::from_millis(100)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
+        status: Status::Pending(TREES_FIXED),
+    },
+    Budget {
+        name: FOLDER_START,
+        measures: "a new thread's `StartSession` answered, in a folder of 1 GiB of sparse files and 1,000 notes, in a repository with no commits",
+        dev: Limit::Time(Duration::from_millis(500)),
+        cloud: Limit::Time(Duration::from_secs(2)),
+        ci: Limit::Time(Duration::from_millis(1300)),
+        status: Status::Enforced,
+    },
+    Budget {
+        name: FOLDER_MEMORY,
+        measures: "the daemon's peak memory, started and through that thread's capture",
+        dev: Limit::Bytes(256 * MIB),
+        cloud: Limit::Bytes(256 * MIB),
+        ci: Limit::Bytes(256 * MIB),
+        status: Status::Pending(TREES_FIXED),
+    },
+    Budget {
+        name: FOLDER_DISK,
+        measures: "the data dir that capture added, over the folder's size",
+        dev: Limit::Ratio(0.1),
+        cloud: Limit::Ratio(0.1),
+        ci: Limit::Ratio(0.1),
+        status: Status::Pending(TREES_FIXED),
+    },
+    Budget {
+        name: FOLDER_VIEW,
+        measures: "the longest a thread listing, asked every 10 ms, waits from `StartSession` to the end of its capture",
+        dev: Limit::Time(Duration::from_millis(100)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
+        status: Status::Pending(TREES_FIXED),
+    },
 ];
 
 pub fn budget(name: &str) -> Option<&'static Budget> {
@@ -303,6 +434,7 @@ pub fn verdict(limit: Limit, measured: Measured) -> Verdict {
         (Limit::Time(limit), Measured::Time(measured)) => measured < limit,
         (Limit::Ratio(limit), Measured::Ratio(measured)) => measured <= limit,
         (Limit::CoreShare(limit), Measured::CoreShare(measured)) => measured <= limit,
+        (Limit::Bytes(limit), Measured::Bytes(measured)) => measured <= limit,
         _ => return Verdict::Mismatched,
     };
     if within { Verdict::Within } else { Verdict::Over }
@@ -314,6 +446,7 @@ impl fmt::Display for Limit {
             Self::Time(limit) => write!(f, "< {}", Measured::Time(*limit)),
             Self::Ratio(limit) => write!(f, "≤ {limit:.2}×"),
             Self::CoreShare(limit) => write!(f, "≤ {}", Measured::CoreShare(*limit)),
+            Self::Bytes(limit) => write!(f, "≤ {}", Measured::Bytes(*limit)),
             Self::Described(text) => f.write_str(text),
         }
     }
@@ -326,6 +459,10 @@ impl fmt::Display for Measured {
             Self::Time(time) => write!(f, "{:.2} s", time.as_secs_f64()),
             Self::Ratio(ratio) => write!(f, "{ratio:.2}×"),
             Self::CoreShare(share) => write!(f, "{:.2} % of a core", share * 100.0),
+            #[expect(clippy::cast_precision_loss, reason = "a size shown to two places")]
+            Self::Bytes(bytes) if *bytes >= 1 << 30 => write!(f, "{:.2} GiB", *bytes as f64 / f64::from(1u32 << 30)),
+            #[expect(clippy::cast_precision_loss, reason = "a size shown to one place")]
+            Self::Bytes(bytes) => write!(f, "{:.1} MiB", *bytes as f64 / f64::from(1u32 << 20)),
         }
     }
 }
@@ -347,6 +484,7 @@ pub fn better(first: Measured, again: Measured) -> Measured {
         (Measured::Time(first), Measured::Time(again)) => Measured::Time(first.min(again)),
         (Measured::Ratio(first), Measured::Ratio(again)) => Measured::Ratio(first.min(again)),
         (Measured::CoreShare(first), Measured::CoreShare(again)) => Measured::CoreShare(first.min(again)),
+        (Measured::Bytes(first), Measured::Bytes(again)) => Measured::Bytes(first.min(again)),
         _ => again,
     }
 }
@@ -495,6 +633,7 @@ mod tests {
                 let looser = match (budget.dev, other) {
                     (Limit::Time(dev), Limit::Time(other)) => other >= dev,
                     (Limit::Ratio(dev), Limit::Ratio(other)) | (Limit::CoreShare(dev), Limit::CoreShare(other)) => other >= dev,
+                    (Limit::Bytes(dev), Limit::Bytes(other)) => other >= dev,
                     (Limit::Described(_), Limit::Described(_)) => true,
                     _ => false,
                 };
@@ -538,6 +677,13 @@ mod tests {
     }
 
     #[test]
+    fn bytes_at_their_limit_are_within() {
+        assert_eq!(verdict(Limit::Bytes(100), Measured::Bytes(100)), Verdict::Within);
+        assert_eq!(verdict(Limit::Bytes(100), Measured::Bytes(101)), Verdict::Over);
+        assert_eq!(verdict(Limit::Bytes(100).raised(50), Measured::Bytes(150)), Verdict::Within);
+    }
+
+    #[test]
     fn names_are_unique() {
         for (index, budget) in BUDGETS.iter().enumerate() {
             assert!(BUDGETS[index + 1..].iter().all(|other| other.name != budget.name), "{}", budget.name);
@@ -570,6 +716,8 @@ mod tests {
         assert_eq!(Measured::Ratio(2.04).to_string(), "2.04×");
         assert_eq!(Measured::CoreShare(0.0123).to_string(), "1.23 % of a core");
         assert_eq!(Limit::CoreShare(0.001).to_string(), "≤ 0.10 % of a core");
+        assert_eq!(Measured::Bytes(300 << 20).to_string(), "300.0 MiB");
+        assert_eq!(Limit::Bytes(3 << 29).to_string(), "≤ 1.50 GiB");
     }
 
     #[test]

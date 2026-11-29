@@ -5,9 +5,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use silt_proto::view::RecordLimitView;
+use silt_store::CheckoutId;
 use silt_types::FamilyId;
 use silt_workspace::{
-    InvalidWorkspaces, MatchRule, OrgPolicy, Policy, Rules, ServerBinding, Source, Why, Workspace, WorkspaceId, Workspaces,
+    InvalidWorkspaces, MatchRule, OrgPolicy, Policy, ProjectSettings, ProjectsSettings, RecordLimit, Rules, SandboxChoice,
+    ServerBinding, Source, Why, Workspace, WorkspaceId, Workspaces, check_record_limit, record_limit,
 };
 
 use crate::core::{Core, CoreError};
@@ -31,6 +34,39 @@ pub fn load(data_dir: &Path) -> Option<Workspaces> {
             None
         }
     }
+}
+
+fn limit_view(workspace: &Workspace, project: Option<&ProjectSettings>) -> RecordLimitView {
+    RecordLimitView {
+        workspace: workspace.id.to_string(),
+        workspace_mib: workspace.defaults.record_limit_mib,
+        project_mib: project.and_then(|project| project.record_limit_mib),
+        effective_mib: u32::try_from(record_limit(Some(workspace), project).bytes() >> 20).unwrap_or(u32::MAX),
+        default_mib: RecordLimit::DEFAULT_MIB,
+    }
+}
+
+const PROJECTS_FILE: &str = "projects.json";
+
+/// Each project's settings on this machine, kept in `data_dir`.
+pub(crate) fn load_project_settings(data_dir: &Path) -> ProjectsSettings {
+    let Ok(bytes) = std::fs::read(data_dir.join(PROJECTS_FILE)) else {
+        return ProjectsSettings::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        tracing::warn!(%error, "ignoring {PROJECTS_FILE}");
+        ProjectsSettings::new()
+    })
+}
+
+fn save_project_settings(data_dir: &Path, settings: &ProjectsSettings) -> Result<(), CoreError> {
+    let bytes = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    std::fs::create_dir_all(data_dir)?;
+    let path = data_dir.join(PROJECTS_FILE);
+    let partial = path.with_extension("json.partial");
+    std::fs::write(&partial, bytes)?;
+    std::fs::rename(partial, path)?;
+    Ok(())
 }
 
 fn tidied(mut workspaces: Workspaces) -> Workspaces {
@@ -395,12 +431,7 @@ impl Core {
         if let Err(error) = crate::plugins::installed::ensure_shipped(&self.data_dir) {
             tracing::warn!(%error, "the plugins shipped with Silt couldn't be put in place");
         }
-        self.workspaces = load(&self.data_dir);
-        let ids = |text: String| WorkspaceId::new(text).ok();
-        self.project_workspaces =
-            self.store.project_workspaces().await?.into_iter().filter_map(|(repo, id)| Some((repo, ids(id)?))).collect();
-        self.family_workspaces =
-            self.store.family_workspaces().await?.into_iter().filter_map(|(family, id)| Some((family, ids(id)?))).collect();
+        self.load_workspace_choices().await?;
         self.org_policies = self
             .store
             .org_policies()
@@ -412,6 +443,69 @@ impl Core {
             })
             .collect();
         Ok(())
+    }
+
+    /// The workspaces, which projects and families are in, and projects'
+    /// settings.
+    async fn load_workspace_choices(&mut self) -> Result<(), CoreError> {
+        self.workspaces = load(&self.data_dir);
+        let ids = |text: String| WorkspaceId::new(text).ok();
+        self.project_workspaces =
+            self.store.project_workspaces().await?.into_iter().filter_map(|(repo, id)| Some((repo, ids(id)?))).collect();
+        self.family_workspaces =
+            self.store.family_workspaces().await?.into_iter().filter_map(|(family, id)| Some((family, ids(id)?))).collect();
+        self.project_settings = load_project_settings(&self.data_dir);
+        self.workspace_choices_loaded = true;
+        Ok(())
+    }
+
+    /// The record limit capture of `checkout`'s files holds to (ADR 0146):
+    /// its project's, else its workspace's. A hook capturing on its own
+    /// reads them here, so the limit holds with or without a daemon
+    /// (ADR 0018).
+    pub(crate) async fn checkout_record_limit(&mut self, checkout: CheckoutId) -> Result<RecordLimit, CoreError> {
+        let family = self.checkout(checkout)?.family;
+        if !self.workspace_choices_loaded {
+            self.load_workspace_choices().await?;
+        }
+        let workspace = self.family_workspace(family);
+        let project = self.threads.values().find(|record| record.family == family).map(|record| record.repo.as_str());
+        Ok(record_limit(Some(&workspace), project.and_then(|project| self.project_settings.get(project))))
+    }
+
+    /// The record limit of `repo`, or of the default workspace, with what
+    /// sets it.
+    pub(crate) fn record_limit_view(&self, repo: Option<&str>) -> RecordLimitView {
+        let workspace = match repo {
+            Some(repo) => self.project_workspace(repo, None).0,
+            None => self.workspaces().default_workspace().clone(),
+        };
+        limit_view(&workspace, repo.and_then(|repo| self.project_settings.get(repo)))
+    }
+
+    /// Sets `repo`'s own record limit on this machine, or drops it.
+    pub(crate) fn set_project_record_limit(&mut self, repo: &str, mib: Option<u32>) -> Result<RecordLimitView, CoreError> {
+        let mib = mib.map(check_record_limit).transpose().map_err(|bad| CoreError::Invalid(bad.to_string()))?;
+        let mut settings = load_project_settings(&self.data_dir);
+        let project = settings.entry(repo.to_owned()).or_default();
+        project.record_limit_mib = mib;
+        if project.is_empty() {
+            settings.remove(repo);
+        }
+        save_project_settings(&self.data_dir, &settings)?;
+        self.project_settings = settings;
+        Ok(self.record_limit_view(Some(repo)))
+    }
+
+    /// Sets a workspace's record limit, or drops it for the default.
+    pub(crate) fn set_workspace_record_limit(&mut self, workspace: &str, mib: Option<u32>) -> Result<RecordLimitView, CoreError> {
+        let id = WorkspaceId::new(workspace).map_err(|error| CoreError::Invalid(error.to_string()))?;
+        let mut all = self.workspaces();
+        let found = all.get_mut(&id).ok_or_else(|| CoreError::Invalid(format!("there's no workspace {id}")))?;
+        found.defaults.record_limit_mib = mib;
+        let view = limit_view(found, None);
+        self.set_workspaces(all)?;
+        Ok(view)
     }
 
     /// Makes a token for an agent's run in `thread`, kept by its hash, for
@@ -568,9 +662,16 @@ impl Core {
         }
     }
 
+    /// The thread's own choice of Silt's sandbox, if it made one (ADR 0140).
+    pub(crate) fn sandbox_choice(&self, thread: silt_types::ThreadId) -> Option<SandboxChoice> {
+        sandbox_choice_of(self.agent_runs.get(&thread))
+    }
+
     /// Whether the web UI may start `agent` in `workspace` with `preset`
-    /// and `mode` (ADR 0065). A preset nobody chose that the rules don't
+    /// and `mode` (ADR 0065), in Silt's sandbox as `sandbox` chooses, else as
+    /// the workspace's rules do. A preset nobody chose that the rules don't
     /// allow comes down to the most they do.
+    #[expect(clippy::too_many_arguments, reason = "each is one thing the start asks for")]
     pub(crate) fn check_acp_start(
         &self,
         workspace: &Workspace,
@@ -579,7 +680,9 @@ impl Core {
         chosen: bool,
         mode: Option<&str>,
         on_local_model: bool,
+        sandbox: Option<SandboxChoice>,
     ) -> Result<(Option<Preset>, Option<silt_workspace::Reach>), CoreError> {
+        let workspace = &choosing(workspace, sandbox);
         let rules = self.rules(workspace);
         let policy = rules.effective();
         let refused = |refusal: silt_workspace::Refusal| CoreError::Invalid(refusal.to_string());
@@ -632,6 +735,21 @@ impl Core {
         let workspace = self.family_workspace(family);
         check(&self.rules(&workspace)).map_err(|refusal| CoreError::Invalid(refusal.to_string()))
     }
+}
+
+/// `workspace` with a thread's own choice of Silt's sandbox in place of its
+/// rules' (ADR 0140); its org's policy still holds it.
+pub(crate) fn choosing(workspace: &Workspace, choice: Option<SandboxChoice>) -> Workspace {
+    match choice {
+        Some(choice) => Workspace { policy: choice.over(&workspace.policy), ..workspace.clone() },
+        None => workspace.clone(),
+    }
+}
+
+/// The sandbox choice a thread's stored run keeps, if any; one that no
+/// longer reads is left for the workspace's.
+pub(crate) fn sandbox_choice_of(run: Option<&silt_store::AgentRunRecord>) -> Option<SandboxChoice> {
+    serde_json::from_str(run?.sandbox.as_deref()?).ok()
 }
 
 /// The folders other workspaces own, which an isolated workspace's sandbox
@@ -766,6 +884,11 @@ pub async fn run_rules(
                 None => all.default_workspace().clone(),
             },
         });
+    let choice = match &record {
+        Some(record) => sandbox_choice_of(store.agent_runs().await?.get(&record.id)),
+        None => None,
+    };
+    let workspace = choosing(&workspace, choice);
     let org = match &workspace.server {
         Some(ServerBinding { url, org: Some(org) }) => {
             let fetched = store.org_policies().await?.into_iter().find(|(server, name, _)| server == url && name == org);
@@ -851,7 +974,7 @@ impl Core {
             (Some(selector), _) => {
                 let thread = self.find_thread(selector)?;
                 let record = self.threads.get(&thread).ok_or_else(|| CoreError::Invalid("no such thread".into()))?;
-                (thread, self.family_workspace(record.family), record.repo.clone())
+                (thread, choosing(&self.family_workspace(record.family), self.sandbox_choice(thread)), record.repo.clone())
             }
             (None, Some(cwd)) => {
                 let repo = silt_git::Repo::discover(cwd)?;

@@ -168,6 +168,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             Event::Loaded { family, result, size, histories } => core.loaded(family, *result, size, histories),
             Event::HistoryRead { thread, whole, copy } => core.history_read(thread, whole.map(|whole| *whole), copy),
             Event::Digests => core.take_stale_digest().await,
+            Event::FirstCapture { checkout } => core.capture_first(checkout).await,
             Event::Tick => {
                 core.tick().await;
                 core.restart_if_idle();
@@ -195,6 +196,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             Event::Pulled { family, epoch, generation, outcome, error } => {
                 core.pulled(family, epoch, generation, outcome, error).await
             }
+            Event::BlobFetched { hash, result } => core.blob_fetched(hash, result).await,
             Event::Listed { server, listing, requested } => core.listed(&server, listing, requested).await,
             Event::OrgPolicies { server, policies } => core.org_policies_fetched(&server, policies).await,
             Event::Personal(synced) => core.personal_synced(*synced).await,
@@ -228,8 +230,10 @@ fn label(event: &Event) -> String {
         Event::HistoryRead { .. } => "HistoryRead (whole)",
         Event::Changed { paths, .. } => return format!("Changed ({} paths)", paths.len()),
         Event::Tick => "Tick",
+        Event::FirstCapture { .. } => "FirstCapture",
         Event::Pushed { .. } => "Pushed",
         Event::Pulled { .. } => "Pulled",
+        Event::BlobFetched { .. } => "BlobFetched",
         Event::Listed { .. } => "Listed",
         Event::OrgPolicies { .. } => "OrgPolicies",
         Event::Personal(_) => "Personal",
@@ -412,6 +416,11 @@ async fn serve_as(
         };
         let written = write_response(&mut write, &response).await;
         if shutdown {
+            // Windows drops what a pipe still holds once its server closes it,
+            // so the daemon exits only after the client read the answer and left.
+            if written.is_ok() {
+                let _ = lines.next_line().await;
+            }
             let _ = answered.send(());
         }
         if let Err(error) = written {

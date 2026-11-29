@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT path, size, mtime_ns, ctime_ns, ino, mode, hash, oid, written_ns FROM folder_files WHERE folder = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "folder_files",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "size",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "folder_files",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "mtime_ns",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "folder_files",
+            "name": "mtime_ns"
+          }
+        }
+      },
+      {
+        "name": "ctime_ns",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "folder_files",
+            "name": "ctime_ns"
+          }
+        }
+      },
+      {
+        "name": "ino",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "folder_files",
+            "name": "ino"
+          }
+        }
+      },
+      {
+        "name": "mode",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "folder_files",
+            "name": "mode"
+          }
+        }
+      },
+      {
+        "name": "hash",
+        "ordinal": 6,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "folder_files",
+            "name": "hash"
+          }
+        }
+      },
+      {
+        "name": "oid",
+        "ordinal": 7,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "folder_files",
+            "name": "oid"
+          }
+        }
+      },
+      {
+        "name": "written_ns",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "folder_files",
+            "name": "written_ns"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "591cdc249a8d5b1929c3240e9723642ca9428727de67a8a3a74c7eceba39183b"
+}

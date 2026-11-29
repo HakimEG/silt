@@ -77,6 +77,9 @@ impl Request {
             | Self::ThemeCss { .. }
             | Self::ArtifactSettings { .. }
             | Self::NetworkSettings { .. }
+            | Self::Memory
+            | Self::MemoryOf { .. }
+            | Self::MemorySettings
             | Self::DesignSystems { .. }
             | Self::DesignCatalog { .. }
             | Self::DesignSystem { .. }
@@ -125,6 +128,7 @@ impl Request {
             | Self::Devices { .. }
             | Self::ThreadLinks { .. }
             | Self::Workspaces { .. }
+            | Self::RecordLimit { .. }
             | Self::Queue { .. }
             | Self::Models { .. }
             | Self::ChatSettings { .. }
@@ -148,6 +152,9 @@ impl Request {
             | Self::MrGuide { .. }
             | Self::PublishArtifact { .. }
             | Self::SaveEditedVersion { .. } => SendPrompts,
+            // What a sandbox hands over, Docker's root included, is this machine's to give.
+            Self::AgentSandbox { .. } => Machine,
+            Self::AcpStart { options, .. } if options.sandbox.is_some() => Machine,
             Self::AcpStart { .. }
             | Self::AcpStop { .. }
             | Self::AcpStopTask { .. }
@@ -223,6 +230,12 @@ impl Request {
             | Self::DuplicateTheme { .. }
             | Self::SetArtifactSettings { .. }
             | Self::SetNetworkSettings { .. }
+            | Self::SetMemory { .. }
+            | Self::ForgetMemory { .. }
+            | Self::MoveMemory { .. }
+            | Self::SetMemorySettings { .. }
+            | Self::SetCopilotMemory { .. }
+            | Self::SendCopilotMemory
             | Self::PageAssets { .. }
             | Self::PageConnectors { .. }
             | Self::SetPageConnectors { .. }
@@ -267,6 +280,7 @@ impl Request {
             | Self::SetWorkspaces { .. }
             | Self::AssignProject { .. }
             | Self::ProjectHome { .. }
+            | Self::SetRecordLimit(_)
             | Self::Compact { .. }
             | Self::Shutdown { .. }
             | Self::LanStatus { .. }

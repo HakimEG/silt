@@ -8,6 +8,7 @@
 - Amended by: [ADR 0037](0037-cloud-machine-budgets.md): Budgets for a cloud session's machine
 - Amended by: [ADR 0126](0126-budgets-for-a-github-actions-runner.md): Budgets for a GitHub Actions runner
 - Amended by: [ADR 0091](0091-a-faster-gate-and-a-pass-that-stands.md): A faster gate, and a pass that stands
+- Amended by: [ADR 0145](0145-budgets-for-large-working-trees.md): Budgets for large working trees, reported until they're met
 
 ## Context
 Dogfooding Silt on its own repository showed it doesn't keep up with real-sized history:
@@ -44,6 +45,7 @@ Silt should feel instant at the size people actually use it. That means fixed bu
 | `page.fold` | a page's data folded along its thread: 10,000 writes over 1,000 documents | < 10 ms | page data (ADR 0072) |
 | `doc.replay` | a doc's text replayed from 20,000 edits | < 15 ms | docs (ADR 0077) |
 | `sheet.eval` | a 1,000-row sheet folded from its cells and computed, a SUM on every row | < 20 ms | sheets (ADR 0077) |
+| `blob.size`, `blob.store`, `blob.read`, `blob.range` | the 100 MB transcript as a blob: on disk over raw, stored, read whole, and the slowest of 64 ranges ([ADR 0149](0149-blobs-compressed-in-seekable-frames.md)) | ≤ 0.5×, < 250 ms, < 150 ms, < 5 ms | blobs compressed at rest |
 
 **Hooks.** ADR 0018 gave a hook 200 ms, with no daemon running. Now there are two budgets:
 - **20 ms for a hook as agents run it.** `silt claude` starts the daemon, so a hook is forwarded to it. This is what makes recording a live session add nothing an agent's hooks would notice.

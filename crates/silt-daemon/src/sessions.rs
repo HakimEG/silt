@@ -347,9 +347,22 @@ impl Core {
         base: Option<&str>,
     ) -> Result<CreatedThread, CoreError> {
         let cwd = CanonicalCwd::new(cwd)?;
-        let repo = Repo::discover(&cwd)?;
-        // A chat's folder is no clone of a project (ADR 0059).
-        if !repo.is_chat() {
+        let repo = match Repo::discover(&cwd) {
+            Ok(repo) => repo,
+            // A folder without git is recorded through a git directory of
+            // Silt's own, and worked in where it is (ADR 0147).
+            Err(silt_git::GitError::NotARepository { .. }) if isolated || base.is_some() => {
+                return Err(silt_git::GitError::FolderOnly { path: cwd.to_path_buf() }.into());
+            }
+            Err(silt_git::GitError::NotARepository { .. }) => self.record_folder(&cwd)?,
+            Err(error) => return Err(error.into()),
+        };
+        if repo.is_folder() && (isolated || base.is_some()) {
+            return Err(silt_git::GitError::FolderOnly { path: repo.root().to_owned() }.into());
+        }
+        // A chat's folder is no clone of a project (ADR 0059), nor is a
+        // memory's (ADR 0137).
+        if !repo.is_chat() && repo.memory_project().is_none() {
             self.remember_clone(&cwd).await;
         }
         let relative = cwd.strip_prefix(repo.root()).unwrap_or(Path::new("")).to_owned();
@@ -411,14 +424,50 @@ impl Core {
         let checkout = self.bind_checkout(thread, &checkout_path, isolated).await?;
         let checkout_id = checkout.id;
         self.start_checkout(checkout, BTreeMap::new())?;
+        let listed = self.list_first(checkout_id, &files).await?;
         self.importing = !already_ran;
-        let scanned = self.rescan(checkout_id).await;
+        // A daemon starts the agent once it knows what to read; a process
+        // recording on its own has no later turn to read it in.
+        let scanned = if self.resident && !already_ran {
+            self.defer_first_capture(checkout_id, &listed).await
+        } else {
+            self.rescan(checkout_id).await
+        };
         self.importing = false;
         scanned?;
 
         // `join("")` would add a trailing slash, which changes Claude's slug.
         let agent_cwd = if relative.as_os_str().is_empty() { checkout_path.clone() } else { checkout_path.join(&relative) };
         Ok(CreatedThread { thread, family: family_id, checkout_id, checkout: checkout_path, agent_cwd, repo, head })
+    }
+
+    /// Records `folder`, which isn't in a git repository, through a git
+    /// directory of Silt's own (ADR 0147).
+    pub(crate) fn record_folder(&self, folder: &Path) -> Result<Repo, CoreError> {
+        let repo = Repo::init_folder(folder, &self.data_dir.join("folders"))?;
+        tracing::info!(folder = %repo.root().display(), excludes = %repo.excludes_file().display(), "recording a folder without git");
+        Ok(repo)
+    }
+
+    /// Moves the checkout `id` onto the repository the person made of its
+    /// folder, which was recorded without git until then (ADR 0147). Its
+    /// files and threads stay as they are; from now on its commits are
+    /// recorded as in any repository.
+    pub(crate) fn follow_git_init(&mut self, id: CheckoutId) {
+        let Some(checkout) = self.checkouts.get_mut(&id) else {
+            return;
+        };
+        if !checkout.repo.is_folder() || !checkout.record.path.join(".git").exists() {
+            return;
+        }
+        match Repo::discover(&checkout.record.path) {
+            Ok(repo) if !repo.is_folder() && repo.root() == checkout.repo.root() => {
+                tracing::info!(folder = %repo.root().display(), "a folder recorded without git is a repository now");
+                checkout.repo = repo;
+            }
+            Ok(_) => {}
+            Err(error) => warn!(%error, "could not open the repository made of a folder"),
+        }
     }
 
     /// A fresh checkout for `thread` at `path`. It takes over the thread's
@@ -895,7 +944,7 @@ impl Core {
     /// listing finds it.
     fn newest_change(&self, checkout: CheckoutId) -> Option<Instant> {
         let listing = self.checkouts.get(&checkout)?.repo.worktree_listing_under("").ok()?;
-        let newest = listing.iter().filter_map(|file| file.stat).map(|(_, mtime_ns)| mtime_ns).max()?;
+        let newest = listing.iter().filter_map(|file| file.stat).map(|stat| stat.mtime_ns).max()?;
         let newest = SystemTime::UNIX_EPOCH + Duration::from_nanos(u64::try_from(newest).ok()?);
         Some(instant_of(newest))
     }

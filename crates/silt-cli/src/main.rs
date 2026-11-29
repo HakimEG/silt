@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use exn::Exn;
-use silt_daemon::protocol::{Request, SearchFilters};
+use silt_daemon::protocol::{MrSide, Request, SearchFilters};
 use silt_log::Hide;
 use silt_proto::OrgChange;
 
@@ -523,7 +523,13 @@ enum MrCommand {
         hide_others: bool,
     },
     /// Merge it into its target (on the device working on the target)
-    Approve { mr: String },
+    Approve {
+        mr: String,
+        /// Which side a binary file both sides changed keeps, as
+        /// <path>=fork or <path>=target; once for each such file
+        #[arg(long, value_name = "PATH=SIDE", value_parser = parse_keep)]
+        keep: Vec<(String, MrSide)>,
+    },
     /// Decline it; both threads carry on
     Decline {
         mr: String,
@@ -932,7 +938,14 @@ struct Continue {
 pub struct CliError(pub String);
 
 fn main() -> std::process::ExitCode {
-    match run() {
+    // Windows gives a main thread 1 MiB, which a debug build's commands
+    // outgrow, as futures run with `block_on` live on the caller's stack.
+    let main = std::thread::Builder::new().name("silt".into()).stack_size(MAIN_STACK).spawn(run);
+    let outcome = match main {
+        Ok(main) => main.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(error) => Err(commands::fail(format!("cannot start Silt's thread: {error}"))),
+    };
+    match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("silt: {}", render::safe(&explain(&error)));
@@ -940,6 +953,8 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+
+const MAIN_STACK: usize = 8 << 20;
 
 /// The error and what caused it, outermost first, as one line for people:
 /// no source locations, which are for Silt's developers.
@@ -1015,7 +1030,7 @@ fn run() -> Result<(), Exn<CliError>> {
             MrCommand::Create { thread, title, summary } => commands::mr_create(thread, title, summary),
             MrCommand::List { thread } => commands::mr_list(thread),
             MrCommand::Show { mr, hide_git, hide_others } => commands::mr_show(&mr, Hide { git: hide_git, others: hide_others }),
-            MrCommand::Approve { mr } => commands::mr_approve(&mr),
+            MrCommand::Approve { mr, keep } => commands::mr_approve(&mr, keep.into_iter().collect()),
             MrCommand::Decline { mr, reason } => commands::mr_decline(&mr, reason),
             MrCommand::RequestChanges { mr, reason } => commands::mr_request_changes(&mr, &reason.join(" ")),
             MrCommand::Guide { mr, text } => commands::mr_guide(&mr, (!text.is_empty()).then(|| text.join(" "))),
@@ -1224,4 +1239,10 @@ fn run() -> Result<(), Exn<CliError>> {
             Ok(())
         }
     }
+}
+
+/// `--keep`'s `<path>=<side>`, split at the last `=` as a path may hold one.
+fn parse_keep(text: &str) -> Result<(String, MrSide), String> {
+    let (path, side) = text.rsplit_once('=').ok_or_else(|| format!("{text:?} is not <path>=fork or <path>=target"))?;
+    Ok((path.to_owned(), side.parse()?))
 }

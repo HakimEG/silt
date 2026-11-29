@@ -7,6 +7,7 @@ use std::env;
 use clap::Subcommand;
 use exn::{Exn, ResultExt};
 use silt_daemon::protocol::{Request, WorkspacesView};
+use silt_proto::view::{RecordLimitView, SetRecordLimit};
 use silt_workspace::{AgentKey, MatchRule, Preset, ServerBinding, Why, Workspace, WorkspaceId, Workspaces};
 
 use crate::CliError;
@@ -65,6 +66,21 @@ pub enum WorkspaceCommand {
     },
     /// Say which workspace this clone is in, and the rules in effect there
     Which,
+    /// Show or set the record limit: files over it are recorded by path and size, never read. This clone's project's, by default
+    RecordLimit {
+        /// The limit in MiB; shows it when neither this nor `--clear` is given
+        #[arg(long, conflicts_with = "clear")]
+        set: Option<u32>,
+        /// Drop it, for the workspace's or the default (100 MiB) to apply
+        #[arg(long)]
+        clear: bool,
+        /// A workspace's own limit, which its projects take unless they set one
+        #[arg(long, conflicts_with = "project")]
+        workspace: Option<String>,
+        /// The project, by its normalized remote; this clone's by default
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Change a workspace's rules; those its org sets apply as well
     Policy {
         workspace: String,
@@ -164,6 +180,26 @@ pub fn run(command: WorkspaceCommand) -> Result<(), Exn<CliError>> {
             Ok(())
         }
         WorkspaceCommand::Which => which(&view),
+        WorkspaceCommand::RecordLimit { set, clear, workspace, project } => {
+            let workspace = workspace.map(|workspace| resolve_id(&view, &workspace)).transpose()?;
+            let repo = match (&workspace, project) {
+                (Some(_), _) => None,
+                (None, Some(project)) => Some(project),
+                (None, None) => Some(project_here()?.0),
+            };
+            let shown: RecordLimitView = if set.is_some() || clear {
+                call(&Request::SetRecordLimit(SetRecordLimit { repo: repo.clone(), workspace, mib: set }))?
+            } else if let Some(workspace) = workspace {
+                let all = editable(&view);
+                let found = find(&all, &workspace)?;
+                println!("{}", workspace_limit(found));
+                return Ok(());
+            } else {
+                call(&Request::RecordLimit { repo: repo.clone() })?
+            };
+            println!("{}", record_limit_line(&shown, repo.as_deref()));
+            Ok(())
+        }
         WorkspaceCommand::Assign { workspace, project, .. } => {
             let repo = match project {
                 Some(project) => project,
@@ -184,6 +220,26 @@ pub fn run(command: WorkspaceCommand) -> Result<(), Exn<CliError>> {
             println!("{said}");
             Ok(())
         }
+    }
+}
+
+fn workspace_limit(workspace: &Workspace) -> String {
+    match workspace.defaults.record_limit_mib {
+        Some(mib) => format!("{}: {mib} MiB", workspace.id),
+        None => format!("{}: {} MiB, the default", workspace.id, silt_workspace::RecordLimit::DEFAULT_MIB),
+    }
+}
+
+fn record_limit_line(shown: &RecordLimitView, repo: Option<&str>) -> String {
+    let source = match (shown.project_mib, shown.workspace_mib, repo) {
+        (Some(_), _, _) => "the project's own".to_owned(),
+        (None, Some(_), Some(_)) => format!("workspace {}'s", shown.workspace),
+        (None, Some(_), None) => "its own".to_owned(),
+        (None, None, _) => "the default".to_owned(),
+    };
+    match repo {
+        Some(repo) => format!("{repo}: {} MiB, {source}", shown.effective_mib),
+        None => format!("{}: {} MiB, {source}", shown.workspace, shown.effective_mib),
     }
 }
 
@@ -430,7 +486,10 @@ fn edit(all: &mut Workspaces, change: WorkspaceCommand) -> Result<String, Exn<Cl
             all.workspaces.retain(|workspace| workspace.id != id);
             Ok(format!("removed {id}"))
         }
-        WorkspaceCommand::List | WorkspaceCommand::Which | WorkspaceCommand::Assign { .. } => unreachable!("not an edit"),
+        WorkspaceCommand::List
+        | WorkspaceCommand::Which
+        | WorkspaceCommand::Assign { .. }
+        | WorkspaceCommand::RecordLimit { .. } => unreachable!("not an edit"),
     }
 }
 

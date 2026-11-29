@@ -9,6 +9,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+/// The process serving the daemon's socket or pipe that `silt daemon
+/// status` names, from its output.
+pub fn daemon_serving(status: &str) -> u32 {
+    let socket = status.trim().strip_prefix("running (").and_then(|rest| rest.strip_suffix(')')).expect("the daemon runs");
+    serving(Path::new(socket))
+}
+
+#[cfg(unix)]
+fn serving(socket: &Path) -> u32 {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().expect("a runtime");
+    let peer = runtime.block_on(tokio::net::UnixStream::connect(socket)).expect("connects to the daemon");
+    let pid = peer.peer_cred().expect("its credentials").pid().expect("its pid");
+    u32::try_from(pid).expect("a pid")
+}
+
+#[cfg(windows)]
+fn serving(pipe: &Path) -> u32 {
+    silt_os::pipe::server_pid(pipe).expect("the pipe's server")
+}
+
 /// The stand-in for an agent CLI, `silt-fake-<agent>`, built beside `silt`
 /// by `cargo build` or `cargo test` of the workspace.
 pub fn fake_agent(agent: &str) -> PathBuf {
@@ -392,4 +412,91 @@ pub fn checkout_from(stderr: &[u8]) -> PathBuf {
 pub fn web_ui(url: &str) -> (&str, &str) {
     let (page, token) = url.trim().split_once("#token=").expect("a URL with a token");
     (page.split_once("/?").map_or(page.trim_end_matches('/'), |(base, _project)| base), token)
+}
+
+/// The deltas of `thread` (its full id) as the browser's replica gets them,
+/// each page asked for through `get`.
+pub fn replica_deltas(get: impl Fn(&str) -> serde_json::Value, thread: &str) -> Vec<silt_log::Delta> {
+    use base64::Engine as _;
+    let mut all = Vec::new();
+    loop {
+        let reply = get(&format!("/api/threads/{thread}/replica?after={}", all.len()));
+        let bytes = base64::engine::general_purpose::STANDARD.decode(reply["deltas"].as_str().expect("deltas")).expect("base64");
+        let deltas: Vec<silt_log::Delta> = postcard::from_bytes(&bytes).expect("postcard");
+        let empty = deltas.is_empty();
+        all.extend(deltas);
+        if empty || reply["total"].as_u64().is_none_or(|total| all.len() as u64 >= total) {
+            return all;
+        }
+    }
+}
+
+/// What the deltas did to the file at `path` of `thread`, in order: its
+/// content as created or set, and `text` for each text edit.
+/// Paths come from the creates alone, as the edits on a text base can't be
+/// applied without it.
+pub fn file_ops(deltas: &[silt_log::Delta], thread: silt_types::ThreadId, path: &str) -> Vec<String> {
+    use silt_log::Op;
+    let mut created = std::collections::HashMap::new();
+    for delta in deltas.iter().filter(|delta| delta.thread == thread || matches!(delta.author, silt_log::Author::Import)) {
+        if let Op::Create { parent, name, .. } = &delta.op {
+            created.insert(silt_crdt::InodeId(delta.span.first()), (*parent, name.clone()));
+        }
+    }
+    let path_of = |mut inode: silt_crdt::InodeId| {
+        let mut names = Vec::new();
+        loop {
+            let (parent, name) = created.get(&inode)?;
+            names.push(name.as_str());
+            match parent {
+                silt_crdt::Parent::Dir(dir) => inode = *dir,
+                _ => break,
+            }
+        }
+        names.reverse();
+        Some(names.join("/"))
+    };
+    let Some(inode) = created.keys().copied().filter(|inode| path_of(*inode).as_deref() == Some(path)).max() else {
+        return Vec::new();
+    };
+    deltas
+        .iter()
+        .filter(|delta| delta.thread == thread)
+        .filter_map(|delta| match &delta.op {
+            Op::Create { content, .. } if delta.span.first() == inode.0 => Some(format!("{content:?}")),
+            Op::SetContent { inode: of, content } if *of == inode => Some(format!("{content:?}")),
+            Op::Text { inode: of, .. } if *of == inode => Some("text".to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Text long enough to be recorded as a text base, not inserted
+/// (`silt_checkout::TEXT_BASE_MIN`), its lines naming `what`.
+pub fn long_text(what: &str) -> String {
+    (0..100).map(|line| format!("{what}, line {line:03}, long enough to be a base\n")).collect()
+}
+
+/// The hash a text base of `text` is stored under (ADR 0146).
+pub fn text_base(text: &str) -> silt_types::BlobHash {
+    silt_types::BlobHash(*blake3::hash(text.as_bytes()).as_bytes())
+}
+
+/// Whether the blob store in `silt_home` holds `hash`, raw or compressed.
+pub fn holds_blob(silt_home: &Path, hash: silt_types::BlobHash) -> bool {
+    let hex = hash.to_string();
+    let raw = silt_home.join("blobs").join(&hex[..2]).join(&hex[2..]);
+    raw.is_file() || raw.with_extension("zst").is_file()
+}
+
+/// How many blobs the blob store in `silt_home` holds.
+pub fn blob_count(silt_home: &Path) -> usize {
+    let Ok(dirs) = fs::read_dir(silt_home.join("blobs")) else {
+        return 0;
+    };
+    dirs.flatten()
+        .filter(|dir| dir.file_name().len() == 2)
+        .flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten())
+        .filter(|blob| !blob.file_name().to_string_lossy().starts_with('.'))
+        .count()
 }

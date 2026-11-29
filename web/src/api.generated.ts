@@ -286,7 +286,17 @@ checking: Array<string>,
 /**
  * Calls Auto refused that the agent asks the person to allow.
  */
-escalations: Array<EscalationAsked>, };
+escalations: Array<EscalationAsked>, 
+/**
+ * A prompt sent while it works joins the turn it runs, at its next
+ * step, rather than waiting for the turn to end.
+ */
+steers: boolean, 
+/**
+ * The person's steers on their way to the agent, until it takes them
+ * in.
+ */
+waiting_steers: Array<string>, };
 
 export type QuestionAsked = { id: number, message: string, fields: Array<QuestionFieldAsked>, };
 
@@ -1104,7 +1114,12 @@ damaged?: boolean,
 /**
  * The machine whose message named it, by its name.
  */
-from?: string | null, };
+from?: string | null, 
+/**
+ * It changed on the machine that held it before anything uploaded it,
+ * so no one has it (ADR 0146).
+ */
+not_kept?: boolean, };
 
 export type CutView = { 
 /**
@@ -1203,6 +1218,26 @@ judge: string | null,
  */
 ms: number | null, };
 
+export type RecordLimitView = { 
+/**
+ * The workspace it's in.
+ */
+workspace: string, 
+/**
+ * The workspace's own limit; `None` takes the default.
+ */
+workspace_mib: number | null, 
+/**
+ * The project's own, above the workspace's.
+ */
+project_mib: number | null, 
+/**
+ * What capture holds to.
+ */
+effective_mib: number, default_mib: number, };
+
+export type SetRecordLimit = { repo: string | null, workspace: string | null, mib: number | null, };
+
 export type ArtifactFile = { blob: string, size: number, media_type: string, };
 
 export type ArtifactListed = { thread: string, thread_title: string | null, repo: string, owner: string, 
@@ -1279,6 +1314,100 @@ plan_usage: boolean,
  * Fetching the ACP registry's list of agents.
  */
 agent_registry: boolean, };
+
+export type MemorySettings = { share: boolean, };
+
+export type CopilotMemoryView = { on: boolean, 
+/**
+ * `host/owner/name` of the clone's origin on GitHub; `None` for a
+ * project that isn't on GitHub, which Copilot Memory can't hold.
+ */
+repo: string | null, sent_ms: number | null, 
+/**
+ * Why the last send failed.
+ */
+error: string | null, 
+/**
+ * Memories changed since they were last sent.
+ */
+waiting: number, sending: boolean, };
+
+export type MemoryOverview = { everywhere: MemoryCount, projects: Array<MemoryProject>, };
+
+export type MemoryCount = { 
+/**
+ * Memories, each in a file of its own.
+ */
+memories: number, 
+/**
+ * Whole files: rules files and agents' summaries that are there.
+ */
+files: number, 
+/**
+ * The agents that wrote them, by id.
+ */
+agents: Array<string>, changed_ms: number | null, 
+/**
+ * Agents whose store there couldn't be read, by id.
+ */
+unread: Array<string>, };
+
+export type MemoryProject = { name: string, clone: string, count: MemoryCount, };
+
+export type MemoryView = { 
+/**
+ * The project's name, or `None` for everywhere.
+ */
+project: string | null, clone: string | null, stores: Array<MemoryStoreView>, 
+/**
+ * The project's rules files, which every agent of a kind reads.
+ */
+rules: Array<RulesFileView>, 
+/**
+ * Whether the project's memory goes to Copilot Memory too.
+ */
+copilot: CopilotMemoryView | null, };
+
+export type MemoryStoreView = { agent: string, 
+/**
+ * `memory`, a folder of memories; `rules`, a rules file; or `summary`,
+ * a summary the agent rebuilds from its sessions.
+ */
+kind: string, 
+/**
+ * Where it is, with `~` for the home folder.
+ */
+path: string, editable: boolean, entries: Array<MemoryEntryView>, 
+/**
+ * A whole-file store's text, when the file is there.
+ */
+text: string | null, error: string | null, };
+
+export type MemoryEntryView = { file: string, name: string, description: string, 
+/**
+ * `user`, `feedback`, `project` or `reference`, when the agent says.
+ */
+kind: string | null, body: string, 
+/**
+ * The whole file, frontmatter included, as an edit starts from.
+ */
+text: string, modified_ms: number | null, 
+/**
+ * The thread whose session wrote it, when Silt recorded that session.
+ */
+thread: MemoryThread | null, };
+
+export type MemoryThread = { id: string, title: string | null, };
+
+export type RulesFileView = { file: string, 
+/**
+ * The agents that read it, by id.
+ */
+readers: Array<string>, 
+/**
+ * Its text, when it's there.
+ */
+text: string | null, };
 
 export type NetworkView = { settings: NetworkSettings, 
 /**
@@ -1664,7 +1793,12 @@ agent: AgentStatus | null,
 /**
  * Which permission requests the daemon answers by itself.
  */
-preset: Preset, };
+preset: Preset, 
+/**
+ * The thread's own choice of Silt's sandbox for its next start; its
+ * workspace's rules when unset (ADR 0140).
+ */
+sandbox: SandboxChoice | null, };
 
 export type Mine = { pinned: boolean, snoozed_until: number | null, 
 /**
@@ -1711,11 +1845,29 @@ files: Array<MrFile>,
 /**
  * A walk-through for reviewers, and who wrote it (ADR 0025).
  */
-guide: MrGuide | null, };
+guide: MrGuide | null, 
+/**
+ * Files stored whole that both sides changed to different content:
+ * they can't be merged, so approving keeps the side the reviewer picks.
+ */
+binary_conflicts: Array<BinaryConflict>, };
 
 export type MrFile = { path: string, seen: boolean, };
 
 export type MrGuide = { text: string, by: string, };
+
+export type MrSide = "fork" | "target";
+
+export type BinaryConflict = { path: string, 
+/**
+ * Each side's size in bytes, or none when its blob isn't on the
+ * machine that answered.
+ */
+fork_size: number | null, target_size: number | null, 
+/**
+ * The side the merge kept, once the request is merged.
+ */
+kept: MrSide | null, };
 
 export type MrSummary = { id: string, fork: string, target: string, title: string, summary: string, 
 /**
@@ -1819,7 +1971,13 @@ server: string | null,
  * The workspace it's in on this machine, and why (ADR 0065); none from
  * a server.
  */
-workspace: string | null, workspace_why: string | null, };
+workspace: string | null, workspace_why: string | null, 
+/**
+ * Whether this machine's clone is a folder without git, recorded
+ * through a git directory of Silt's own, whose threads work in it
+ * (ADR 0147).
+ */
+no_git: boolean, };
 
 export type PromptAttachment = { name: string, mime: string, 
 /**
@@ -1832,7 +1990,11 @@ data: string,
  */
 upload: string | null, };
 
-export type Queued = { id: number, author: string, text: string, created_ms: number, };
+export type Queued = { id: number, author: string, text: string, created_ms: number, 
+/**
+ * The names of the files it goes with.
+ */
+files: Array<string>, };
 
 export type ReplyView = { id: string, by: string, time_ms: number, text: string, };
 
@@ -1959,7 +2121,13 @@ copy_to: string | null,
  * The workspace a new chat is in, by id; the default when unset
  * (ADR 0065).
  */
-workspace: string | null, };
+workspace: string | null, 
+/**
+ * The thread's own choice of Silt's sandbox, kept for its later runs;
+ * what it chose before, else its workspace's rules, when unset
+ * (ADR 0140).
+ */
+sandbox: SandboxChoice | null, };
 
 export type ChatSettings = { 
 /**
@@ -2113,7 +2281,12 @@ design_system?: string | null,
  * Who checks commands on Auto for an agent without an auto mode; the
  * thread's own agent when unset (ADR 0132).
  */
-auto_judge?: Judge | null, };
+auto_judge?: Judge | null, 
+/**
+ * Files over this many MiB are recorded by path and size, never read;
+ * 100 when unset (ADR 0146).
+ */
+record_limit_mib?: number | null, };
 
 export type AgentDefaults = { mode?: string | null, settings?: { [key in string]: string }, };
 
@@ -2270,6 +2443,8 @@ paths: { [key in string]: boolean }, gpu: boolean, docker: boolean, ssh_agent: b
  * The agent's own sandbox may run inside Silt's.
  */
 nested: boolean, };
+
+export type SandboxChoice = { on: boolean, network: Network, devices: Devices, gpu: boolean, docker: boolean, ssh_agent: boolean, };
 
 export type OrgPolicy = { org: string, server: string, policy: Policy, };
 

@@ -3,19 +3,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use silt_checkout::{Bridge, DiskAction, DiskContent, DiskEntry, DiskFile};
+use futures_util::{FutureExt as _, Stream, StreamExt as _};
+use silt_checkout::{Bridge, DiskAction, DiskContent, DiskEntry, DiskFile, TextBase};
 use silt_crdt::InodeId;
 use silt_git::{ListedFile, Repo};
-use silt_log::{Author, BaseText, ConvOp, Delta, GitOp, Hide, Op, ThreadState, ThreadView};
+use silt_log::{Author, Base, BaseText, ConvOp, Delta, GitOp, Hide, Op, ThreadState, ThreadView};
 use silt_proto::{Listing, Visibility};
 use silt_redact::Redactor;
 use silt_store::{CheckoutId, CheckoutRecord, SearchRow, SessionRead, SessionRecord, Store, ThreadRecord};
 use silt_sync::{ClientSync, Outcome};
 use silt_types::{ActorId, BlobHash, DeviceId, FamilyId, Frontier, GitOid, ThreadId};
+use silt_workspace::RecordLimit;
 use tokio::sync::{mpsc, oneshot};
-use tracing::warn;
+use tracing::{info, warn};
 
-use crate::disk::{self, RawFile};
+use crate::disk::{self, Body, Scan, Scanned};
 use crate::homes::Home;
 use crate::lifecycle::Lifecycle;
 use crate::load::{self, Loaded};
@@ -69,6 +71,10 @@ pub enum Event {
         settled: bool,
     },
     Tick,
+    /// Time to read the next files of a new thread's checkout (#333).
+    FirstCapture {
+        checkout: CheckoutId,
+    },
     /// A push's answer, from sync epoch `epoch`.
     Pushed {
         family: FamilyId,
@@ -76,6 +82,11 @@ pub enum Event {
         generation: Option<u64>,
         outcome: Outcome,
         error: Option<String>,
+    },
+    /// Whether a blob a checkout write waits for is now stored here.
+    BlobFetched {
+        hash: BlobHash,
+        result: Result<bool, String>,
     },
     Pulled {
         family: FamilyId,
@@ -158,8 +169,6 @@ pub enum CoreError {
     Bridge(#[from] silt_checkout::BridgeError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("could not watch the checkout")]
-    Watch(#[from] notify::Error),
     #[error("could not {doing} on the server")]
     Server {
         doing: &'static str,
@@ -291,6 +300,12 @@ pub struct Core {
     pub(crate) project_workspaces: HashMap<String, silt_workspace::WorkspaceId>,
     /// The workspace each family was made in.
     pub(crate) family_workspaces: HashMap<FamilyId, silt_workspace::WorkspaceId>,
+    /// Each project's settings on this machine, above its workspace's.
+    pub(crate) project_settings: silt_workspace::ProjectsSettings,
+    /// Whether the workspaces, which projects and families are in, and
+    /// projects' settings were read, as a hook's own core reads them only
+    /// when capture needs them.
+    pub(crate) workspace_choices_loaded: bool,
     /// Org policies as last fetched, by server and org.
     pub(crate) org_policies: HashMap<(String, String), silt_workspace::OrgPolicy>,
     /// The server the request being handled asks, for what belongs to no
@@ -338,8 +353,10 @@ pub struct Core {
     /// Blobs this daemon already sent the server, so a retried push doesn't
     /// send them again.
     pub(crate) uploaded: std::sync::Arc<std::sync::Mutex<HashSet<BlobHash>>>,
-    /// Large files a conversation names, sent after their deltas (ADR 0121).
+    /// Large files, sent after their deltas (ADR 0121).
     pub(crate) deferred: crate::sync::DeferredUploads,
+    /// Checkout writes waiting for a blob being fetched (ADR 0121).
+    pub(crate) fetches: crate::sync::BlobFetches,
     /// The blobs file pages showed, which their pages then read.
     pub(crate) media_files: crate::media::MediaFiles,
     pub(crate) registry_checked: bool,
@@ -391,6 +408,10 @@ pub struct Core {
     pub(crate) summary_folds: Mutex<HashMap<FamilyId, crate::views::FamilyFold>>,
     /// This person's state of each thread (ADR 0024).
     pub(crate) personal: crate::personal::Personal,
+    pub(crate) copilot_memory: crate::copilot_memory::CopilotMemory,
+    pub(crate) memory_threads: crate::memory_threads::MemoryThreads,
+    /// The servers that have answered a listing since the daemon started.
+    pub(crate) listed_from: HashSet<String>,
     /// The control channel to the server (ADR 0026).
     pub(crate) control: crate::control::Control,
     /// Files that vanished from each checkout, waiting a moment for the
@@ -405,6 +426,16 @@ pub struct Core {
     /// A listing of a checkout's whole worktree taken while the hook that
     /// will compare it loads, for that comparison to take.
     prelisted: Option<(CheckoutId, Prelisting)>,
+    /// Files a new thread's listing found to equal its import, which the
+    /// scan of that listing leaves out (#333).
+    listed_unchanged: Option<(CheckoutId, HashSet<String>)>,
+    /// New threads' files still to read once their agents started, a chunk
+    /// at a time (#333).
+    pub(crate) first_captures: HashMap<CheckoutId, std::collections::VecDeque<String>>,
+    /// The stat each of those was listed with (`None`: not there), for the
+    /// race rule: read as listed, it's the thread's base; changed since,
+    /// it's an edit.
+    pub(crate) as_listed: HashMap<CheckoutId, HashMap<String, Option<silt_os::FileStat>>>,
 }
 
 /// Pulled deltas whose search rows are written in one turn of the daemon.
@@ -420,19 +451,69 @@ const RENAME_WAIT: Duration = Duration::from_millis(1000);
 struct RenameWait {
     path: String,
     hash: BlobHash,
+    size: u64,
     at: Instant,
 }
 
-/// Reads git blobs for lazily imported files.
-pub(crate) struct RepoBases<'a>(pub(crate) &'a Repo);
+/// Reads the bases of files held by reference: git's objects for lazily
+/// imported files, and text bases from the blob store (ADR 0146).
+pub(crate) struct RepoBases<'a> {
+    repo: Option<&'a Repo>,
+    blobs: &'a silt_store::BlobStore,
+}
+
+impl<'a> RepoBases<'a> {
+    pub(crate) fn new(repo: &'a Repo, blobs: &'a silt_store::BlobStore) -> Self {
+        Self { repo: Some(repo), blobs }
+    }
+
+    pub(crate) fn maybe(repo: Option<&'a Repo>, blobs: &'a silt_store::BlobStore) -> Self {
+        Self { repo, blobs }
+    }
+}
 
 impl BaseText for RepoBases<'_> {
-    fn text(&mut self, oid: GitOid) -> Option<String> {
-        let bytes = self.0.blob(oid).ok()?;
+    fn text(&mut self, base: Base) -> Option<String> {
+        let bytes = match base {
+            Base::Git(oid) => self.repo?.blob(oid).ok()?,
+            Base::Blob(hash) => return String::from_utf8(self.blobs.read(hash).ok()?).ok(),
+        };
         if bytes.contains(&0) {
             return None;
         }
         String::from_utf8(bytes).ok()
+    }
+}
+
+/// What a checkout write puts on disk: bytes in hand, or a stored blob,
+/// cloned or read as it's written.
+enum WriteSource {
+    Bytes(Vec<u8>),
+    /// A blob of the store, cloned where it can be and else read raw,
+    /// however it's kept.
+    Stored(BlobHash),
+}
+
+impl WriteSource {
+    fn hash(&self) -> BlobHash {
+        match self {
+            Self::Bytes(bytes) => silt_store::BlobStore::hash(bytes),
+            Self::Stored(hash) => *hash,
+        }
+    }
+
+    fn write(
+        &self,
+        blobs: &silt_store::BlobStore,
+        root: &Path,
+        path: &str,
+        executable: bool,
+        unchanged: impl FnOnce(Option<BlobHash>) -> bool,
+    ) -> std::io::Result<Option<disk::Hashed>> {
+        match self {
+            Self::Bytes(bytes) => disk::replace(root, path, &mut bytes.as_slice(), executable, unchanged),
+            Self::Stored(hash) => disk::replace_from_blob(root, path, blobs, *hash, executable, unchanged),
+        }
     }
 }
 
@@ -447,10 +528,24 @@ impl Core {
         events: mpsc::UnboundedSender<Event>,
     ) -> Result<Self, CoreError> {
         let mut core = Self::open(store, actor, data_dir, events, true).await?;
+        let moving = core.store.clone();
+        tokio::spawn(async move {
+            match moving.move_in_file_states().await {
+                Ok(0) => {}
+                Ok(moved) => info!(moved, "moved files' states into the store"),
+                Err(error) => warn!(%error, "could not move files' states into the store; trying again at the next start"),
+            }
+        });
         // Before reading anything, as loading doesn't hold up other writers:
         // catching up afterwards takes in what they stored meanwhile.
         core.positions = core.store.positions().await?;
-        core.clones = core.store.clones().await?.into_iter().filter(|(_, path)| path.join(".git").exists()).collect();
+        core.clones = core
+            .store
+            .clones()
+            .await?
+            .into_iter()
+            .filter(|(_, path)| path.join(".git").exists() || silt_git::is_recorded_folder(path))
+            .collect();
         core.homes =
             core.store.family_homes().await?.into_iter().map(|(family, home)| (family, Home::from_stored(home))).collect();
         core.project_homes =
@@ -638,6 +733,8 @@ impl Core {
             workspaces: None,
             project_workspaces: HashMap::new(),
             family_workspaces: HashMap::new(),
+            project_settings: silt_workspace::ProjectsSettings::new(),
+            workspace_choices_loaded: false,
             org_policies: HashMap::new(),
             asked_server: None,
             scope: None,
@@ -662,6 +759,7 @@ impl Core {
             recoveries: Vec::new(),
             recovered: Vec::new(),
             uploaded: std::sync::Arc::default(),
+            fetches: crate::sync::BlobFetches::default(),
             deferred: Default::default(),
             media_files: Default::default(),
             registry_checked: false,
@@ -684,6 +782,9 @@ impl Core {
             judges: crate::judges::Judges::load(data_dir),
             summary_folds: Mutex::new(HashMap::new()),
             personal: crate::personal::Personal::default(),
+            copilot_memory: Default::default(),
+            memory_threads: Default::default(),
+            listed_from: HashSet::new(),
             control: crate::control::Control::default(),
             rename_waits: HashMap::new(),
             draining: HashSet::new(),
@@ -692,6 +793,9 @@ impl Core {
             watchers: Watchers::new(),
             themes_watch: None,
             prelisted: None,
+            listed_unchanged: None,
+            first_captures: HashMap::new(),
+            as_listed: HashMap::new(),
         };
         for thread in core.store.threads().await? {
             core.threads.insert(thread.id, thread);
@@ -1089,6 +1193,27 @@ impl Core {
                 let css = crate::theme::css(&self.data_dir, light, dark, text);
                 Response::ok(serde_json::json!({ "css": css, "mode": appearance.mode, "motion": motion }))
             }
+            Request::Memory => to_response(self.memory_overview().await),
+            Request::MemoryOf { clone } => to_response(self.memory_of(clone.as_deref()).await),
+            Request::SetMemory { clone, store, file, text } => {
+                to_response(self.set_memory(clone.as_deref(), &store, file.as_deref(), &text).map(|()| "saved"))
+            }
+            Request::ForgetMemory { clone, store, file } => {
+                to_response(self.forget_memory(clone.as_deref(), &store, &file).map(|()| "forgotten"))
+            }
+            Request::MoveMemory { clone, store, file, to } => {
+                to_response(self.move_memory(clone.as_deref(), &store, &file, to.as_deref()))
+            }
+            Request::SetCopilotMemory { clone, on } => to_response(self.set_copilot_memory(&clone, on)),
+            Request::SendCopilotMemory => Response::ok(self.send_copilot_memory()),
+            Request::MemorySettings => {
+                Response::ok(crate::protocol::MemorySettings { share: silt_agents::memory::sharing(&self.data_dir) })
+            }
+            Request::SetMemorySettings { settings } => to_response(
+                silt_agents::memory::set_sharing(&self.data_dir, settings.share)
+                    .map(|()| "saved")
+                    .map_err(|error| CoreError::Invalid(format!("couldn't save memory.json: {error}"))),
+            ),
             Request::NetworkSettings => to_response(crate::network::view(&self.data_dir)),
             Request::SetNetworkSettings { settings } => {
                 to_response(crate::network::save(&self.data_dir, settings).map(|()| "saved"))
@@ -1426,7 +1551,7 @@ impl Core {
             Request::MrShow { mr, hide_git, hide_others } => {
                 to_response(self.mr_show(&mr, Hide { git: hide_git, others: hide_others }))
             }
-            Request::MrApprove { mr } => to_response(self.mr_approve(&mr).await),
+            Request::MrApprove { mr, keep } => to_response(self.mr_approve(&mr, &keep).await),
             Request::MrDecline { mr, reason } => to_response(self.mr_decline(&mr, reason).await),
             Request::MrRequestChanges { mr, reason } => to_response(self.mr_request_changes(&mr, reason).await),
             Request::MrSeen { mr, path, seen } => to_response(self.mark_seen(&mr, &path, seen).await),
@@ -1584,6 +1709,12 @@ impl Core {
             Request::Subfolders { dir } => return answer_later(reply, Ok(crate::projects::subfolders(dir))),
             Request::CloneProject { url, path } => return answer_later(reply, self.clone_project(&url, &path)),
             Request::ProjectHome { repo, home } => to_response(self.set_project_home(&repo, &home).await),
+            Request::RecordLimit { repo } => to_response(Ok::<_, CoreError>(self.record_limit_view(repo.as_deref()))),
+            Request::SetRecordLimit(set) => to_response(match (set.repo, set.workspace) {
+                (Some(repo), _) => self.set_project_record_limit(&repo, set.mib),
+                (None, Some(workspace)) => self.set_workspace_record_limit(&workspace, set.mib),
+                (None, None) => Err(CoreError::Invalid("say which project or workspace".into())),
+            }),
             Request::Workspaces => to_response(Ok::<_, CoreError>(self.workspaces_view())),
             Request::RunRules { thread, cwd, agent, args } => {
                 to_response(self.run_rules_here(thread.as_deref(), cwd.as_deref(), &agent, &args).await)
@@ -1609,10 +1740,17 @@ impl Core {
                 Ok(thread) => to_response(self.set_preset(thread, preset).await),
                 Err(error) => Response::error(error),
             },
-            Request::AcpSteer { thread, text } => match self.find_thread(&thread) {
-                Ok(thread) => to_response(self.acp_steer(thread, &text).await),
+            Request::AgentSandbox { thread, sandbox } => match self.find_thread(&thread) {
+                Ok(thread) => to_response(self.set_sandbox(thread, sandbox).await),
                 Err(error) => Response::error(error),
             },
+            Request::AcpSteer { thread, text, attachments } => {
+                let steer = match (self.find_thread(&thread), crate::acp::decode(attachments, &self.data_dir)) {
+                    (Ok(thread), Ok(files)) => self.acp_steer(thread, &text, files).await,
+                    (Err(error), _) | (_, Err(error)) => Err(error),
+                };
+                to_response(steer)
+            }
             Request::Queue { thread } => match self.find_thread(&thread) {
                 Ok(thread) => to_response(self.queue(thread).await),
                 Err(error) => Response::error(error),
@@ -1680,6 +1818,8 @@ impl Core {
         self.drive_sync();
         self.lan.tick();
         if self.resident {
+            self.drive_memory_threads().await;
+            self.drive_copilot_memory();
             self.updates.check_if_due();
             crate::plugins::updates::check_if_due(&self.data_dir);
         }
@@ -1706,17 +1846,25 @@ impl Core {
                 warn!(%error, session = id, "could not read the session transcript");
             }
         }
-        for checkout in self.checkouts.values().filter(|checkout| {
-            checkout._watched.as_ref().is_some_and(Watched::needs_rescan)
-                && !self.left_alone(&checkout.record)
-                && !self.recorded_elsewhere(checkout.record.thread)
-        }) {
-            let _ = self.events.send(Event::Changed {
-                checkout: checkout.record.id,
-                paths: vec![checkout.record.path.clone()],
-                noticed: Instant::now(),
-                settled: false,
-            });
+        let watched: Vec<CheckoutId> = self
+            .checkouts
+            .values()
+            .filter(|checkout| !self.left_alone(&checkout.record) && !self.recorded_elsewhere(checkout.record.thread))
+            .map(|checkout| checkout.record.id)
+            .collect();
+        let now = Instant::now();
+        for id in watched {
+            let Some(checkout) = self.checkouts.get_mut(&id) else {
+                continue;
+            };
+            if checkout._watched.as_mut().is_some_and(|watched| watched.rescan_due(now)) {
+                let _ = self.events.send(Event::Changed {
+                    checkout: id,
+                    paths: vec![checkout.record.path.clone()],
+                    noticed: now,
+                    settled: false,
+                });
+            }
         }
         self.keep_memory().await;
     }
@@ -1737,7 +1885,13 @@ impl Core {
     /// [`Self::take_in_what_changed_meanwhile`] takes it in.
     /// A managed checkout is the thread's alone, so it's always recorded.
     pub(crate) fn left_alone(&self, checkout: &CheckoutRecord) -> bool {
-        !checkout.managed && !self.agent_at_work(checkout.thread)
+        !checkout.managed && !self.agent_at_work(checkout.thread) && !self.is_memory_thread(checkout.thread)
+    }
+
+    /// Whether `thread` holds a person's memory, whose folder records
+    /// whoever changes it, agent or not (ADR 0137).
+    pub(crate) fn is_memory_thread(&self, thread: ThreadId) -> bool {
+        self.threads.get(&thread).is_some_and(|record| silt_types::is_memory(&record.repo))
     }
 
     /// Whether an agent works in the thread: running, starting, or awaited.
@@ -1792,12 +1946,9 @@ impl Core {
             return;
         }
         let bus = self.bus.clone();
-        match self.watchers.watch(&dir, move |_| {
+        self.themes_watch = Some(self.watchers.watch(&dir, move |_| {
             let _ = bus.send(crate::protocol::BusEvent::Appearance);
-        }) {
-            Ok(watched) => self.themes_watch = Some(watched),
-            Err(error) => warn!("not watching {}: {error}", dir.display()),
-        }
+        }));
     }
 
     pub(crate) fn start_checkout(
@@ -1813,7 +1964,7 @@ impl Core {
         let events = self.events.clone();
         let watched = self.watchers.watch(&path, move |paths| {
             let _ = events.send(Event::Changed { checkout: id, paths, noticed: Instant::now(), settled: false });
-        })?;
+        });
         self.checkouts.get_mut(&id).expect("just held")._watched = Some(watched);
         Ok(())
     }
@@ -1850,7 +2001,7 @@ impl Core {
     /// other than by a commit, the edits recorded as the person's since
     /// then are git's, as a `git pull` run by hand between turns makes
     /// (ADR 0069). A tool call that ran git is the tool's (`note_git`).
-    async fn note_git_since(&mut self, checkout_id: CheckoutId) -> Result<(), CoreError> {
+    pub(crate) async fn note_git_since(&mut self, checkout_id: CheckoutId) -> Result<(), CoreError> {
         let checkout = self.checkout(checkout_id)?;
         let (family_id, thread, now) = (checkout.family, checkout.record.thread, checkout.repo.git_state());
         let Some(family) = self.families.get(&family_id) else {
@@ -1880,6 +2031,15 @@ impl Core {
 
     /// Records changes under `paths` (absolute; directories are scanned).
     pub(crate) async fn ingest_paths(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
+        let mut planned = self.plan_ingest(checkout_id, paths).await?;
+        self.leave_to_first_capture(checkout_id, &mut planned.worklist);
+        self.ingest_planned(checkout_id, planned).await
+    }
+
+    /// What [`Self::ingest_paths`] must read under `paths`, found without
+    /// reading any file but those moved.
+    pub(crate) async fn plan_ingest(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<Planned, CoreError> {
+        let limit = self.checkout_record_limit(checkout_id).await?;
         let checkout = self.checkout(checkout_id)?;
         let root = checkout.record.path.clone();
         if paths.iter().any(|path| path.file_name() == Some(".gitattributes".as_ref())) {
@@ -1902,23 +2062,44 @@ impl Core {
                 Probe::Gone(relative)
             });
         }
-        let checkout = self.checkout(checkout_id)?;
         let whole = probes.iter().any(|probe| matches!(probe, Probe::Root(_)));
+        let unchanged = self.listed_unchanged.take_if(|(listed, _)| *listed == checkout_id && whole).map(|(_, paths)| paths);
+        let checkout = self.checkout(checkout_id)?;
         let view = self.families.get(&checkout.family).filter(|_| whole).map(|family| family.thread_view(checkout.record.thread));
         let family_paths = view.as_ref().map(ThreadView::paths).unwrap_or_default();
+        let modes_count = checkout.repo.tracks_file_mode();
         let is_dir = |path: &str| {
             let kind = view.as_ref().zip(family_paths.get(path)).and_then(|(view, inode)| view.tree().kind(*inode));
             kind == Some(silt_crdt::InodeKind::Dir)
         };
         let (entries, now) = (checkout.bridge.entries(), now_ms());
-        // A file of the same size and modification time as recorded is
-        // unchanged, as `ingest_file` would find; left out here, by the stat
+        // Left unread under a limit raised since, so read now (ADR 0146).
+        // Asking the family loads the file's state, and most unread entries
+        // are files listed as matching their import, so only those that
+        // were ever over a limit are asked about.
+        let newly_under: HashSet<&str> = self
+            .families
+            .get(&checkout.family)
+            .map(|family| {
+                entries
+                    .iter()
+                    .filter(|(_, entry)| entry.hash.is_none() && RecordLimit::MIN.exceeded_by(entry.size))
+                    .filter(|(_, entry)| !limit.exceeded_by(entry.size) && family.is_unrecorded(entry.inode))
+                    .map(|(path, _)| path.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // A file of the same size, modification time and mode as recorded is
+        // unchanged, as `ingest_files` would find; left out here, by the stat
         // git's listing took, so comparing a whole checkout doesn't take each
         // file in turn. Only a match is trusted, to leave a file out.
         let mut recorded = Recorded::new(entries);
         let maybe_changed = |file: &ListedFile| {
-            !matches!((recorded.get(&file.path), file.stat), (Some(entry), Some((size, mtime_ns)))
-                if entry.size == size && entry.mtime_ns == mtime_ns && settled(mtime_ns, now))
+            newly_under.contains(file.path.as_str())
+                || (!unchanged.as_ref().is_some_and(|unchanged| unchanged.contains(&file.path))
+                    && !matches!((recorded.get(&file.path), file.stat), (Some(entry), Some(stat))
+                        if entry.size == stat.size && entry.mtime_ns == stat.mtime_ns && settled(stat.mtime_ns, now)
+                            && (entry.executable == file.executable || !modes_count)))
         };
         let thread_paths = family_paths.keys().map(String::as_str);
         let Candidates { paths, listed } = candidates(probes, entries.keys(), thread_paths, is_dir, maybe_changed);
@@ -1936,19 +2117,16 @@ impl Core {
         for path in self.ingest_renames(checkout_id, &worklist, &listed).await? {
             worklist.retain(|candidate| *candidate != path);
         }
+        Ok(Planned { worklist, ignores_changed })
+    }
+
+    /// Reads and records what [`Self::plan_ingest`] found.
+    pub(crate) async fn ingest_planned(&mut self, checkout_id: CheckoutId, planned: Planned) -> Result<(), CoreError> {
+        let Planned { mut worklist, ignores_changed } = planned;
         let mut rounds = 0;
         while !worklist.is_empty() && rounds < 8 {
             rounds += 1;
-            let mut retry = Vec::new();
-            for path in std::mem::take(&mut worklist) {
-                // One file that can't be recorded must not keep the rest
-                // of the batch from being recorded.
-                match self.ingest_file(checkout_id, &path).await {
-                    Ok(again) => retry.extend(again),
-                    Err(error) => warn!(%error, path, "could not record a change to a file"),
-                }
-                self.answer_views().await;
-            }
+            let retry = self.ingest_files(checkout_id, std::mem::take(&mut worklist)).await;
             worklist = self.trackable(checkout_id, retry, &HashSet::new())?;
         }
         if ignores_changed {
@@ -1968,49 +2146,88 @@ impl Core {
         paths: &[String],
         listed: &HashSet<String>,
     ) -> Result<Vec<String>, CoreError> {
+        let limit = self.checkout_record_limit(checkout_id).await?;
         let root = self.checkout(checkout_id)?.record.path.clone();
-        let mut vanished: BTreeMap<BlobHash, Vec<String>> = BTreeMap::new();
+        let mut vanished: BTreeMap<(BlobHash, u64), Vec<String>> = BTreeMap::new();
         let mut unrecorded = Vec::new();
         let entries = self.checkout(checkout_id)?.bridge.entries();
         for path in paths {
-            // An unreadable file is left to `ingest_file`, which reports it.
+            // An unreadable file is left to `ingest_files`, which reports it.
             match entries.get(path) {
-                Some(entry) if !listed.contains(path) && matches!(disk::is_file(&root, path), Ok(false)) => {
-                    vanished.entry(entry.hash).or_default().push(path.clone());
+                // A file never read can't be recognised elsewhere.
+                Some(DiskEntry { hash: Some(hash), size, .. })
+                    if !listed.contains(path) && matches!(disk::is_file(&root, path), Ok(false)) =>
+                {
+                    vanished.entry((*hash, *size)).or_default().push(path.clone());
                 }
                 Some(_) => {}
-                None => unrecorded.push(path),
+                None => unrecorded.push(path.clone()),
             }
         }
         let waiting = self.rename_waits.entry(checkout_id).or_default();
         waiting.retain(|wait| wait.at.elapsed() < RENAME_WAIT * 4);
-        // Reading every new file only pays when a file went.
+        // Reading new files only pays when a file went, and only those of a
+        // size that went.
         if vanished.is_empty() && waiting.is_empty() {
             return Ok(Vec::new());
         }
-        let appeared: Vec<_> =
-            unrecorded.into_iter().filter_map(|path| Some((path, disk::read(&root, path).ok().flatten()?))).collect();
+        let sizes: Arc<HashSet<u64>> =
+            Arc::new(vanished.keys().map(|(_, size)| *size).chain(waiting.iter().map(|wait| wait.size)).collect());
+        let hashing = unrecorded.into_iter().map(|path| {
+            let (root, sizes) = (root.clone(), sizes.clone());
+            move || {
+                let (size, ..) = disk::stat(&root, &path).ok().flatten().filter(|(size, ..)| !limit.exceeded_by(*size))?;
+                let (hash, size) = disk::hash(&root, &path).ok().flatten().filter(|_| sizes.contains(&size))?;
+                Some((path, hash, size))
+            }
+        });
+        let mut hashed = on_blocking_threads(hashing);
+        let mut appeared = Vec::new();
+        while let Some(found) = self.answering_views_for(hashed.next()).await {
+            appeared.extend(found.ok().flatten());
+        }
         let mut handled = Vec::new();
-        for (to, raw) in appeared {
-            let from = match vanished.get_mut(&raw.hash).and_then(Vec::pop) {
+        for (to, hash, size) in appeared {
+            let from = match vanished.get_mut(&(hash, size)).and_then(Vec::pop) {
                 Some(from) => from,
                 None => {
                     let waiting = self.rename_waits.entry(checkout_id).or_default();
-                    let Some(index) = waiting.iter().position(|wait| wait.hash == raw.hash) else {
+                    let Some(index) = waiting.iter().position(|wait| wait.hash == hash && wait.size == size) else {
                         continue;
                     };
                     waiting.remove(index).path
                 }
             };
             let from = &from;
-            let disk_file = self.disk_file(checkout_id, to, raw).await?;
+            let (scan_root, scan_path, blobs) = (root.clone(), to.clone(), self.store.blobs().clone());
+            let scanned = self.answering_views(tokio::task::spawn_blocking(move || {
+                disk::scan(&scan_root, &scan_path, None, None, limit, &blobs)
+            }));
+            // Changed again since it was hashed: recorded as a delete and a
+            // new file instead, by `ingest_files`.
+            let Ok(Ok(Scan::Found(scanned))) = scanned.await else {
+                continue;
+            };
+            if scanned.hash != hash {
+                continue;
+            }
+            let to = &to;
+            let disk_file = self.disk_file(checkout_id, to, scanned).await?;
             let author = self.author_for(checkout_id);
             let family_id = self.checkout(checkout_id)?.family;
             let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
             let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
             // A move that can't be recorded is recorded as a delete and a
-            // new file instead, by `ingest_file`.
-            let renamed = checkout.bridge.rename(family, &mut RepoBases(&checkout.repo), from, to, &disk_file, &author, now_ms());
+            // new file instead, by `ingest_files`.
+            let renamed = checkout.bridge.rename(
+                family,
+                &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+                from,
+                to,
+                &disk_file,
+                &author,
+                now_ms(),
+            );
             let ingested = match renamed {
                 Ok(Some(ingested)) => ingested,
                 Ok(None) => continue,
@@ -2019,9 +2236,7 @@ impl Core {
                     continue;
                 }
             };
-            self.persist(family_id, &ingested.deltas).await?;
-            self.persist_entry(checkout_id, from).await?;
-            self.persist_entry(checkout_id, to).await?;
+            self.persist_captured(family_id, checkout_id, &ingested.deltas, &[from.clone(), to.clone()]).await?;
             self.touched(&author, to).await?;
             self.propagate(checkout_id, &ingested.deltas).await?;
             handled.extend([from.clone(), to.clone()]);
@@ -2039,11 +2254,11 @@ impl Core {
         &mut self,
         checkout_id: CheckoutId,
         root: &Path,
-        vanished: impl Iterator<Item = (BlobHash, Vec<String>)>,
+        vanished: impl Iterator<Item = ((BlobHash, u64), Vec<String>)>,
     ) -> Vec<String> {
         let waiting = self.rename_waits.entry(checkout_id).or_default();
         let mut held = Vec::new();
-        for (hash, paths) in vanished {
+        for ((hash, size), paths) in vanished {
             for path in paths {
                 match waiting.iter().position(|wait| wait.path == path) {
                     Some(index) if waiting[index].at.elapsed() >= RENAME_WAIT => {
@@ -2051,7 +2266,7 @@ impl Core {
                     }
                     Some(_) => held.push(path),
                     None => {
-                        waiting.push(RenameWait { path: path.clone(), hash, at: Instant::now() });
+                        waiting.push(RenameWait { path: path.clone(), hash, size, at: Instant::now() });
                         held.push(path);
                     }
                 }
@@ -2071,7 +2286,14 @@ impl Core {
     /// large worktree and looking at each file takes long, longer on Windows
     /// or a drive WSL reaches through Windows. The core answers pages' views
     /// meanwhile, and the walks the checkout keeps go with the listing.
-    async fn files_under(&mut self, checkout: CheckoutId, relative: &str) -> Result<Vec<ListedFile>, CoreError> {
+    /// Leaves a new checkout's `listing` for its first scan, which takes the
+    /// `unchanged` files in it as recorded.
+    pub(crate) fn listed_first(&mut self, checkout: CheckoutId, listing: Vec<ListedFile>, unchanged: HashSet<String>) {
+        self.prelisted = Some((checkout, std::thread::spawn(move || Ok(listing))));
+        self.listed_unchanged = Some((checkout, unchanged));
+    }
+
+    pub(crate) async fn files_under(&mut self, checkout: CheckoutId, relative: &str) -> Result<Vec<ListedFile>, CoreError> {
         let prelisted = self.prelisted.take_if(|(listed, _)| *listed == checkout && relative.is_empty());
         if let Some(Ok(files)) = prelisted.map(|(_, listing)| listing.join()) {
             return Ok(files?);
@@ -2104,7 +2326,12 @@ impl Core {
 
     /// Waits for `work`, answering pages' views meanwhile.
     pub(crate) async fn answering_views<T>(&mut self, work: tokio::task::JoinHandle<T>) -> Result<T, tokio::task::JoinError> {
-        let mut work = work;
+        self.answering_views_for(work).await
+    }
+
+    /// [`Self::answering_views`] for any future that doesn't hold the core.
+    pub(crate) async fn answering_views_for<F: Future>(&mut self, work: F) -> F::Output {
+        let mut work = std::pin::pin!(work);
         loop {
             tokio::select! {
                 biased;
@@ -2118,47 +2345,214 @@ impl Core {
         }
     }
 
-    /// Records one file's disk state. Returns paths that changed again
-    /// meanwhile and need another pass.
-    pub(crate) async fn ingest_file(&mut self, checkout_id: CheckoutId, path: &str) -> Result<Vec<String>, CoreError> {
-        let root = self.checkout(checkout_id)?.record.path.clone();
-        let entry = self.checkout(checkout_id)?.bridge.entries().get(path).cloned();
-        // Same size and modification time as recorded: unchanged, without
-        // reading and hashing it, which a rescan would do for every file.
-        if let (Some(entry), Ok(Some((size, mtime_ns, _)))) = (&entry, disk::stat(&root, path))
-            && entry.size == size
-            && entry.mtime_ns == mtime_ns
-            && settled(mtime_ns, now_ms())
-        {
-            return Ok(Vec::new());
+    /// Records the disk state of `paths`. They are read, hashed and stored on
+    /// blocking threads, a few at a time, while the core applies what was
+    /// read in batches, each stored in one transaction, and answers pages'
+    /// views while it waits (ADR 0128). Returns paths that changed again
+    /// meanwhile and need another pass. One file that can't be recorded
+    /// doesn't keep the rest from being recorded.
+    pub(crate) async fn ingest_files(&mut self, checkout_id: CheckoutId, paths: Vec<String>) -> Vec<String> {
+        let Ok(limit) = self.checkout_record_limit(checkout_id).await else {
+            return Vec::new();
+        };
+        let Ok(checkout) = self.checkout(checkout_id) else {
+            return Vec::new();
+        };
+        let (root, entries, blobs) = (checkout.record.path.clone(), checkout.bridge.entries(), self.store.blobs().clone());
+        // A file the thread still has as git has it is compared with git's
+        // blob, so an unchanged one that isn't text isn't stored again.
+        let view = self.families.get(&checkout.family).map(|family| (family.thread_view(checkout.record.thread), family));
+        let recorded_as = |path: &str| {
+            let (view, family) = view.as_ref()?;
+            family.file(*view.paths().get(path)?)
+        };
+        let modes_count = checkout.repo.tracks_file_mode();
+        let looking = paths.into_iter().map(|path| {
+            let recorded = recorded_as(&path);
+            let git = match recorded {
+                Some(silt_log::FileView::GitText(oid)) => Some(oid),
+                _ => None,
+            };
+            let unread = matches!(recorded, Some(silt_log::FileView::Unrecorded { .. }));
+            let (root, blobs, entry) = (root.clone(), blobs.clone(), entries.get(&path).cloned());
+            move || {
+                let scan = look(&root, &path, entry.as_ref(), Looking { modes_count, git, unread, limit }, &blobs);
+                (path, entry, scan)
+            }
+        });
+        let mut scans = on_blocking_threads(looking.collect::<Vec<_>>());
+        let (mut batch, mut again) = (Captured::default(), Vec::new());
+        loop {
+            let next = match scans.next().now_or_never() {
+                Some(next) => next,
+                // What's read so far is stored before waiting, so a view
+                // answered meanwhile sees only what's stored.
+                None => {
+                    again.extend(self.flush(checkout_id, &mut batch).await);
+                    self.answering_views_for(scans.next()).await
+                }
+            };
+            let Some(joined) = next else {
+                break;
+            };
+            let (path, entry, scan) = match joined {
+                Ok(scanned) => scanned,
+                Err(error) => {
+                    warn!(%error, "could not read a file to record it");
+                    continue;
+                }
+            };
+            let staged = match scan {
+                Ok((scan, stored)) => self.stage(checkout_id, &path, entry, scan, stored, &mut batch).await,
+                Err(error) => Err(error.into()),
+            };
+            if let Err(error) = staged {
+                warn!(%error, path, "could not record a change to a file");
+            }
+            if batch.is_full() {
+                again.extend(self.flush(checkout_id, &mut batch).await);
+                self.answer_views().await;
+            }
         }
-        let raw = disk::read(&root, path)?;
-        let entry_hash = entry.map(|entry| entry.hash);
-        let family_id = self.checkout(checkout_id)?.family;
-        let thread = self.checkout(checkout_id)?.record.thread;
+        again.extend(self.flush(checkout_id, &mut batch).await);
+        again
+    }
+
+    /// Applies what was read of one file to the family in memory, adding the
+    /// deltas to `batch` for [`Self::flush`] to store. `stored` is the text
+    /// base already stored as the file was read.
+    async fn stage(
+        &mut self,
+        checkout_id: CheckoutId,
+        path: &str,
+        entry: Option<DiskEntry>,
+        scan: Scan,
+        stored: Option<BlobHash>,
+        batch: &mut Captured,
+    ) -> Result<(), CoreError> {
+        let checkout = self.checkout(checkout_id)?;
+        // Written or recorded since it was read, by an earlier file's
+        // writes: read again rather than take what was read for current.
+        if checkout.bridge.entries().get(path) != entry.as_ref() {
+            batch.again.push(path.to_owned());
+            return Ok(());
+        }
+        let (family_id, thread) = (checkout.family, checkout.record.thread);
         let in_family =
             || self.families.get(&family_id).is_some_and(|family| family.thread_view(thread).paths().contains_key(path));
-        match (&raw, entry_hash) {
-            (Some(raw), Some(hash)) if raw.hash == hash => return Ok(Vec::new()),
-            (None, None) if !in_family() => return Ok(Vec::new()),
-            _ => {}
-        }
-        let disk_file = match raw {
-            Some(raw) => Some(self.disk_file(checkout_id, path, raw).await?),
-            None => None,
+        let mut found = None;
+        let disk_file = match scan {
+            Scan::Known { size, mtime_ns } => {
+                let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
+                if checkout.bridge.refresh(path, size, mtime_ns) {
+                    batch.paths.push(path.to_owned());
+                }
+                return Ok(());
+            }
+            Scan::Absent if entry.is_none() && !in_family() => return Ok(()),
+            Scan::Absent => None,
+            Scan::Found(scanned) => {
+                batch.bytes += match &scanned.body {
+                    Body::Text(text) => text.len(),
+                    Body::Stored | Body::Git(_) => 0,
+                };
+                found = Some(silt_store::FolderFile {
+                    stat: scanned.stat,
+                    hash: Some(scanned.hash),
+                    oid: match scanned.body {
+                        Body::Git(oid) => Some(oid),
+                        Body::Text(_) | Body::Stored => None,
+                    },
+                    observed_ns: scanned.observed_ns,
+                });
+                Some(self.disk_file(checkout_id, path, scanned).await?)
+            }
+            Scan::Unrecorded { size, mtime_ns, executable } => {
+                Some(self.unrecorded_file(checkout_id, path, entry.as_ref(), size, mtime_ns, executable)?)
+            }
         };
-        let author = self.author_for(checkout_id);
+        let author = match self.as_first_listed(checkout_id, path, found.map(|found| found.stat)) {
+            Some(author) => author,
+            None => self.author_for(checkout_id),
+        };
         let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
         let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
-        let ingested = checkout.bridge.ingest(family, &mut RepoBases(&checkout.repo), path, disk_file, &author, now_ms())?;
-        self.persist(family_id, &ingested.deltas).await?;
-        self.persist_entry(checkout_id, path).await?;
+        let ingested = checkout.bridge.ingest(
+            family,
+            &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+            path,
+            disk_file,
+            &author,
+            now_ms(),
+        )?;
         if !ingested.deltas.is_empty() {
-            self.touched(&author, path).await?;
+            batch.touched.push(path.to_owned());
         }
-        let again = self.perform(checkout_id, ingested.actions).await?;
-        self.propagate(checkout_id, &ingested.deltas).await?;
-        Ok(again)
+        batch.paths.push(path.to_owned());
+        batch.found.extend(found.map(|found| (path.to_owned(), found)));
+        batch.deltas.extend(ingested.deltas);
+        batch.actions.extend(ingested.actions);
+        batch.bases.extend(ingested.bases.into_iter().filter(|base| Some(base.hash) != stored));
+        Ok(())
+    }
+
+    /// Stores what `batch` staged, in one transaction, then does what follows
+    /// from it. Returns paths that changed again meanwhile.
+    async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
+        let Captured { deltas, actions, paths, touched, again, found, bases, .. } = std::mem::take(batch);
+        if paths.is_empty() {
+            return again;
+        }
+        let flushed: Result<Vec<String>, CoreError> = async {
+            let family_id = self.checkout(checkout_id)?.family;
+            self.store_bases(bases).await?;
+            self.persist_captured(family_id, checkout_id, &deltas, &paths).await?;
+            let folder = &self.checkout(checkout_id)?.record.path;
+            let found: Vec<_> = found.iter().map(|(path, file)| (path.as_str(), *file)).collect();
+            if let Err(error) = self.store.put_folder_files(folder, &found).await {
+                warn!(%error, "could not keep what capture found in the folder");
+            }
+            let author = self.author_for(checkout_id);
+            for path in &touched {
+                self.touched(&author, path).await?;
+            }
+            let again = self.perform(checkout_id, actions).await?;
+            self.propagate(checkout_id, &deltas).await?;
+            Ok(again)
+        }
+        .await;
+        match flushed {
+            Ok(more) => again.into_iter().chain(more).collect(),
+            Err(error) => {
+                warn!(%error, files = paths.len(), "could not record changes to files");
+                again
+            }
+        }
+    }
+
+    /// Stores the text bases a batch's deltas name, before the deltas, so
+    /// no stored delta names a base this machine lacks. Most were stored as
+    /// their files were read; those, and a base found again, as by a second
+    /// thread in the same folder, are only kept fresh, so a sweep running
+    /// meanwhile leaves them.
+    async fn store_bases(&self, bases: Vec<TextBase>) -> Result<(), CoreError> {
+        let texts = bases.into_iter().map(|base| base.text.into_bytes()).collect();
+        Ok(self.store.blobs().put_all(texts).await?)
+    }
+
+    /// Stores `deltas` recorded from the checkout's files with its records
+    /// of `paths`, in one transaction (see [`Self::persist`]).
+    async fn persist_captured(
+        &mut self,
+        family_id: FamilyId,
+        checkout_id: CheckoutId,
+        deltas: &[Delta],
+        paths: &[String],
+    ) -> Result<(), CoreError> {
+        let entries = self.checkout(checkout_id)?.bridge.entries();
+        let files: Vec<_> = paths.iter().map(|path| (path.as_str(), entries.get(path).map(stored_entry))).collect();
+        let written = self.store.append_captured(family_id, deltas, checkout_id, &files).await;
+        self.persisted(family_id, deltas, written).await
     }
 
     /// Notes a file an agent of this thread edited, for its peers to hear of
@@ -2172,28 +2566,62 @@ impl Core {
         Ok(())
     }
 
-    async fn disk_file(&self, checkout: CheckoutId, path: &str, raw: RawFile) -> Result<DiskFile, CoreError> {
-        let content = if raw.is_text() {
-            let clean = self.checkout(checkout)?.repo.filters()?.to_git(path, &raw.bytes)?;
-            match String::from_utf8(clean) {
-                Ok(text) => DiskContent::Text(text),
-                Err(error) => DiskContent::Blob(self.store.blobs().put(error.as_bytes()).await?),
+    async fn disk_file(&self, checkout: CheckoutId, path: &str, scanned: Scanned) -> Result<DiskFile, CoreError> {
+        let content = match &scanned.body {
+            Body::Text(bytes) => {
+                let clean = self.checkout(checkout)?.repo.filters()?.to_git(path, bytes)?;
+                match String::from_utf8(clean) {
+                    Ok(text) => DiskContent::Text(text),
+                    Err(error) => DiskContent::Blob(self.store.blobs().put(error.as_bytes()).await?),
+                }
             }
-        } else {
-            DiskContent::Blob(self.store.blobs().put(&raw.bytes).await?)
+            Body::Stored => DiskContent::Blob(scanned.hash),
+            Body::Git(oid) => DiskContent::GitBlob(*oid),
         };
+        let executable = self.executable(checkout, path, scanned.executable)?;
+        Ok(DiskFile { content, executable, hash: Some(scanned.hash), size: scanned.size, mtime_ns: scanned.mtime_ns })
+    }
+
+    /// Whether the file at `path`, found `executable` on disk, is.
+    fn executable(&self, checkout: CheckoutId, path: &str, executable: bool) -> Result<bool, CoreError> {
         let checkout = self.checkout(checkout)?;
-        let executable = if checkout.repo.tracks_file_mode() {
-            raw.executable
-        } else {
-            // The filesystem can't keep the bit, so what the thread says
-            // stands.
-            self.families.get(&checkout.family).is_some_and(|family| {
-                let view = family.thread_view(checkout.record.thread);
-                view.paths().get(path).is_some_and(|inode| view.is_executable(*inode))
-            })
+        if checkout.repo.tracks_file_mode() {
+            return Ok(executable);
+        }
+        // The filesystem can't keep the bit, so what the thread says stands.
+        Ok(self.families.get(&checkout.family).is_some_and(|family| {
+            let view = family.thread_view(checkout.record.thread);
+            view.paths().get(path).is_some_and(|inode| view.is_executable(*inode))
+        }))
+    }
+
+    /// A file over the record limit, as its stat has it (ADR 0146). One the
+    /// thread has as git has it, never recorded here and the size of git's
+    /// blob, is taken to be git's: reading it to tell is what the limit
+    /// spares. Once recorded, any change to its stat is a change.
+    fn unrecorded_file(
+        &self,
+        checkout_id: CheckoutId,
+        path: &str,
+        entry: Option<&DiskEntry>,
+        size: u64,
+        mtime_ns: i64,
+        executable: bool,
+    ) -> Result<DiskFile, CoreError> {
+        let checkout = self.checkout(checkout_id)?;
+        let git = self.families.get(&checkout.family).and_then(|family| {
+            let view = family.thread_view(checkout.record.thread);
+            match family.file(*view.paths().get(path)?)? {
+                silt_log::FileView::GitText(oid) => Some(oid),
+                _ => None,
+            }
+        });
+        let content = match git {
+            Some(oid) if entry.is_none() && checkout.repo.blob_size(oid).ok() == Some(size) => DiskContent::GitBlob(oid),
+            _ => DiskContent::Unrecorded { size },
         };
-        Ok(DiskFile { content, executable, hash: raw.hash, size: raw.size(), mtime_ns: raw.mtime_ns })
+        let executable = self.executable(checkout_id, path, executable)?;
+        Ok(DiskFile { content, executable, hash: None, size, mtime_ns })
     }
 
     /// Brings other checkouts of the family up to date with `deltas`, taking
@@ -2211,7 +2639,7 @@ impl Core {
             let inodes: Vec<InodeId> =
                 deltas.iter().filter(|delta| !checkout.bridge.is_own(delta)).filter_map(touched_inode).collect();
             let family = &self.families[&family_id];
-            let actions = checkout.bridge.reconcile(family, &mut RepoBases(&checkout.repo), inodes);
+            let actions = checkout.bridge.reconcile(family, &mut RepoBases::new(&checkout.repo, self.store.blobs()), inodes);
             let again = self.perform(other, actions).await?;
             self.ingest_changed_meanwhile(other, again).await?;
         }
@@ -2252,7 +2680,7 @@ impl Core {
             first.entry(path.to_lowercase()).or_insert_with(|| path.clone());
         }
         actions.retain(|action| match action {
-            DiskAction::Write { path, .. } => {
+            DiskAction::Write { path, .. } | DiskAction::AwaitBase { path, .. } => {
                 let kept = first.get(&path.to_lowercase()).is_none_or(|winner| winner == path);
                 if !kept {
                     warn!(
@@ -2302,35 +2730,51 @@ impl Core {
             DiskAction::Write { path, inode, content, executable, version, moved_from } => {
                 // The bytes come first: fetching them may wait, and the disk
                 // must be checked after any wait, right before writing.
-                let bytes = match content {
-                    DiskContent::Text(text) => self.checkout(checkout_id)?.repo.filters()?.to_worktree(&path, text.as_bytes())?,
-                    DiskContent::Blob(hash) => self.blob(self.checkout(checkout_id)?.family, hash).await?,
+                let source = match content {
+                    // Never read, so there's nothing to write (ADR 0146).
+                    DiskContent::Unrecorded { .. } => return Ok(None),
+                    DiskContent::Text(text) => {
+                        WriteSource::Bytes(self.checkout(checkout_id)?.repo.filters()?.to_worktree(&path, text.as_bytes())?)
+                    }
+                    DiskContent::Blob(hash) => {
+                        let family = self.checkout(checkout_id)?.family;
+                        if !self.local_blob(family, hash).await? {
+                            // Left as it is on disk until the blob arrives.
+                            self.wait_for_blob(family, hash, checkout_id, inode, force);
+                            return Ok(None);
+                        }
+                        WriteSource::Stored(hash)
+                    }
                     DiskContent::GitBlob(oid) => {
                         let repo = &self.checkout(checkout_id)?.repo;
-                        repo.filters()?.to_worktree(&path, &repo.blob(oid)?)?
+                        WriteSource::Bytes(repo.filters()?.to_worktree(&path, &repo.blob(oid)?)?)
                     }
                 };
-                let recorded = self.checkout(checkout_id)?.bridge.entries().get(&path).map(|entry| entry.hash);
+                let current = disk::hashed(&root, &path)?;
+                let recorded = recorded_hash(self.checkout(checkout_id)?.bridge.entries().get(&path), current.as_ref());
                 let unchanged =
                     |current: Option<BlobHash>| current.is_none() || current == recorded || (force && recorded.is_none());
-                let current = disk::read(&root, &path)?;
                 if !unchanged(current.as_ref().map(|current| current.hash)) {
                     return Ok(Some(path));
                 }
                 let modes_count = self.checkout(checkout_id)?.repo.tracks_file_mode();
                 let written = match current {
-                    Some(current)
-                        if current.hash == silt_store::BlobStore::hash(&bytes)
-                            && (current.executable == executable || !modes_count) =>
-                    {
+                    Some(current) if current.hash == source.hash() && (current.executable == executable || !modes_count) => {
                         current
                     }
-                    _ => match disk::replace(&root, &path, &bytes, executable, unchanged)? {
+                    _ => match source.write(self.store.blobs(), &root, &path, executable, unchanged)? {
                         Some(written) => written,
                         None => return Ok(Some(path)),
                     },
                 };
-                let entry = DiskEntry { inode, hash: written.hash, size: written.size(), mtime_ns: written.mtime_ns, version };
+                let entry = DiskEntry {
+                    inode,
+                    hash: Some(written.hash),
+                    size: written.size,
+                    mtime_ns: written.mtime_ns,
+                    executable: written.executable,
+                    version,
+                };
                 self.checkouts.get_mut(&checkout_id).expect("checked above").bridge.record_written(&path, entry);
                 self.persist_entry(checkout_id, &path).await?;
                 if let Some(old) = moved_from {
@@ -2338,6 +2782,17 @@ impl Core {
                 }
             }
             DiskAction::Remove { path } => return self.remove_from_disk(checkout_id, &root, path).await,
+            DiskAction::AwaitBase { path, inode, base } => {
+                // Here, yet not read as text: fetching it again wouldn't help.
+                if self.store.blobs().contains(base) {
+                    warn!(path, %base, "a file's text base isn't readable as text; it's left as it is on disk");
+                    return Ok(None);
+                }
+                let checkout = self.checkout(checkout_id)?;
+                let (family, thread) = (checkout.family, checkout.record.thread);
+                tracing::info!(path, %base, %thread, "a file waits for its text base before it's written; it's left as it is on disk meanwhile");
+                self.wait_for_blob(family, base, checkout_id, inode, force);
+            }
         }
         Ok(None)
     }
@@ -2350,8 +2805,8 @@ impl Core {
         root: &Path,
         path: String,
     ) -> Result<Option<String>, CoreError> {
-        let current = disk::read(root, &path)?;
-        let recorded = self.checkout(checkout_id)?.bridge.entries().get(&path).map(|entry| entry.hash);
+        let current = disk::hashed(root, &path)?;
+        let recorded = recorded_hash(self.checkout(checkout_id)?.bridge.entries().get(&path), current.as_ref());
         if current.as_ref().is_some_and(|current| Some(current.hash) != recorded) {
             return Ok(Some(path));
         }
@@ -2369,9 +2824,8 @@ impl Core {
         checkout_id: CheckoutId,
         paths: Vec<String>,
     ) -> Result<(), CoreError> {
-        for path in self.trackable(checkout_id, paths, &HashSet::new())? {
-            Box::pin(self.ingest_file(checkout_id, &path)).await?;
-        }
+        let paths = self.trackable(checkout_id, paths, &HashSet::new())?;
+        Box::pin(self.ingest_files(checkout_id, paths)).await;
         Ok(())
     }
 
@@ -2433,7 +2887,13 @@ impl Core {
         let Some(family) = self.families.get_mut(&family_id) else {
             return Ok(());
         };
-        let forgotten = checkout.bridge.forget(family, &mut RepoBases(&checkout.repo), &ignored, &author, now_ms())?;
+        let forgotten = checkout.bridge.forget(
+            family,
+            &mut RepoBases::new(&checkout.repo, self.store.blobs()),
+            &ignored,
+            &author,
+            now_ms(),
+        )?;
         if forgotten.paths.is_empty() {
             return Ok(());
         }
@@ -2445,16 +2905,7 @@ impl Core {
 
     async fn persist_entry(&self, checkout: CheckoutId, path: &str) -> Result<(), CoreError> {
         match self.checkout(checkout)?.bridge.entries().get(path) {
-            Some(entry) => {
-                let file = silt_store::DiskFile {
-                    inode: entry.inode.0,
-                    hash: entry.hash,
-                    size: entry.size,
-                    mtime_ns: entry.mtime_ns,
-                    version: entry.version.clone(),
-                };
-                self.store.put_disk_file(checkout, path, &file).await?;
-            }
+            Some(entry) => self.store.put_disk_file(checkout, path, &stored_entry(entry)).await?,
             None => self.store.remove_disk_file(checkout, path).await?,
         }
         Ok(())
@@ -2626,6 +3077,11 @@ impl Core {
         if self.sessions.iter().filter(draining).any(|session| session.family == family_id) {
             return;
         }
+        // A new thread's family is snapshotted once its files are read, not
+        // on the way to its agent's start.
+        if self.first_captures.keys().any(|checkout| self.checkouts.get(checkout).is_some_and(|held| held.family == family_id)) {
+            return;
+        }
         let Some((covered, outdated)) = self.families.snapshotted(&family_id) else {
             return;
         };
@@ -2724,6 +3180,7 @@ impl Core {
     /// down. The head is remembered only once it is recorded, so a failure
     /// is retried next time.
     async fn check_commit(&mut self, id: CheckoutId) -> Result<(), CoreError> {
+        self.follow_git_init(id);
         let checkout = &self.checkouts[&id];
         // Taken first, so a commit made while HEAD is read changes it.
         let stamp = checkout.repo.head_stamp();
@@ -2850,6 +3307,7 @@ impl Core {
     async fn web(&mut self) -> Result<&crate::web::WebInfo, CoreError> {
         if self.web.is_none() {
             crate::media::drop_stale_uploads(&self.data_dir);
+            self.drop_unqueued_files().await;
             crate::media::prune_previews(&self.data_dir, self.store.blobs());
             self.web = Some(crate::web::start(self.events.clone(), self.views.sender.clone(), self.bus.clone()).await?);
         }
@@ -3025,7 +3483,9 @@ impl Core {
             return Ok(self.chat_folder_here(thread).unwrap_or_else(|| crate::chats::chats_dir(&self.data_dir)));
         }
         let record = &self.threads[&thread];
-        if !record.repo_root.as_os_str().is_empty() && record.repo_root.join(".git").exists() {
+        if !record.repo_root.as_os_str().is_empty()
+            && (record.repo_root.join(".git").exists() || silt_git::is_recorded_folder(&record.repo_root))
+        {
             return Ok(record.repo_root.clone());
         }
         self.clones
@@ -3043,6 +3503,9 @@ impl Core {
         let Ok(identity) = repo.project() else {
             return;
         };
+        if silt_types::is_memory(&identity) {
+            return;
+        }
         if self.clones.get(&identity).map(PathBuf::as_path) == Some(repo.root()) {
             return;
         }
@@ -3063,9 +3526,12 @@ impl Core {
             .threads
             .values()
             .filter(|thread| {
-                !thread.repo.is_empty() && !silt_types::is_chat(&thread.repo) && !self.clones.contains_key(&thread.repo)
+                !thread.repo.is_empty()
+                    && !silt_types::is_chat(&thread.repo)
+                    && !silt_types::is_memory(&thread.repo)
+                    && !self.clones.contains_key(&thread.repo)
             })
-            .filter(|thread| thread.repo_root.join(".git").is_dir())
+            .filter(|thread| thread.repo_root.join(".git").is_dir() || silt_git::is_recorded_folder(&thread.repo_root))
             .map(|thread| (thread.created_ms, thread.repo.clone(), thread.repo_root.clone()))
             .collect();
         ran_in.sort_by_key(|(created_ms, ..)| std::cmp::Reverse(*created_ms));
@@ -3168,6 +3634,19 @@ impl Core {
     }
 }
 
+/// The characters a delta's text base brings to its file, counted as the
+/// delta's insert: a new text file is a base rather than an insert of its
+/// text (ADR 0146).
+pub(crate) fn based_chars(bases: &mut dyn BaseText, op: &Op) -> usize {
+    match op {
+        Op::Create { content: silt_log::Content::TextBlob(hash), .. }
+        | Op::SetContent { content: silt_log::Content::TextBlob(hash), .. } => {
+            bases.text(Base::Blob(*hash)).map_or(0, |text| text.chars().count())
+        }
+        _ => 0,
+    }
+}
+
 pub(crate) fn touched_inode(delta: &Delta) -> Option<InodeId> {
     match &delta.op {
         Op::Create { .. } => Some(InodeId(delta.span.first())),
@@ -3190,6 +3669,134 @@ pub(crate) fn touched_inode(delta: &Delta) -> Option<InodeId> {
 /// Whether a file's modification time can be trusted to change with its
 /// bytes. File times tick coarsely, so two quick writes can share one; a
 /// recent time isn't trusted, as git doesn't.
+/// Files read, hashed and stored at once, off the core.
+fn parallel_reads() -> usize {
+    std::thread::available_parallelism().map_or(4, std::num::NonZero::get).clamp(2, 8)
+}
+
+/// Runs `jobs` on blocking threads, [`parallel_reads`] at a time, giving
+/// their results in order.
+fn on_blocking_threads<T: Send + 'static>(
+    jobs: impl IntoIterator<Item = impl FnOnce() -> T + Send + 'static>,
+) -> impl Stream<Item = Result<T, tokio::task::JoinError>> + Unpin {
+    futures_util::stream::iter(jobs).map(tokio::task::spawn_blocking).buffered(parallel_reads())
+}
+
+/// What the thread has of a file [`look`] looks at.
+#[derive(Clone, Copy)]
+struct Looking {
+    /// Whether the checkout's file system keeps the executable bit.
+    modes_count: bool,
+    /// Git's blob, when the thread has the file as git has it.
+    git: Option<GitOid>,
+    /// The thread has it unrecorded, over the record limit.
+    unread: bool,
+    limit: RecordLimit,
+}
+
+/// What capture finds at `path`, on a blocking thread: a file of the same
+/// size and modification time as recorded is unchanged, without reading
+/// it, which a rescan would do for every file. With it, the text base it
+/// stored, if it stored one.
+fn look(
+    root: &Path,
+    path: &str,
+    entry: Option<&DiskEntry>,
+    looking: Looking,
+    blobs: &silt_store::BlobStore,
+) -> std::io::Result<(Scan, Option<BlobHash>)> {
+    let stat = disk::stat(root, path).ok().flatten();
+    // `chmod` leaves the size, the modification time and the bytes as they
+    // were, so only the mode says the file changed.
+    let mode_changed =
+        looking.modes_count && entry.zip(stat).is_some_and(|(entry, (_, _, executable))| entry.executable != executable);
+    if let (Some(entry), Some((size, mtime_ns, _))) = (entry, stat)
+        && !mode_changed
+        && entry.size == size
+        && entry.mtime_ns == mtime_ns
+    {
+        // One over the limit has only its stat to compare, recent or not,
+        // and one left unread under a limit raised since is read now.
+        let over = looking.unread && looking.limit.exceeded_by(size);
+        let newly_under = looking.unread && !over;
+        if (over || settled(mtime_ns, now_ms())) && !newly_under {
+            return Ok((Scan::Known { size, mtime_ns }, None));
+        }
+    }
+    let scan =
+        disk::scan(root, path, entry.filter(|_| !mode_changed).and_then(|entry| entry.hash), looking.git, looking.limit, blobs)?;
+    // Text git doesn't track, new to this checkout, becomes a text base: it's
+    // stored here, off the core, as a binary is, rather than when its batch
+    // is stored (ADR 0146). One a clean filter changes is left to the batch.
+    if entry.is_none()
+        && looking.git.is_none()
+        && let Scan::Found(Scanned { body: Body::Text(text), .. }) = &scan
+        && text.len() >= silt_checkout::TEXT_BASE_MIN
+    {
+        let stored = blobs.put_blocking(text)?;
+        return Ok((scan, Some(stored)));
+    }
+    Ok((scan, None))
+}
+
+/// The files a scan of a checkout reads, in order.
+pub(crate) struct Planned {
+    pub(crate) worklist: Vec<String>,
+    /// A `.gitignore` among them changed, so the whole checkout is compared
+    /// after.
+    pub(crate) ignores_changed: bool,
+}
+
+/// Files staged at most, and text bytes, before a batch is stored.
+const BATCH_FILES: usize = 256;
+const BATCH_BYTES: usize = 32 << 20;
+
+/// What a batch of files read for capture changed, until it's stored.
+#[derive(Default)]
+struct Captured {
+    deltas: Vec<Delta>,
+    actions: Vec<DiskAction>,
+    /// The files whose records go with the deltas.
+    paths: Vec<String>,
+    /// Those the deltas changed.
+    touched: Vec<String>,
+    /// Those to read again.
+    again: Vec<String>,
+    /// What was read, for the folder's records (#333).
+    found: Vec<(String, silt_store::FolderFile)>,
+    /// The text bases the deltas name.
+    bases: Vec<TextBase>,
+    bytes: usize,
+}
+
+impl Captured {
+    fn is_full(&self) -> bool {
+        self.paths.len() >= BATCH_FILES || self.bytes >= BATCH_BYTES
+    }
+}
+
+/// The hash a checkout's record of a file stands for. A file not read,
+/// listed as matching its version or over the record limit, is taken to
+/// hold what's there now while its size and modification time are as
+/// recorded, as a scan takes it to be unchanged.
+fn recorded_hash(entry: Option<&DiskEntry>, current: Option<&disk::Hashed>) -> Option<BlobHash> {
+    let entry = entry?;
+    entry.hash.or_else(|| {
+        current.filter(|current| current.size == entry.size && current.mtime_ns == entry.mtime_ns).map(|current| current.hash)
+    })
+}
+
+pub(crate) fn stored_entry(entry: &DiskEntry) -> silt_store::DiskFile {
+    silt_store::DiskFile {
+        inode: entry.inode.0,
+        hash: entry.hash,
+        size: entry.size,
+        mtime_ns: entry.mtime_ns,
+        executable: entry.executable,
+        version: entry.version.clone(),
+    }
+}
+
 fn settled(mtime_ns: i64, now_ms: i64) -> bool {
     mtime_ns != 0 && mtime_ns < (now_ms - 2_000).saturating_mul(1_000_000)
 }
@@ -3342,6 +3949,7 @@ pub(crate) async fn stored_entries(store: &Store, checkout: CheckoutId) -> Resul
                     hash: file.hash,
                     size: file.size,
                     mtime_ns: file.mtime_ns,
+                    executable: file.executable,
                     version: file.version,
                 },
             )
@@ -3493,9 +4101,10 @@ mod tests {
     fn recorded_entries_are_found_in_order_or_not() {
         let entry = |size| DiskEntry {
             inode: InodeId(silt_types::DeltaId::new(ActorId(1), Lamport(size))),
-            hash: BlobHash([0; 32]),
+            hash: Some(BlobHash([0; 32])),
             size,
             mtime_ns: 0,
+            executable: false,
             version: Frontier::default(),
         };
         let entries: BTreeMap<String, DiskEntry> =
@@ -3510,7 +4119,178 @@ mod tests {
     }
 
     fn listed(paths: &[&str]) -> Vec<ListedFile> {
-        paths.iter().map(|path| ListedFile { path: (*path).to_owned(), stat: None }).collect()
+        paths.iter().map(|path| ListedFile { path: (*path).to_owned(), stat: None, executable: false }).collect()
+    }
+
+    /// The most memory this process held at once since `reset_peak`, where
+    /// the system says.
+    fn peak_memory() -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+        Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
+    }
+
+    fn reset_peak() {
+        let _ = std::fs::write("/proc/self/clear_refs", "5");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_file_larger_than_capture_may_hold_is_streamed_while_views_are_answered() {
+        const SIZE: u64 = 1 << 30;
+        const ALLOWED: u64 = 384 << 20;
+        let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(repo.path()).status();
+        assert!(git.expect("git").success());
+        // Sparse: it takes no room on disk, nor in the blob store.
+        let image = std::fs::File::create(repo.path().join("disk.img")).expect("creates");
+        image.set_len(SIZE).expect("sizes");
+        std::io::Write::write_all(&mut &image, b"boot").expect("writes");
+        drop(image);
+        std::fs::write(repo.path().join("notes.md"), "beside it\n").expect("writes");
+        // Under the record limit, so it's read.
+        let mut workspaces = silt_workspace::Workspaces::single(None);
+        workspaces.workspaces[0].defaults.record_limit_mib = Some(2048);
+        crate::workspaces::save(data.path(), &workspaces).expect("saves");
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+
+        // A page asks for the thread listing every 10 ms meanwhile.
+        let views = core.views.sender.clone();
+        let asking = tokio::spawn(async move {
+            let mut waits = Vec::new();
+            loop {
+                let (reply, answer) = oneshot::channel();
+                let asked = Instant::now();
+                if views.send(Event::Request(Request::Threads, reply)).is_err() || answer.await.is_err() {
+                    return waits;
+                }
+                waits.push((asked, asked.elapsed()));
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        reset_peak();
+        let started = Instant::now();
+        let created = core.create_thread(repo.path(), false, true, None).await.expect("captures");
+        let (ended, took) = (Instant::now(), started.elapsed());
+        let peak = peak_memory();
+
+        let family = core.families.get(&created.family).expect("held");
+        let view = family.thread_view(created.thread);
+        let inode = view.paths()["disk.img"];
+        let Some(silt_log::FileView::Blob(hash)) = family.file(inode) else {
+            panic!("a large file is a blob");
+        };
+        assert_eq!(core.store.blobs().size(hash), Some(SIZE));
+        assert!(view.paths().contains_key("notes.md"));
+        if let Some(peak) = peak {
+            assert!(peak < ALLOWED, "held {} MiB at most to read a {} MiB file", peak >> 20, SIZE >> 20);
+        }
+
+        drop(core);
+        let waits: Vec<Duration> =
+            asking.await.expect("asks").into_iter().filter(|(asked, _)| *asked < ended).map(|(_, wait)| wait).collect();
+        let longest = waits.iter().max().copied().unwrap_or_default();
+        assert!(waits.len() > 1, "views were answered while the file was read");
+        assert!(longest < took / 2, "a view waited {longest:?} of the {took:?} capture took");
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid"])
+            .args(args)
+            .current_dir(dir)
+            .status();
+        assert!(status.expect("git").success(), "git {args:?}");
+    }
+
+    #[tokio::test]
+    async fn unchanged_files_git_has_are_neither_stored_nor_recorded_and_a_touch_is_noted() {
+        let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        let logo: Vec<u8> = (0..4096u32).map(|n| (n % 7) as u8).collect();
+        std::fs::write(repo.path().join("logo.png"), &logo).expect("writes");
+        let long = "a line of a long generated file\n".repeat(silt_checkout::TEXT_LIMIT / 32 + 1024);
+        std::fs::write(repo.path().join("schema.sql"), &long).expect("writes");
+        std::fs::write(repo.path().join("README.md"), "hello\n").expect("writes");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "assets"]);
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let created = core.create_thread(repo.path(), false, true, None).await.expect("captures");
+
+        assert!(core.store.blobs().list().await.expect("lists").is_empty(), "git's copies aren't stored again");
+        let family = core.families.get(&created.family).expect("held");
+        let changed: Vec<_> =
+            family.log().iter().filter(|delta| matches!(delta.op, Op::SetContent { .. } | Op::Text { .. })).collect();
+        assert!(changed.is_empty(), "nothing is recorded as changed: {changed:?}");
+        let view = family.thread_view(created.thread);
+        for path in ["logo.png", "schema.sql"] {
+            assert!(matches!(family.file(view.paths()[path]), Some(silt_log::FileView::GitText(_))), "{path} is git's");
+        }
+
+        // Touched, its bytes as they were: noted, so the next look doesn't read it.
+        let touched = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for path in ["logo.png", "schema.sql"] {
+            let file = std::fs::File::options().write(true).open(repo.path().join(path)).expect("opens");
+            file.set_modified(touched).expect("touches");
+        }
+        core.rescan(created.checkout_id).await.expect("rescans");
+        let checkout = core.checkout(created.checkout_id).expect("held");
+        let stored = core.store.disk_files(created.checkout_id).await.expect("reads");
+        for path in ["logo.png", "schema.sql"] {
+            let mtime_ns = silt_git::mtime_ns(&std::fs::metadata(repo.path().join(path)).expect("stats"));
+            assert_eq!(checkout.bridge.entries()[path].mtime_ns, mtime_ns, "{path}'s record has its new time");
+            assert_eq!(stored[path].mtime_ns, mtime_ns, "and so does the store's");
+        }
+        let family = core.families.get(&created.family).expect("held");
+        assert!(!family.log().iter().any(|delta| matches!(delta.op, Op::SetContent { .. } | Op::Text { .. })));
+        assert!(core.store.blobs().list().await.expect("lists").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_made_executable_with_its_bytes_unchanged_is_recorded() {
+        let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        // Long settled, so only the mode can tell the files changed.
+        let written = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for path in ["build.sh", "deploy.sh"] {
+            std::fs::write(repo.path().join(path), "echo hi\n").expect("writes");
+            let file = std::fs::File::options().write(true).open(repo.path().join(path)).expect("opens");
+            file.set_modified(written).expect("touches");
+        }
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-q", "-m", "scripts"]);
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let created = core.create_thread(repo.path(), false, true, None).await.expect("captures");
+        let executable = |core: &Core, path: &str| {
+            let family = core.families.get(&created.family).expect("held");
+            let view = family.thread_view(created.thread);
+            view.is_executable(view.paths()[path])
+        };
+        assert!(!executable(&core, "build.sh") && !executable(&core, "deploy.sh"));
+
+        for path in ["build.sh", "deploy.sh"] {
+            silt_os::make_executable(&repo.path().join(path)).expect("chmod +x");
+            let mtime_ns = silt_git::mtime_ns(&std::fs::metadata(repo.path().join(path)).expect("stats"));
+            assert_eq!(core.checkout(created.checkout_id).expect("held").bridge.entries()[path].mtime_ns, mtime_ns);
+        }
+        // A watcher names the file under the checkout's root, which is the
+        // canonical path (macOS's temporary folders are behind a link); a
+        // rescan finds it in git's listing.
+        let root = core.checkout(created.checkout_id).expect("held").record.path.clone();
+        core.ingest_paths(created.checkout_id, vec![root.join("build.sh")]).await.expect("ingests");
+        assert!(executable(&core, "build.sh"), "a named file's new mode is recorded");
+        core.rescan(created.checkout_id).await.expect("rescans");
+        assert!(executable(&core, "deploy.sh"), "and so is a listed one's");
+        let family = core.families.get(&created.family).expect("held");
+        let changed: Vec<_> =
+            family.log().iter().filter(|delta| matches!(delta.op, Op::SetContent { .. } | Op::Text { .. })).collect();
+        assert!(changed.is_empty(), "only the modes changed: {changed:?}");
     }
 
     #[test]

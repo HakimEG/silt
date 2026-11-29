@@ -123,6 +123,7 @@ impl Core {
             }
             "Stop" => {
                 self.store.session_idle(&agent, session_id, true).await?;
+                self.move_person_memory(session_id, &cwd);
                 // A terminal's agent granted folders this turn is restarted
                 // with them (ADR 0102).
                 crate::folders::turn_ended(&self.data_dir, &thread.to_string(), now_ms())?;
@@ -149,6 +150,11 @@ impl Core {
             return Ok(HookReply { additional_context: Some(context) });
         }
         if let Some(mark) = mark {
+            if let Some(path) = edited_by(event, input)
+                && self.checkouts.contains_key(&checkout)
+            {
+                self.capture_ahead(checkout, &absolute(&cwd, vec![path])).await?;
+            }
             if self.checkouts.contains_key(&checkout) {
                 // Other agents working in the same clone take in the same
                 // edits, each into its own thread (ADR 0089).
@@ -203,16 +209,26 @@ fn scan_for(event: &str, input: &HookInput) -> Scan {
             if READING_TOOLS.contains(&tool) {
                 return Scan::Nothing;
             }
-            let named = ["file_path", "notebook_path"]
-                .iter()
-                .find_map(|key| input.tool_input.as_ref()?.get(key)?.as_str().map(PathBuf::from));
-            match named {
+            match named_file(input) {
                 Some(path) if FILE_TOOLS.contains(&tool) => Scan::Paths(vec![path]),
                 _ => Scan::Checkout,
             }
         }
         _ => Scan::Nothing,
     }
+}
+
+/// The file a file tool is about to change, as `PreToolUse` names it.
+fn edited_by(event: &str, input: &HookInput) -> Option<PathBuf> {
+    let tool = input.tool_name.as_deref()?;
+    if event != "PreToolUse" || !FILE_TOOLS.contains(&tool) {
+        return None;
+    }
+    named_file(input)
+}
+
+fn named_file(input: &HookInput) -> Option<PathBuf> {
+    ["file_path", "notebook_path"].iter().find_map(|key| input.tool_input.as_ref()?.get(key)?.as_str().map(PathBuf::from))
 }
 
 fn absolute(cwd: &Path, paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -255,6 +271,9 @@ mod tests {
         assert_eq!(scan_for("PostToolUse", &tool("Edit", json!({}))), Scan::Checkout, "a file tool naming no file");
         assert_eq!(scan_for("PostToolUse", &tool("mcp__x__write", json!({ "file_path": "a" }))), Scan::Checkout);
         assert_eq!(scan_for("PreToolUse", &edit), Scan::Nothing);
+        assert_eq!(edited_by("PreToolUse", &edit), Some("/repo/src/main.rs".into()), "read ahead of a new thread's scan");
+        assert_eq!(edited_by("PostToolUse", &edit), None);
+        assert_eq!(edited_by("PreToolUse", &tool("Bash", json!({ "file_path": "a" }))), None);
         assert_eq!(scan_for("Stop", &edit), Scan::Checkout);
         assert_eq!(scan_for("UserPromptSubmit", &edit), Scan::Checkout);
         assert_eq!(absolute(Path::new("/repo/sub"), vec!["a".into(), "/b".into()]), [PathBuf::from("/repo/sub/a"), "/b".into()]);

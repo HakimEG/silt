@@ -43,6 +43,7 @@ impl Core {
         if let Some(base) = self.genesis_commit(family_id)? {
             self.ensure_commit(&clone, family_id, first.id, base).await?;
         }
+        self.fetch_text_bases(family_id).await?;
         self.project_family(family_id, &clone)?;
         for record in records {
             let updated = ThreadRecord { repo_root: clone.root().to_owned(), ..record };
@@ -152,7 +153,7 @@ impl Core {
             }
         };
         let inode = inode.ok_or_else(|| CoreError::Invalid(format!("{path} is not a file of this thread")))?;
-        family.text_doc_or_base(inode, &mut RepoBases(&repo))?;
+        family.text_doc_or_base(inode, &mut RepoBases::new(&repo, self.store.blobs()))?;
         let doc = family.text_doc(inode).expect("made a text document above");
         let shown = |id| version.contains(id) && !hidden.as_ref().is_some_and(|made| made.contains(id));
         let text = if hidden.is_some() { doc.text_where(shown) } else { doc.text_at_vv(&version) };
@@ -222,7 +223,7 @@ impl Core {
         let repo = self.family_repo(family_id)?;
         let family = self.families.get_mut(&family_id).ok_or_else(invalid)?;
         let head = family.graph().version_vector(&family.thread_head(thread));
-        let doc = family.text_doc_or_base(inode, &mut RepoBases(&repo)).map_err(|_| invalid())?;
+        let doc = family.text_doc_or_base(inode, &mut RepoBases::new(&repo, self.store.blobs())).map_err(|_| invalid())?;
         if doc.resolve_at_vv(&head, &start).is_err() || doc.resolve_at_vv(&head, &end).is_err() {
             return Err(invalid());
         }
@@ -384,7 +385,7 @@ impl Core {
         let family = self.families.get_mut(&family_id).expect("caller checked");
         for comment in family.comments(thread) {
             if let CommentTarget::Code { inode, .. } = comment.target {
-                let _ = family.text_doc_or_base(inode, &mut RepoBases(&repo));
+                let _ = family.text_doc_or_base(inode, &mut RepoBases::new(&repo, self.store.blobs()));
             }
         }
     }

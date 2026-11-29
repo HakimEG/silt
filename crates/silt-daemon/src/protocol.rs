@@ -2,10 +2,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 pub use silt_proto::view::{
-    AnswerView, ChoiceView, CommentLocation, CommentOn, CommentView, CommitView, CutView, DaemonStatus, DeviceAgent,
-    DeviceChange, DeviceView, FileEdit, HistoryEntry, HistoryPage, ImageView, InboxEntry, LineSpan, Mine, MrDetails, MrFile,
-    MrGuide, MrSummary, NewLink, PlanStepView, Project, QuestionView, ReplyView, SearchFilters, SearchResult, ShowLine,
-    StateChange, TaskView, ThreadLink, ThreadSummary, ToolOutcome, ToolView, TurnInfo, UsageView,
+    AnswerView, BinaryConflict, ChoiceView, CommentLocation, CommentOn, CommentView, CommitView, CutView, DaemonStatus,
+    DeviceAgent, DeviceChange, DeviceView, FileEdit, HistoryEntry, HistoryPage, ImageView, InboxEntry, LineSpan, Mine, MrDetails,
+    MrFile, MrGuide, MrSide, MrSummary, NewLink, PlanStepView, Project, QuestionView, ReplyView, SearchFilters, SearchResult,
+    ShowLine, StateChange, TaskView, ThreadLink, ThreadSummary, ToolOutcome, ToolView, TurnInfo, UsageView,
 };
 pub use silt_proto::{ChoiceAsked, QuestionAsked, QuestionFieldAsked, SignInAsked, SignInChoice, SignInShown};
 
@@ -328,6 +328,9 @@ pub enum Request {
     },
     MrApprove {
         mr: String,
+        /// The side each file both sides changed whole keeps.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        keep: std::collections::BTreeMap<String, MrSide>,
     },
     MrDecline {
         mr: String,
@@ -592,6 +595,56 @@ pub enum Request {
         /// never gets the CSS of what was saved before (ADR 0107).
         #[serde(default)]
         text: Option<silt_theme::TextSettings>,
+    },
+    /// What agents remember, project by project, for Settings › Memory
+    /// (ADR 0137).
+    Memory,
+    /// What agents remember of the project whose clone is `clone`, or,
+    /// without one, everywhere.
+    MemoryOf {
+        #[serde(default)]
+        clone: Option<PathBuf>,
+    },
+    /// Replaces the memory `file` in the store shown as `store` there with
+    /// `text`, or, without a file, the whole-file store, such as a rules
+    /// file. Only a store Silt lists there can be named.
+    SetMemory {
+        #[serde(default)]
+        clone: Option<PathBuf>,
+        store: String,
+        #[serde(default)]
+        file: Option<String>,
+        text: String,
+    },
+    /// Removes the memory `file` from the store shown as `store` there, and
+    /// its line from the index.
+    ForgetMemory {
+        #[serde(default)]
+        clone: Option<PathBuf>,
+        store: String,
+        file: String,
+    },
+    /// Moves the memory `file` from the store shown as `store` there to the
+    /// memory everywhere, or, given `to`, to that project's.
+    MoveMemory {
+        #[serde(default)]
+        clone: Option<PathBuf>,
+        store: String,
+        file: String,
+        #[serde(default)]
+        to: Option<PathBuf>,
+    },
+    /// Sends the project's memory to Copilot Memory on GitHub, or stops.
+    SetCopilotMemory {
+        clone: PathBuf,
+        on: bool,
+    },
+    /// Sends what changed to Copilot Memory now.
+    SendCopilotMemory,
+    /// Whether agents share memory (ADR 0137).
+    MemorySettings,
+    SetMemorySettings {
+        settings: MemorySettings,
     },
     /// What this machine connects to on its own (ADR 0134).
     NetworkSettings,
@@ -1228,6 +1281,11 @@ pub enum Request {
         repo: String,
         home: String,
     },
+    /// A project's record limit, or the default workspace's (ADR 0146).
+    RecordLimit {
+        repo: Option<String>,
+    },
+    SetRecordLimit(silt_proto::view::SetRecordLimit),
     /// Sends the person's draft, with teammates' drafts, as the next prompt,
     /// or queues it while the agent is busy (ADR 0022).
     AcpPrompt {
@@ -1257,10 +1315,19 @@ pub enum Request {
         thread: String,
         preset: Preset,
     },
-    /// Interrupts the agent's turn to tell it `text`.
+    /// Chooses whether the thread's agent runs in Silt's sandbox and what
+    /// it reaches, from its next start; `None` follows its workspace again
+    /// (ADR 0140).
+    AgentSandbox {
+        thread: String,
+        sandbox: Option<silt_workspace::SandboxChoice>,
+    },
+    /// Interrupts the agent's turn to tell it `text`, with files.
     AcpSteer {
         thread: String,
         text: String,
+        #[serde(default)]
+        attachments: Vec<PromptAttachment>,
     },
     /// The prompts waiting for the thread's agent, next first.
     Queue {
@@ -1521,6 +1588,127 @@ impl Default for NetworkSettings {
     fn default() -> Self {
         Self { offline: false, update_checks: true, plan_usage: true, agent_registry: true }
     }
+}
+
+/// Whether every agent in a project reads and adds to one memory, and the
+/// memory everywhere, or each keeps its own (ADR 0137).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MemorySettings {
+    pub share: bool,
+}
+
+/// Settings › Memory: what agents remember everywhere and in each
+/// project with a clone here (ADR 0137).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MemoryOverview {
+    pub everywhere: MemoryCount,
+    pub projects: Vec<MemoryProject>,
+}
+
+/// How much is remembered in one place, and by whom.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MemoryCount {
+    /// Memories, each in a file of its own.
+    pub memories: usize,
+    /// Whole files: rules files and agents' summaries that are there.
+    pub files: usize,
+    /// The agents that wrote them, by id.
+    pub agents: Vec<String>,
+    pub changed_ms: Option<i64>,
+    /// Agents whose store there couldn't be read, by id.
+    pub unread: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MemoryProject {
+    pub name: String,
+    pub clone: PathBuf,
+    pub count: MemoryCount,
+}
+
+/// What agents remember in one place: a project, or everywhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MemoryView {
+    /// The project's name, or `None` for everywhere.
+    pub project: Option<String>,
+    pub clone: Option<PathBuf>,
+    pub stores: Vec<MemoryStoreView>,
+    /// The project's rules files, which every agent of a kind reads.
+    pub rules: Vec<RulesFileView>,
+    /// Whether the project's memory goes to Copilot Memory too.
+    pub copilot: Option<CopilotMemoryView>,
+}
+
+/// A project's memory sent to Copilot Memory on GitHub (ADR 0137).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CopilotMemoryView {
+    pub on: bool,
+    /// `host/owner/name` of the clone's origin on GitHub; `None` for a
+    /// project that isn't on GitHub, which Copilot Memory can't hold.
+    pub repo: Option<String>,
+    pub sent_ms: Option<i64>,
+    /// Why the last send failed.
+    pub error: Option<String>,
+    /// Memories changed since they were last sent.
+    pub waiting: usize,
+    pub sending: bool,
+}
+
+/// One of an agent's stores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MemoryStoreView {
+    pub agent: String,
+    /// `memory`, a folder of memories; `rules`, a rules file; or `summary`,
+    /// a summary the agent rebuilds from its sessions.
+    pub kind: String,
+    /// Where it is, with `~` for the home folder.
+    pub path: String,
+    pub editable: bool,
+    pub entries: Vec<MemoryEntryView>,
+    /// A whole-file store's text, when the file is there.
+    pub text: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MemoryEntryView {
+    pub file: String,
+    pub name: String,
+    pub description: String,
+    /// `user`, `feedback`, `project` or `reference`, when the agent says.
+    pub kind: Option<String>,
+    pub body: String,
+    /// The whole file, frontmatter included, as an edit starts from.
+    pub text: String,
+    pub modified_ms: Option<i64>,
+    /// The thread whose session wrote it, when Silt recorded that session.
+    pub thread: Option<MemoryThread>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MemoryThread {
+    pub id: String,
+    pub title: Option<String>,
+}
+
+/// A rules file at the root of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RulesFileView {
+    pub file: String,
+    /// The agents that read it, by id.
+    pub readers: Vec<String>,
+    /// Its text, when it's there.
+    pub text: Option<String>,
 }
 
 /// [`NetworkSettings`] with what the daemon's environment sets.
@@ -2251,6 +2439,10 @@ pub struct LiveState {
     pub agent: Option<AgentStatus>,
     /// Which permission requests the daemon answers by itself.
     pub preset: Preset,
+    /// The thread's own choice of Silt's sandbox for its next start; its
+    /// workspace's rules when unset (ADR 0140).
+    #[serde(default)]
+    pub sandbox: Option<silt_workspace::SandboxChoice>,
 }
 
 pub use silt_workspace::Preset;
@@ -2307,6 +2499,14 @@ pub struct AgentStatus {
     /// Calls Auto refused that the agent asks the person to allow.
     #[serde(default)]
     pub escalations: Vec<EscalationAsked>,
+    /// A prompt sent while it works joins the turn it runs, at its next
+    /// step, rather than waiting for the turn to end.
+    #[serde(default)]
+    pub steers: bool,
+    /// The person's steers on their way to the agent, until it takes them
+    /// in.
+    #[serde(default)]
+    pub waiting_steers: Vec<String>,
 }
 
 /// Who checks a thread's commands on Auto (ADR 0132).
@@ -2389,6 +2589,10 @@ pub struct StartOptions {
     /// The workspace a new chat is in, by id; the default when unset
     /// (ADR 0065).
     pub workspace: Option<String>,
+    /// The thread's own choice of Silt's sandbox, kept for its later runs;
+    /// what it chose before, else its workspace's rules, when unset
+    /// (ADR 0140).
+    pub sandbox: Option<silt_workspace::SandboxChoice>,
 }
 
 /// What an asked agent is to do (ADR 0120).
@@ -2638,6 +2842,8 @@ pub struct Queued {
     pub author: String,
     pub text: String,
     pub created_ms: i64,
+    /// The names of the files it goes with.
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2987,6 +3193,8 @@ mod tests {
             CutView::decl(&config),
             silt_proto::view::ArtifactView::decl(&config),
             silt_proto::view::AutoView::decl(&config),
+            silt_proto::view::RecordLimitView::decl(&config),
+            silt_proto::view::SetRecordLimit::decl(&config),
             silt_proto::artifact::ArtifactFile::decl(&config),
             silt_proto::view::ArtifactListed::decl(&config),
             crate::connectors::PageConnector::decl(&config),
@@ -2994,6 +3202,16 @@ mod tests {
             DesignSource::decl(&config),
             ArtifactSettings::decl(&config),
             NetworkSettings::decl(&config),
+            MemorySettings::decl(&config),
+            CopilotMemoryView::decl(&config),
+            MemoryOverview::decl(&config),
+            MemoryCount::decl(&config),
+            MemoryProject::decl(&config),
+            MemoryView::decl(&config),
+            MemoryStoreView::decl(&config),
+            MemoryEntryView::decl(&config),
+            MemoryThread::decl(&config),
+            RulesFileView::decl(&config),
             NetworkView::decl(&config),
             silt_proto::view::AppearanceMode::decl(&config),
             silt_proto::view::AppearanceSettings::decl(&config),
@@ -3058,6 +3276,8 @@ mod tests {
             MrDetails::decl(&config),
             MrFile::decl(&config),
             MrGuide::decl(&config),
+            MrSide::decl(&config),
+            BinaryConflict::decl(&config),
             MrSummary::decl(&config),
             PermissionAsked::decl(&config),
             AutoCheck::decl(&config),
@@ -3100,6 +3320,7 @@ mod tests {
             silt_workspace::Devices::decl(&config),
             silt_workspace::Extra::decl(&config),
             silt_workspace::Reach::decl(&config),
+            silt_workspace::SandboxChoice::decl(&config),
             silt_workspace::OrgPolicy::decl(&config),
             silt_workspace::Why::decl(&config),
             silt_workspace::WorkspaceId::decl(&config),

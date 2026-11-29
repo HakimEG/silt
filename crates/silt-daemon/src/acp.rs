@@ -73,13 +73,24 @@ pub(crate) struct AcpRun {
     error: Option<String>,
     /// Each running tool call's output so far, to tell browsers what's new.
     tool_output: HashMap<String, String>,
-    /// What to tell the agent once the turn being cancelled for it ends.
-    steering: Option<String>,
-    /// The agent adds a steer to the turn it runs (`_session/steering`), so
-    /// a steer needn't cancel it (ADR 0111).
+    /// What to tell the agent once the turn being cancelled for it ends,
+    /// with the files it came with.
+    steering: Option<(String, Given)>,
+    /// The agent adds a steer to the turn it runs, over `_session/steering`
+    /// or, as Claude Code, by queueing a prompt sent while it works, so a
+    /// steer needn't cancel it (ADR 0111, ADR 0138).
     pub(crate) steers: bool,
     /// Steers that found no turn running, each to send as a prompt in turn.
     steered: Vec<String>,
+    /// The person's steers on their way to the agent, until it takes them
+    /// in, which the thread shows waiting.
+    waiting_steers: Vec<String>,
+    /// Steers a cancel left to send once the turn ends, before the agent
+    /// took them in: what it says of them after is its last word on them.
+    resent_steers: Vec<String>,
+    /// Files steered in, by the text the agent was sent: a steer carries
+    /// only text, so they go as saved files it's told of.
+    steer_files: HashMap<String, SteerFiles>,
     /// Each tool call's kind as the agent announced it, for permission
     /// requests that don't repeat it.
     tool_kinds: HashMap<String, String>,
@@ -212,6 +223,25 @@ impl Given {
     fn is_empty(&self) -> bool {
         self.sent.is_empty() && self.uploaded.is_empty()
     }
+}
+
+/// A prompt's files as the conversation and the agent take them.
+struct Files {
+    /// Their names beside the session.
+    attached: Vec<String>,
+    media: Vec<silt_proto::view::ImageView>,
+    /// Those sent in the prompt itself.
+    inline: Vec<Attachment>,
+    /// Those saved for the agent to read: name, type and path.
+    saved: Vec<(String, String, PathBuf)>,
+}
+
+/// What a steer with files shows as, once the agent takes it.
+#[derive(Debug, Clone)]
+struct SteerFiles {
+    said: String,
+    attached: Vec<String>,
+    media: Vec<silt_proto::view::ImageView>,
 }
 
 /// What the fork's agent is asked for a change guide.
@@ -416,10 +446,14 @@ fn optional_text(field: &silt_acp::QuestionField) -> bool {
 /// An answer in the person's own words, as Claude Code words a result.
 /// Cancels the agent's turn to say `said` once it ends, after what earlier
 /// steers left to say.
-fn cancel_to_say(run: &mut AcpRun, said: String) {
+fn cancel_to_say(run: &mut AcpRun, said: String, files: Given) {
     run.steering = Some(match run.steering.take() {
-        Some(before) => format!("{before}\n\n{said}"),
-        None => said,
+        Some((before, mut given)) => {
+            given.sent.extend(files.sent);
+            given.uploaded.extend(files.uploaded);
+            (format!("{before}\n\n{said}"), given)
+        }
+        None => (said, files),
     });
     send(run, Command::Cancel);
 }
@@ -583,10 +617,16 @@ impl Core {
                     if silt_workspace::agent_key(&agent.id).as_str() == "claude" {
                         offer_local_models(&mut settings, &self.models.installed_now());
                     }
+                    // Only the public registry lists it, at a version Silt hasn't checked (ADR 0142).
+                    let description = if agent.unverified {
+                        format!("Not checked by Silt yet. {}", agent.description).trim_end().to_owned()
+                    } else {
+                        agent.description
+                    };
                     AgentChoice {
                         id: agent.id,
                         name: agent.name,
-                        description: agent.description,
+                        description,
                         modes,
                         settings,
                         takes_images: takes.map(|takes| takes.images),
@@ -678,7 +718,11 @@ impl Core {
             (None, false) => Some(Preset::default()),
         });
         let on_local_model = options.settings.iter().any(|(id, value)| id == "model" && silt_llm::local_model(value).is_some());
-        let (allowed, reach) = self.check_acp_start(&workspace, &info, asked, chosen, options.mode.as_deref(), on_local_model)?;
+        let sandbox = options.sandbox.or_else(|| {
+            thread.and_then(|selector| self.find_thread(selector).ok()).and_then(|thread| self.sandbox_choice(thread))
+        });
+        let (allowed, reach) =
+            self.check_acp_start(&workspace, &info, asked, chosen, options.mode.as_deref(), on_local_model, sandbox)?;
         if allowed != asked {
             options.preset = allowed;
         }
@@ -747,6 +791,10 @@ impl Core {
         });
         if let Some(preset) = options.preset {
             self.keep_choice(thread, |record| record.preset = preset.as_str().to_owned()).await?;
+        }
+        if let Some(sandbox) = options.sandbox {
+            let json = serde_json::to_string(&sandbox).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            self.keep_choice(thread, |record| record.sandbox = Some(json)).await?;
         }
         if let Some(mode) = options.mode.clone() {
             // The preset follows the mode chosen, as it does once the agent runs (ADR 0048).
@@ -833,6 +881,9 @@ impl Core {
                 steering: None,
                 steers: false,
                 steered: Vec::new(),
+                waiting_steers: Vec::new(),
+                resent_steers: Vec::new(),
+                steer_files: HashMap::new(),
                 tool_kinds: HashMap::new(),
                 tool_said: HashMap::new(),
                 within: None,
@@ -896,6 +947,7 @@ impl Core {
             load,
             sign_in_first: None,
             memory: None,
+            instructions: None,
         }
     }
 
@@ -945,15 +997,9 @@ impl Core {
             .flatten()
     }
 
-    /// Sends `text` to the thread's agent when it's ready for a prompt, and
-    /// queues it otherwise (ADR 0022). An agent awaiting input takes it as
-    /// the answer to its plan.
-    pub(crate) async fn acp_prompt(&mut self, selector: &str, text: &str, plan: bool) -> Result<&'static str, CoreError> {
-        self.acp_prompt_with(selector, text, plan, Given::default()).await
-    }
-
-    /// [`Self::acp_prompt`] with files attached, which only go with a prompt
-    /// the agent takes now.
+    /// Sends `text`, with its files, to the thread's agent when it's ready
+    /// for a prompt, and queues them otherwise (ADR 0022). An agent awaiting
+    /// input takes it as the answer to its plan.
     pub(crate) async fn acp_prompt_with(
         &mut self,
         selector: &str,
@@ -978,12 +1024,7 @@ impl Core {
             if plan {
                 return Err(CoreError::Invalid("Plan first starts a turn of its own; send it once this one ends".into()));
             }
-            if !attachments.is_empty() {
-                return Err(CoreError::Invalid(
-                    "attached files go with a prompt the agent takes now; send it once this turn ends".into(),
-                ));
-            }
-            self.enqueue(thread, text, false).await?;
+            self.enqueue_with(thread, text, attachments, false).await?;
             return Ok("queued");
         }
         let run = self.acp.get_mut(&thread).expect("checked above");
@@ -1019,12 +1060,23 @@ impl Core {
     /// hears it in the turn it runs, which goes on, a command it runs
     /// included (ADR 0111); for any other, the turn is cancelled and `text`
     /// goes first once it ends. An agent that isn't working hears it as its
-    /// next prompt.
-    pub(crate) async fn acp_steer(&mut self, thread: ThreadId, text: &str) -> Result<&'static str, CoreError> {
+    /// next prompt. Files go with the prompt a cancel leaves to send, and to
+    /// an agent that steers, as files saved where it can read them.
+    pub(crate) async fn acp_steer(&mut self, thread: ThreadId, text: &str, files: Given) -> Result<&'static str, CoreError> {
         let run = self.running(thread)?;
         if !matches!(run.state, AgentState::Working) {
-            return self.acp_prompt(&thread.to_string(), text, false).await;
+            return self.acp_prompt_with(&thread.to_string(), text, false, files).await;
         }
+        if text.trim().is_empty() {
+            return Err(CoreError::Invalid("there is nothing to send".into()));
+        }
+        let steers = run.steers;
+        let (files, shown) = if steers && !files.is_empty() {
+            let Files { attached, media, saved, .. } = self.prepare_files(thread, files, |_| false).await?;
+            (Given::default(), Some((saved_note(&saved), attached, media)))
+        } else {
+            (files, None)
+        };
         let run = self.acp.get_mut(&thread).expect("checked above");
         // Steering while the agent asks answers its question in your own words.
         let asked = std::mem::take(&mut run.questions);
@@ -1032,15 +1084,24 @@ impl Core {
             Some(question) => format!("to your question \"{}\": {text}", question.message),
             None => text.to_owned(),
         };
-        if run.steers {
+        if steers {
+            let said = match shown {
+                Some((note, attached, media)) => {
+                    let sent = format!("{said}\n\n{note}");
+                    run.steer_files.insert(sent.clone(), SteerFiles { said, attached, media });
+                    sent
+                }
+                None => said,
+            };
             // Sent while the question is open, so an agent that holds a steer
             // until its question is answered has it as it goes on.
+            run.waiting_steers.push(said.clone());
             send(run, Command::Steer(said));
             for question in &asked {
                 send(run, Command::AnswerQuestion { id: question.id, answers: None });
             }
         } else {
-            cancel_to_say(run, said);
+            cancel_to_say(run, said, files);
         }
         for question in asked {
             let said = own_answer(&question, text);
@@ -1051,16 +1112,17 @@ impl Core {
     }
 
     /// How the agent took a steer: in its turn, it's the person's message
-    /// there; with no turn running, it's a prompt of its own; refused, the
-    /// turn is cancelled for it, as for an agent that takes no steers.
+    /// there; with no turn running, it's a prompt of its own; refused, it
+    /// waits in the queue for the turn to end, which goes on.
     async fn steered(&mut self, thread: ThreadId, text: String, outcome: silt_acp::Steered) -> Result<(), CoreError> {
         use silt_acp::Steered;
         let run = self.acp.get_mut(&thread).expect("caller checked");
+        let taken = matches!(outcome, Steered::Injected | Steered::StartedNewTurn);
         // A note of Silt's own reads as Silt's, and waits for the turn's end
         // where the agent didn't take it in its turn.
         if let Some(at) = run.auto.silt_steers.iter().position(|said| *said == text) {
             run.auto.silt_steers.remove(at);
-            if matches!(outcome, Steered::Injected | Steered::StartedNewTurn) {
+            if taken {
                 self.flush_acp(thread).await?;
                 self.record_acp(thread, &acp::prompt(&text, crate::judges::SILT, &[], &[])).await?;
                 return Ok(());
@@ -1068,26 +1130,55 @@ impl Core {
             run.auto.hand_back.push(text);
             return self.next_prompt(thread).await;
         }
+        // A cancel left it to send once the turn ends; taken in after all,
+        // it's said, and isn't sent again.
+        if let Some(at) = run.resent_steers.iter().position(|said| *said == text) {
+            run.resent_steers.remove(at);
+            let unsent = run.steered.iter().position(|said| *said == text);
+            if let Some(at) = unsent.filter(|_| taken) {
+                run.steered.remove(at);
+                self.record_steer(thread, &text).await?;
+            }
+            return Ok(());
+        }
+        if let Some(at) = run.waiting_steers.iter().position(|said| *said == text) {
+            run.waiting_steers.remove(at);
+        }
         match outcome {
             Steered::Injected | Steered::StartedNewTurn => {
-                self.flush_acp(thread).await?;
-                let me = self.own_user(thread);
-                self.record_acp(thread, &acp::prompt(&text, &me, &[], &[])).await?;
+                self.record_steer(thread, &text).await?;
+                self.agent_changed(thread).await;
                 return Ok(());
             }
             Steered::PromptRequired => {}
             Steered::Failed | Steered::Error(_) => {
-                warn!(%thread, ?outcome, "the agent didn't take a steer; cancelling its turn instead");
-                let run = self.acp.get_mut(&thread).expect("caller checked");
-                if run.state == AgentState::Working {
-                    cancel_to_say(run, text);
-                    return Ok(());
+                warn!(%thread, ?outcome, "the agent didn't take a steer; queueing it for when the turn ends");
+                // Its files are saved, and it says where, which it goes on saying in the queue.
+                if let Some(run) = self.acp.get_mut(&thread) {
+                    run.steer_files.remove(&text);
                 }
+                self.enqueue(thread, &text, true).await?;
+                self.agent_changed(thread).await;
+                return Ok(());
             }
         }
         let run = self.acp.get_mut(&thread).expect("caller checked");
         run.steered.push(text);
+        self.agent_changed(thread).await;
         self.next_prompt(thread).await
+    }
+
+    /// Records the person's steer the agent took in, with the files it
+    /// came with.
+    async fn record_steer(&mut self, thread: ThreadId, text: &str) -> Result<(), CoreError> {
+        self.flush_acp(thread).await?;
+        let me = self.own_user(thread);
+        let files = self.acp.get_mut(&thread).and_then(|run| run.steer_files.remove(text));
+        let prompt = match &files {
+            Some(files) => acp::prompt(&files.said, &me, &files.attached, &files.media),
+            None => acp::prompt(text, &me, &[], &[]),
+        };
+        self.record_acp(thread, &prompt).await
     }
 
     /// Sends the next prompt once a turn ended: a steer first, then the
@@ -1100,24 +1191,27 @@ impl Core {
             let me = self.own_user(thread);
             return self.send_prompt(thread, &me, &note, Given::default()).await;
         }
-        if let Some(steer) = run.steering.take() {
+        if let Some((steer, files)) = run.steering.take() {
             let me = self.own_user(thread);
             let said = format!("I interrupted your last turn to say: {steer}");
-            return self.send_prompt(thread, &me, &said, Given::default()).await;
+            return self.send_prompt(thread, &me, &said, files).await;
         }
         if !run.steered.is_empty() {
             let steer = run.steered.remove(0);
+            run.steer_files.remove(&steer);
             let me = self.own_user(thread);
             return self.send_prompt(thread, &me, &steer, Given::default()).await;
         }
         if self.hand_back(thread).await? {
             return Ok(());
         }
-        let Some(next) = self.store.take_next(thread).await? else {
+        let Some((next, files)) = self.take_next_queued(thread).await? else {
             return Ok(());
         };
         self.announce(crate::protocol::BusEvent::Queue { thread: thread.to_string() });
-        self.send_prompt(thread, &next.author, &next.text, Given::default()).await
+        let sent = self.send_prompt(thread, &next.author, &next.text, files).await;
+        self.sent_queued(next.id);
+        sent
     }
 
     /// Records and sends a prompt by `author`, with teammates' drafts, the
@@ -1160,6 +1254,36 @@ impl Core {
         run.stopped = false;
         run.hush = None;
         run.woke_by.clear();
+        let accepts = self.running(thread)?.accepts;
+        let Files { attached, media, inline: attachments, saved } =
+            self.prepare_files(thread, attachments, |attachment| accepts.inline(attachment)).await?;
+        self.record_acp(thread, &acp::prompt(&said, &authors.join(", "), &attached, &media)).await?;
+        if !saved.is_empty() {
+            prompt = format!("{prompt}\n\n{}", saved_note(&saved));
+        }
+        let run = self.acp.get_mut(&thread).expect("caller checked");
+        if author != crate::judges::SILT {
+            run.auto.prompted(&said);
+        }
+        run.state = AgentState::Working;
+        run.error = None;
+        run.suggestion = None;
+        run.last_said.clear();
+        run.last_prompt = Some((prompt.clone(), attachments.clone()));
+        send(run, Command::Prompt { text: prompt, attachments });
+        self.agent_changed(thread).await;
+        Ok(())
+    }
+
+    /// Keeps a prompt's files beside its session, and readies them for the
+    /// agent: in the prompt where `inline` says it takes them, else saved
+    /// where it can read them.
+    async fn prepare_files(
+        &mut self,
+        thread: ThreadId,
+        attachments: Given,
+        inline: impl Fn(&Attachment) -> bool,
+    ) -> Result<Files, CoreError> {
         let Given { mut sent, uploaded } = attachments;
         let session = self.acp.get(&thread).and_then(|run| run.session.clone());
         let reference = session.and_then(|id| self.session_mut(&id).map(|session| session.reference()));
@@ -1177,30 +1301,14 @@ impl Core {
             })
             .collect();
         media.extend(taken.media);
-        self.record_acp(thread, &acp::prompt(&said, &authors.join(", "), &attached, &media)).await?;
-        let accepts = self.running(thread)?.accepts;
         sent.extend(taken.for_agent);
-        let (attachments, as_files): (Vec<_>, Vec<_>) = sent.into_iter().partition(|attachment| accepts.inline(attachment));
+        let (inline, as_files): (Vec<_>, Vec<_>) = sent.into_iter().partition(|attachment| inline(attachment));
         let mut saved = taken.saved;
         for attachment in &as_files {
             let path = save_attachment(&self.data_dir, thread, attachment).await?;
             saved.push((attachment.name.clone(), attachment.mime.clone(), path));
         }
-        if !saved.is_empty() {
-            prompt = format!("{prompt}\n\n{}", saved_note(&saved));
-        }
-        let run = self.acp.get_mut(&thread).expect("caller checked");
-        if author != crate::judges::SILT {
-            run.auto.prompted(&said);
-        }
-        run.state = AgentState::Working;
-        run.error = None;
-        run.suggestion = None;
-        run.last_said.clear();
-        run.last_prompt = Some((prompt.clone(), attachments.clone()));
-        send(run, Command::Prompt { text: prompt, attachments });
-        self.agent_changed(thread).await;
-        Ok(())
+        Ok(Files { attached, media, inline, saved })
     }
 
     pub(crate) async fn acp_command(&mut self, selector: &str, command: Command) -> Result<&'static str, CoreError> {
@@ -1232,6 +1340,11 @@ impl Core {
         }
         if command == Command::Cancel {
             run.stopped = true;
+            // A steer the agent hasn't taken in yet goes once the turn ends,
+            // rather than with it: stopping the turn is how it's sent now.
+            let waiting = std::mem::take(&mut run.waiting_steers);
+            run.resent_steers.extend(waiting.iter().cloned());
+            run.steered.extend(waiting);
         }
         send(run, command);
         self.agent_changed(thread).await;
@@ -1281,6 +1394,7 @@ impl Core {
             preset: stored.map_or_else(|| "ask_before_commands".to_owned(), |stored| stored.preset.clone()),
             mode: stored.and_then(|stored| stored.mode.clone()),
             settings: stored.map(|stored| stored.settings.clone()).unwrap_or_default(),
+            sandbox: stored.and_then(|stored| stored.sandbox.clone()),
             updated_ms: crate::core::now_ms(),
         };
         let unchanged = stored
@@ -1429,6 +1543,23 @@ impl Core {
         Ok("set")
     }
 
+    /// Keeps the thread's own choice of Silt's sandbox for its agent's next
+    /// start, or forgets it so the workspace's rules apply again (ADR 0140).
+    /// A running agent keeps the sandbox it started in.
+    pub(crate) async fn set_sandbox(
+        &mut self,
+        thread: ThreadId,
+        sandbox: Option<silt_workspace::SandboxChoice>,
+    ) -> Result<&'static str, CoreError> {
+        let json = sandbox
+            .map(|sandbox| serde_json::to_string(&sandbox))
+            .transpose()
+            .map_err(|error| CoreError::Invalid(error.to_string()))?;
+        self.keep_choice(thread, |record| record.sandbox = json).await?;
+        self.announce_agent(thread);
+        Ok("set")
+    }
+
     /// Switches the running agent to `mode` and keeps it for the thread's
     /// later runs.
     pub(crate) async fn set_mode(&mut self, thread: ThreadId, mode: &str) -> Result<&'static str, CoreError> {
@@ -1515,6 +1646,7 @@ impl Core {
             preset: Preset::default().as_str().to_owned(),
             mode: None,
             settings: std::collections::BTreeMap::new(),
+            sandbox: None,
             updated_ms: 0,
         });
         choose(&mut record);
@@ -1665,6 +1797,13 @@ impl Core {
             auto_check: self.auto_check_view(thread),
             checking: run.auto.checking(),
             escalations: run.auto.escalations(),
+            steers: run.steers,
+            waiting_steers: if run.state.running() {
+                let shown = |sent: &String| run.steer_files.get(sent).map_or_else(|| sent.clone(), |files| files.said.clone());
+                run.waiting_steers.iter().map(shown).collect()
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -1894,6 +2033,9 @@ impl Core {
                 run.subagents.clear();
                 run.state = AgentState::Stopped;
                 run.handle = None;
+                if let Some(sign_in) = run.sign_in.as_mut() {
+                    sign_in.agent_exited(&run.info.name, run.error.as_deref());
+                }
                 let why = run.error.clone().unwrap_or_else(|| "its agent stopped".to_owned());
                 self.close_agent_session(thread).await?;
                 self.ask_ended_early(thread, why).await;
@@ -2484,7 +2626,10 @@ pub(crate) fn sandboxed(
     // files live in its data. The last is made now, as a mount needs it there.
     let attachments = attachments_dir(data_dir, thread);
     std::fs::create_dir_all(&attachments)?;
-    read_only.extend([data_dir.join("agents"), data_dir.join("skills"), attachments]);
+    // So is the memory everywhere, which agents read (ADR 0137).
+    let everywhere = silt_agents::memory::everywhere_dir(data_dir);
+    std::fs::create_dir_all(&everywhere)?;
+    read_only.extend([data_dir.join("agents"), data_dir.join("skills"), attachments, everywhere]);
     let prepared = crate::sandbox::prepare(&crate::sandbox::Run {
         data_dir,
         thread: &sandbox.thread,
@@ -2822,6 +2967,7 @@ async fn ask_agent(info: &AgentInfo, data_dir: &Path, mut ending: tokio::sync::w
         load: None,
         sign_in_first: None,
         memory: None,
+        instructions: None,
     };
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let handle = silt_acp::start(start, sender);
@@ -3102,12 +3248,39 @@ pub(crate) struct AcpSandbox {
 }
 
 /// Where the agent `id` keeps what it remembers of the project at `cwd`,
-/// when not where it would by itself (ADR 0137).
-fn memory_folder(id: &str, env: &[(String, String)], cwd: &Path) -> Option<PathBuf> {
-    let key = silt_workspace::agent_key(id);
-    let agent = silt_agents::AGENTS.iter().copied().find(|agent| silt_workspace::agent_key(agent.id()) == key)?;
+/// when not where it would by itself (ADR 0137), after bringing in what
+/// earlier threads remembered in folders of their own.
+fn memory_folder(id: &str, env: &[(String, String)], cwd: &Path, data_dir: &Path) -> Option<PathBuf> {
+    let agent = native_agent(id)?;
     let lookup = |name: &str| env.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.clone());
-    agent.memory(&silt_os::home_dir()?, &lookup, cwd)
+    let home = silt_os::home_dir()?;
+    let everywhere = silt_agents::memory::everywhere_dir(data_dir);
+    let sharing = silt_agents::memory::sharing(data_dir);
+    if sharing {
+        let brought = silt_agents::memory::brought_file(data_dir);
+        let moved = agent.move_person_memory(&home, &lookup, cwd, &everywhere);
+        if let Err(error) = moved.and(agent.bring_in_everywhere(&home, &lookup, &everywhere, &brought)) {
+            tracing::warn!(%error, "couldn't bring what the agent learnt about the person to the memory everywhere");
+        }
+    }
+    let shared = sharing.then(|| silt_agents::shared_memory(&home, &lookup, cwd)).flatten();
+    if let Err(error) = agent.gather_memory(&home, &lookup, cwd, shared.as_deref()) {
+        tracing::warn!(%error, "couldn't bring earlier memories into the project's");
+    }
+    agent.memory(&home, &lookup, cwd)
+}
+
+/// The Silt agent an ACP agent from the registry is, by its key.
+fn native_agent(id: &str) -> Option<&'static dyn silt_agents::Agent> {
+    let key = silt_workspace::agent_key(id);
+    silt_agents::AGENTS.iter().copied().find(|agent| silt_workspace::agent_key(agent.id()) == key)
+}
+
+/// The memory everywhere's index, for an agent whose own memory has no
+/// place for it (ADR 0137).
+fn everywhere_instructions(id: &str, data_dir: &Path) -> Option<String> {
+    let reads = silt_agents::memory::sharing(data_dir) && native_agent(id).is_some_and(|agent| agent.reads_everywhere());
+    reads.then(|| silt_agents::memory::everywhere_prompt(&silt_agents::memory::everywhere_dir(data_dir))).flatten()
 }
 
 pub(crate) fn spawn_agent(
@@ -3135,7 +3308,8 @@ pub(crate) fn spawn_agent(
         let given: Vec<(String, String)> = env.into_iter().chain(workspace_env).collect();
         let inherited = registry::agent_environment(&info.id, &data_dir);
         start.env = inherited.iter().chain(&given).cloned().collect();
-        start.memory = memory_folder(&info.id, &start.env, &start.cwd);
+        start.memory = memory_folder(&info.id, &start.env, &start.cwd, &data_dir);
+        start.instructions = everywhere_instructions(&info.id, &data_dir);
         // What answers the sandbox's relays, such as its gateway, for as
         // long as the agent runs.
         let mut outside = Vec::new();
@@ -3189,8 +3363,10 @@ mod tests {
     #[test]
     fn claude_in_a_managed_checkout_keeps_its_clones_memory() {
         let dir = tempfile::tempdir().unwrap();
-        let clone = dir.path().join("clone");
-        std::fs::create_dir_all(&clone).unwrap();
+        std::fs::create_dir_all(dir.path().join("clone")).unwrap();
+        // As git names it, which managed checkouts are found under: not
+        // macOS' `/var` for `/private/var`, nor a Windows short name.
+        let clone = silt_os::canonicalize(&dir.path().join("clone")).unwrap();
         for args in [&["init", "-q", "-b", "main"][..], &["commit", "-q", "--allow-empty", "-m", "init"]] {
             let ran = std::process::Command::new("git")
                 .arg("-C")
@@ -3207,9 +3383,9 @@ mod tests {
         let config = dir.path().join("claude");
         let env = vec![("CLAUDE_CONFIG_DIR".to_owned(), config.to_string_lossy().into_owned())];
         let shared = config.join("projects").join(silt_agents::claude::project_slug(&clone)).join("memory");
-        assert_eq!(memory_folder(registry::CLAUDE_AGENT, &env, &checkout), Some(shared));
-        assert_eq!(memory_folder(registry::CLAUDE_AGENT, &env, &clone), None, "Claude Code finds that one itself");
-        assert_eq!(memory_folder("codex-acp", &env, &checkout), None);
+        assert_eq!(memory_folder(registry::CLAUDE_AGENT, &env, &checkout, dir.path()), Some(shared));
+        assert_eq!(memory_folder(registry::CLAUDE_AGENT, &env, &clone, dir.path()), None, "Claude Code finds that one itself");
+        assert_eq!(memory_folder("codex-acp", &env, &checkout, dir.path()), None);
     }
 
     #[test]
@@ -3486,6 +3662,7 @@ mod tests {
             preset: "ask_before_commands".into(),
             mode: None,
             settings: Default::default(),
+            sandbox: None,
             updated_ms: 1,
         };
         store.put_agent_run(thread, &run("working")).await.expect("saves");

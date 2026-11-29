@@ -5,10 +5,12 @@ mod bundle;
 mod checkout;
 pub mod conventions;
 mod filters;
+mod folder;
 mod moves;
 mod notes;
 mod remote;
 mod untracked;
+mod watching;
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -21,6 +23,7 @@ use silt_types::GitOid;
 
 pub use checkout::ManagedCheckout;
 pub use filters::Filters;
+pub use folder::{folder_git_dir, folders_dir, is_recorded_folder};
 pub use moves::{BadGitState, GitState};
 pub use notes::{BlamedLine, NOTES_REF, changed_lines};
 pub use remote::{is_folder_project, normalize_remote};
@@ -35,6 +38,10 @@ pub enum GitError {
     Command { args: String, stderr: String },
     #[error("could not run git")]
     Spawn(#[from] std::io::Error),
+    #[error("{} can't be recorded without git: {why}", path.display())]
+    FolderRefused { path: PathBuf, why: &'static str },
+    #[error("{} has no git of its own, so its threads work in the folder itself", path.display())]
+    FolderOnly { path: PathBuf },
 }
 
 impl GitError {
@@ -60,6 +67,9 @@ pub struct TreeFile {
 pub struct Repo {
     root: PathBuf,
     repo: gix::Repository,
+    /// Whether this is a folder without git, recorded through a git
+    /// directory of Silt's own (ADR 0147).
+    folder: bool,
     /// Whether filtering needs the git CLI, as of when `.git/info/attributes`
     /// was last modified then.
     needs_git_cli_filters: Cell<Option<(bool, Option<std::time::SystemTime>)>>,
@@ -88,19 +98,59 @@ fn now_ns() -> i64 {
 }
 
 impl Repo {
-    /// The repository containing `path`, which must have a worktree.
+    /// The repository containing `path`, which must have a worktree, or the
+    /// folder without git containing it that Silt records, as
+    /// [`Repo::discover_in`] finds them in [`folders_dir`].
     pub fn discover(path: &Path) -> Result<Self, GitError> {
+        Self::discover_in(path, &folders_dir())
+    }
+
+    /// The repository containing `path`, or the folder without git
+    /// containing it whose git directory is in `folders`. The innermost
+    /// wins, as with nested repositories: a repository made around a
+    /// recorded folder leaves it recorded as it was, while one made in the
+    /// folder itself takes over from its git directory.
+    pub fn discover_in(path: &Path, folders: &Path) -> Result<Self, GitError> {
         let not_a_repo = || GitError::NotARepository { path: path.to_owned() };
-        let repo = gix::discover(path).map_err(|_| not_a_repo())?;
-        let root = repo.workdir().ok_or_else(not_a_repo)?.to_owned();
-        let root = silt_os::canonicalize(&root).unwrap_or(root);
-        Ok(Self {
+        let found = gix::discover(path).ok().and_then(|repo| {
+            let root = repo.workdir()?.to_owned();
+            Some((silt_os::canonicalize(&root).unwrap_or(root), repo))
+        });
+        let at = silt_os::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        for folder in at.ancestors() {
+            if found.as_ref().is_some_and(|(root, _)| root == folder) {
+                break;
+            }
+            if let Some(repo) = Self::open_folder(&folder_git_dir(folders, folder), folder) {
+                return Ok(repo);
+            }
+        }
+        let (root, repo) = found.ok_or_else(not_a_repo)?;
+        let repo = Self::new(root, repo, false);
+        repo.take_over_folder(folders);
+        Ok(repo)
+    }
+
+    fn new(root: PathBuf, repo: gix::Repository, folder: bool) -> Self {
+        Self {
             root,
             repo,
+            folder,
             needs_git_cli_filters: Cell::new(None),
             untracked: std::cell::RefCell::default(),
             filter_stack: std::cell::RefCell::default(),
-        })
+        }
+    }
+
+    /// What git needs to find a folder's git directory, which isn't in it.
+    fn location(&self) -> Vec<(String, String)> {
+        if !self.folder {
+            return Vec::new();
+        }
+        vec![
+            ("GIT_DIR".to_owned(), self.repo.git_dir().to_string_lossy().into_owned()),
+            ("GIT_WORK_TREE".to_owned(), self.root.to_string_lossy().into_owned()),
+        ]
     }
 
     pub fn root(&self) -> &Path {
@@ -220,6 +270,9 @@ impl Repo {
         if self.is_chat() {
             return Ok(silt_types::CHATS.to_owned());
         }
+        if let Some(memory) = self.memory_project() {
+            return Ok(memory);
+        }
         if let Some(origin) = self.remote_url("origin")? {
             return Ok(normalize_remote(&origin));
         }
@@ -236,6 +289,28 @@ impl Repo {
     /// names [`silt_types::CHATS`] as its project.
     pub fn is_chat(&self) -> bool {
         self.repo.config_snapshot().string(CHAT_KEY).is_some_and(|project| project.as_slice() == silt_types::CHATS.as_bytes())
+    }
+
+    /// The memory project a folder of a person's memory is marked with
+    /// (ADR 0137), from its local config, which no delta ever writes.
+    pub fn memory_project(&self) -> Option<String> {
+        let project = self.repo.config_snapshot().string(CHAT_KEY)?.to_string();
+        silt_types::is_memory(&project).then_some(project)
+    }
+
+    /// Makes the folder `path` of a person's memory a repository of the
+    /// memory project `project` (ADR 0137), with the same first commit as a
+    /// chat's, so every machine has it. What the folder holds is left.
+    pub fn init_memory(path: &Path, project: &str) -> Result<Self, GitError> {
+        if !silt_types::is_memory(project) {
+            return Err(GitError::Command { args: "init".into(), stderr: format!("{project} isn't a memory project") });
+        }
+        std::fs::create_dir_all(path)?;
+        run_git(path, &["init", "--quiet", "--initial-branch=main"], None)?;
+        run_git(path, &["config", CHAT_KEY, project], None)?;
+        let commit = chat_root(path)?;
+        run_git(path, &["update-ref", "refs/heads/main", &commit.to_string()], None)?;
+        Self::discover(path)
     }
 
     /// Makes `path` a chat's repository (ADR 0059): marked as one, with
@@ -257,14 +332,14 @@ impl Repo {
     }
 
     pub fn set_chat_workspace(&self, workspace: &str) -> Result<(), GitError> {
-        run_git(&self.root, &["config", WORKSPACE_KEY, workspace], None)?;
+        self.git(&["config", WORKSPACE_KEY, workspace], None)?;
         Ok(())
     }
 
     /// Makes a chat's repository an ordinary one, a project named by its
     /// folder (ADR 0053).
     pub fn leave_chats(&self) -> Result<(), GitError> {
-        run_git(&self.root, &["config", "--unset", CHAT_KEY], None)?;
+        self.git(&["config", "--unset", CHAT_KEY], None)?;
         Ok(())
     }
 
@@ -297,6 +372,11 @@ impl Repo {
                 Some(TreeFile { path: utf8_path(&entry.filepath)?, oid: oid(entry.oid), mode })
             })
             .collect())
+    }
+
+    /// A blob's size, from its header, without reading it.
+    pub fn blob_size(&self, oid: GitOid) -> Result<u64, GitError> {
+        Ok(self.repo.find_header(object_id(oid)).map_err(GitError::gix)?.size())
     }
 
     pub fn blob(&self, oid: GitOid) -> Result<Vec<u8>, GitError> {
@@ -346,7 +426,8 @@ impl Repo {
         if !dir.is_empty() {
             args.extend(["--", &pathspec]);
         }
-        let by_git = if kept { None } else { Some(git_command(&self.root, &args, &[]).stdin(Stdio::null()).spawn()?) };
+        let by_git =
+            if kept { None } else { Some(git_command(&self.root, &args, &self.location()).stdin(Stdio::null()).spawn()?) };
         let index = self.repo.index_or_empty().map_err(GitError::gix)?;
         let prefix = format!("{dir}/");
         let mut paths: Vec<String> = index
@@ -382,13 +463,45 @@ impl Repo {
             .zip(found)
             .filter_map(|(path, metadata)| {
                 let metadata = metadata?;
-                let stat = metadata.is_file().then(|| (metadata.len(), mtime_ns(&metadata)));
-                Some(ListedFile { path, stat })
+                let stat = metadata.is_file().then(|| silt_os::FileStat::of(&metadata));
+                Some(ListedFile { path, stat, executable: silt_os::is_executable(&metadata) })
             })
             .collect();
         listed.sort_unstable_by(|one, other| one.path.cmp(&other.path));
         listed.dedup_by(|one, other| one.path == other.path);
         Ok(listed)
+    }
+
+    /// The tracked files whose content may differ from `HEAD`'s, staged or
+    /// not, as `git status` finds them: with git's index, the untracked
+    /// files left to Silt's own listing. Files marked `skip-worktree` or
+    /// `assume-unchanged` are among them, as git doesn't look at those. Any
+    /// other tracked file there equals `HEAD`'s, unread. The index isn't
+    /// written, as a `git status` the person runs may be at work on it.
+    pub fn differing_from_head(&self) -> Result<HashSet<String>, GitError> {
+        let output = self.git(
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--untracked-files=no",
+                "--no-renames",
+                "--ignore-submodules=all",
+            ],
+            None,
+        )?;
+        let mut differing = parse_status(&output);
+        let index = self.repo.index_or_empty().map_err(GitError::gix)?;
+        let unlooked = gix::index::entry::Flags::SKIP_WORKTREE | gix::index::entry::Flags::ASSUME_VALID;
+        differing.extend(
+            index
+                .entries()
+                .iter()
+                .filter(|entry| entry.flags.intersects(unlooked))
+                .filter_map(|entry| utf8_path(entry.path(&index).as_bytes())),
+        );
+        Ok(differing)
     }
 
     /// Which of `paths` git ignores. Tracked files are never ignored, even
@@ -426,7 +539,7 @@ impl Repo {
         let use_git_cli = match self.needs_git_cli_filters.get() {
             Some((known, seen)) if seen == info => known,
             _ => {
-                let found = filters::uses_attributes_gix_gets_wrong(&self.root, self.repo.git_dir());
+                let found = filters::uses_attributes_gix_gets_wrong(self);
                 self.needs_git_cli_filters.set(Some((found, info)));
                 found
             }
@@ -445,7 +558,7 @@ impl Repo {
                 (gix::filter::Pipeline::new(&self.repo, stack).map_err(GitError::gix)?, index)
             }
         };
-        Ok(Filters::new(pipeline, index, &self.root, self.repo.common_dir(), use_git_cli))
+        Ok(Filters::new(pipeline, index, &self.root, self.repo.common_dir(), self.location(), use_git_cli))
     }
 
     pub fn attributes_changed(&self) {
@@ -464,7 +577,7 @@ impl Repo {
     pub fn needs_git_cli_filters(root: &Path) -> Result<FiltersCheck, GitError> {
         let repo = Self::discover(root)?;
         let info = repo.attributes_info();
-        Ok(FiltersCheck { needed: filters::uses_attributes_gix_gets_wrong(&repo.root, repo.repo.git_dir()), info })
+        Ok(FiltersCheck { needed: filters::uses_attributes_gix_gets_wrong(&repo), info })
     }
 
     /// Takes what [`Self::needs_git_cli_filters`] found.
@@ -479,13 +592,14 @@ impl Repo {
 
     /// Runs `git` in the worktree, failing on a non-zero exit.
     pub fn git(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, GitError> {
-        run_git(&self.root, args, stdin)
+        run_git_with(&self.root, args, stdin, &self.location())
     }
 
     /// Runs git with extra configuration given through the environment, so
     /// values such as tokens don't show up in process listings.
     pub fn git_with_config(&self, args: &[&str], config: &[(&str, &str)]) -> Result<Vec<u8>, GitError> {
-        let mut envs = vec![("GIT_CONFIG_COUNT".to_owned(), config.len().to_string())];
+        let mut envs = self.location();
+        envs.push(("GIT_CONFIG_COUNT".to_owned(), config.len().to_string()));
         for (index, (key, value)) in config.iter().enumerate() {
             envs.push((format!("GIT_CONFIG_KEY_{index}"), (*key).to_owned()));
             envs.push((format!("GIT_CONFIG_VALUE_{index}"), (*value).to_owned()));
@@ -611,9 +725,9 @@ pub struct FiltersCheck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedFile {
     pub path: String,
-    /// A regular file's size and `mtime_ns`; `None` for anything else, such
-    /// as a symlink.
-    pub stat: Option<(u64, i64)>,
+    /// A regular file's `stat`; `None` for anything else, such as a symlink.
+    pub stat: Option<silt_os::FileStat>,
+    pub executable: bool,
 }
 
 /// A file's modification time in nanoseconds since the epoch, 0 if unknown.
@@ -623,6 +737,23 @@ pub fn mtime_ns(metadata: &std::fs::Metadata) -> i64 {
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |duration| i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX))
+}
+
+/// The paths `git status --porcelain=v2 -z --no-renames` names: changed
+/// (`1`) and unmerged (`u`) entries.
+fn parse_status(output: &[u8]) -> HashSet<String> {
+    output
+        .split(|byte| *byte == 0)
+        .filter_map(|record| {
+            let fields = match record.first()? {
+                b'1' => 8,
+                b'u' => 10,
+                _ => return None,
+            };
+            let path = record.splitn(fields + 1, |byte| *byte == b' ').nth(fields)?;
+            utf8_path(path)
+        })
+        .collect()
 }
 
 /// Each path's `symlink_metadata` under `root`, if it's there: on several
@@ -650,6 +781,32 @@ fn utf8_path(path: &[u8]) -> Option<String> {
             tracing::warn!(path = %path.to_str_lossy(), "leaving out a file whose name isn't UTF-8");
             None
         }
+    }
+}
+
+/// Git's id for a blob of `size` bytes, computed as they go by, so a large
+/// file is compared with git's version of it without holding it.
+pub struct BlobId {
+    hasher: gix::hash::Hasher,
+    size: u64,
+    seen: u64,
+}
+
+impl BlobId {
+    pub fn new(size: u64) -> Self {
+        let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+        hasher.update(&gix::objs::encode::loose_header(gix::objs::Kind::Blob, size));
+        Self { hasher, size, seen: 0 }
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.hasher.update(bytes);
+        self.seen += bytes.len() as u64;
+    }
+
+    /// The id, unless the bytes weren't as many as said, or they collide.
+    pub fn finish(self) -> Option<GitOid> {
+        (self.seen == self.size).then(|| self.hasher.try_finalize().ok().map(oid)).flatten()
     }
 }
 

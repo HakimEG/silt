@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use silt_crdt::{InodeKind, Parent};
 use silt_log::{Author, Content, Family, Op};
 use silt_store::{
-    AgentMessageKind, AgentRunRecord, BlobStore, DiskFile, SearchHit, SearchRow, SessionFileOffset, SessionRead, SessionRecord,
-    Snapshot, Store, ThreadRecord, ThreadSeenRecord,
+    AgentMessageKind, AgentRunRecord, BlobStore, DiskFile, FolderFile, SearchHit, SearchRow, SessionFileOffset, SessionRead,
+    SessionRecord, Snapshot, Store, ThreadRecord, ThreadSeenRecord,
 };
 use silt_types::{ActorId, BlobHash, DeltaId, FamilyId, Frontier, Lamport, ThreadId};
 
@@ -264,9 +264,9 @@ fn titles(count: usize) -> Vec<silt_log::Delta> {
 async fn a_queue_keeps_its_order_through_edits_moves_and_takes() {
     let (_dir, store) = store_with_thread().await;
     let texts = |queue: Vec<silt_store::QueuedPrompt>| queue.into_iter().map(|queued| queued.text).collect::<Vec<_>>();
-    let first = store.enqueue(THREAD, "ada", "first", 1, false).await.expect("adds");
-    let second = store.enqueue(THREAD, "ada", "second", 2, false).await.expect("adds");
-    store.enqueue(THREAD, "bob", "urgent", 3, true).await.expect("adds at the front");
+    let first = store.enqueue(THREAD, "ada", "first", &[], 1, false).await.expect("adds");
+    let second = store.enqueue(THREAD, "ada", "second", &[], 2, false).await.expect("adds");
+    store.enqueue(THREAD, "bob", "urgent", &[], 3, true).await.expect("adds at the front");
     assert_eq!(texts(store.queue(THREAD).await.expect("reads")), ["urgent", "first", "second"]);
 
     assert!(store.edit_queued(THREAD, first, "first, edited").await.expect("edits"));
@@ -280,6 +280,24 @@ async fn a_queue_keeps_its_order_through_edits_moves_and_takes() {
 }
 
 #[tokio::test]
+async fn a_queued_prompt_keeps_its_files_in_order() {
+    let (_dir, store) = store_with_thread().await;
+    let files = [
+        silt_store::QueuedFile { name: "shot.png".into(), mime: "image/png".into() },
+        silt_store::QueuedFile { name: "notes.txt".into(), mime: "text/plain".into() },
+    ];
+    let id = store.enqueue(THREAD, "ada", "look at these", &files, 1, false).await.expect("adds");
+    store.enqueue(THREAD, "ada", "and then this", &[], 2, false).await.expect("adds");
+    let queue = store.queue(THREAD).await.expect("reads");
+    assert_eq!(queue[0].files, files);
+    assert!(queue[1].files.is_empty());
+    assert!(store.edit_queued(THREAD, id, "look at these, edited").await.expect("edits"));
+    assert_eq!(store.queued_ids().await.expect("reads").len(), 2);
+    let taken = store.take_next(THREAD).await.expect("takes").expect("one");
+    assert_eq!((taken.text.as_str(), taken.files.as_slice()), ("look at these, edited", files.as_slice()), "an edit keeps them");
+}
+
+#[tokio::test]
 async fn a_thread_s_agent_run_is_kept_and_replaced() {
     let (dir, store) = store_with_thread().await;
     assert!(store.agent_runs().await.expect("reads").is_empty());
@@ -290,12 +308,14 @@ async fn a_thread_s_agent_run_is_kept_and_replaced() {
         preset: "ask_before_commands".into(),
         mode: Some("auto".into()),
         settings: [("model".to_owned(), "gpt-6.2-sol".to_owned())].into(),
+        sandbox: None,
         updated_ms: 5,
     };
     store.put_agent_run(THREAD, &run).await.expect("saves");
     run.state = "error".into();
     run.settings.insert("effort".into(), "high".into());
     run.error = Some("it crashed".into());
+    run.sandbox = Some(r#"{"on":true,"network":"gateway"}"#.into());
     store.put_agent_run(THREAD, &run).await.expect("replaces");
     drop(store);
     let store = Store::open(dir.path()).await.expect("reopens");
@@ -362,15 +382,20 @@ async fn checkouts_and_disk_state() {
     let checkout = store.add_checkout(THREAD, &PathBuf::from("/repo"), ActorId(5), false, 1).await.expect("checkout");
     let file = DiskFile {
         inode: DeltaId::new(ActorId(1), Lamport(1)),
-        hash: BlobHash([1; 32]),
+        hash: Some(BlobHash([1; 32])),
         size: 3,
         mtime_ns: 99,
+        executable: false,
         version: Frontier::single(DeltaId::new(ActorId(5), Lamport(2))),
     };
     store.put_disk_file(checkout.id, "src/main.rs", &file).await.expect("put");
-    let updated = DiskFile { size: 4, ..file };
+    assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], file);
+    let updated = DiskFile { size: 4, executable: true, ..file.clone() };
     store.put_disk_file(checkout.id, "src/main.rs", &updated).await.expect("update");
     assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], updated);
+    let unread = DiskFile { hash: None, ..file };
+    store.put_disk_files(checkout.id, &[("src/main.rs", unread.clone())]).await.expect("unread");
+    assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], unread);
     store.remove_disk_file(checkout.id, "src/main.rs").await.expect("remove");
     assert!(store.disk_files(checkout.id).await.expect("files").is_empty());
     assert_eq!(store.checkouts().await.expect("checkouts"), vec![checkout]);
@@ -561,4 +586,41 @@ async fn an_agents_presence_and_messages_are_kept_once() {
 
     store.remove_thread(THREAD).await.expect("removes");
     assert!(store.take_agent_messages(OTHER).await.expect("taken").is_empty(), "messages from a removed thread go with it");
+}
+
+#[tokio::test]
+async fn a_folders_files_keep_what_still_holds() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = Store::open(dir.path()).await.expect("opens");
+    let folder = PathBuf::from("/repo");
+    let stat = silt_os::FileStat { size: 3, mtime_ns: 100, ctime_ns: 100, ino: u64::MAX, mode: 0o100_644 };
+    let seconds = |count: i64| 100 + count * 1_000_000_000;
+    let hashed = FolderFile { stat, hash: Some(BlobHash([1; 32])), oid: None, observed_ns: seconds(3) };
+    store.put_folder_files(&folder, &[("a", hashed)]).await.expect("put");
+    let oid = silt_types::GitOid([2; 20]);
+    store
+        .put_folder_files(&folder, &[("a", FolderFile { hash: None, oid: Some(oid), observed_ns: seconds(4), ..hashed })])
+        .await
+        .expect("put");
+    let found = store.folder_files(&folder).await.expect("reads")["a"];
+    assert_eq!(
+        found,
+        FolderFile { oid: Some(oid), observed_ns: seconds(4), ..hashed },
+        "the same bytes, as git and as capture saw them"
+    );
+    assert!(found.holds_for(&stat));
+    assert!(!found.holds_for(&silt_os::FileStat { ino: 1, ..stat }), "another file put in its place");
+
+    let racy = FolderFile { stat: silt_os::FileStat { mtime_ns: seconds(5), ..stat }, observed_ns: seconds(6), ..hashed };
+    store.put_folder_files(&folder, &[("a", racy)]).await.expect("put");
+    assert!(
+        !store.folder_files(&folder).await.expect("reads")["a"].holds_for(&racy.stat),
+        "written within 2 s of being looked at"
+    );
+    let later = FolderFile { hash: None, oid: Some(oid), observed_ns: seconds(9), ..racy };
+    store.put_folder_files(&folder, &[("a", later)]).await.expect("put");
+    assert_eq!(store.folder_files(&folder).await.expect("reads")["a"].hash, None, "a racy row's hash isn't trusted");
+
+    store.forget_folder_files(&folder, &["a"]).await.expect("forgets");
+    assert!(store.folder_files(&folder).await.expect("reads").is_empty());
 }

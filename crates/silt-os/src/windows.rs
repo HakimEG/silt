@@ -139,8 +139,30 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)
 }
 
+/// The serial number of the volume `path` is on; a directory opens only
+/// with backup semantics.
+pub fn volume(path: &Path) -> io::Result<u64> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+    };
+    let file = fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(u64::from(info.dwVolumeSerialNumber))
+}
+
 pub fn is_executable(_metadata: &fs::Metadata) -> bool {
     false
+}
+
+/// Windows' file index needs an open handle, and its change time isn't in
+/// `Metadata`, so only the creation time is compared.
+pub fn stat_extra(metadata: &fs::Metadata) -> (i64, u64, u32) {
+    (i64::try_from(metadata.creation_time()).unwrap_or(i64::MAX), 0, metadata.file_attributes())
 }
 
 /// The directories the machine's and the user's `Path` list now, expanded,
@@ -372,6 +394,12 @@ pub fn link(target: &Path, link: &Path) -> io::Result<()> {
     } else {
         std::os::windows::fs::symlink_file(target, link).or_else(|_| fs::copy(target, link).map(|_| ()))
     }
+}
+
+pub fn unlink(link: &Path) -> io::Result<()> {
+    use std::os::windows::fs::FileTypeExt as _;
+    // A link to a folder, junctions too, goes as a folder does.
+    if fs::symlink_metadata(link)?.file_type().is_symlink_dir() { fs::remove_dir(link) } else { fs::remove_file(link) }
 }
 
 pub fn is_root() -> bool {

@@ -16,6 +16,7 @@ mod entry;
 mod error;
 pub mod gemini;
 pub mod history;
+pub mod memory;
 pub mod oneshot;
 pub mod opencode;
 pub mod qudiks;
@@ -208,6 +209,40 @@ pub struct LaunchPlan {
     pub env: Vec<(String, String)>,
     /// Where it keeps what it remembers of the project, from [`Agent::memory`].
     pub memory: Option<PathBuf>,
+}
+
+/// The project's memory every agent shares while they share memory (ADR
+/// 0137): Claude Code's folder for the project at `cwd`, which Silt keeps
+/// every thread of the project in.
+pub fn shared_memory(home: &Path, env: &dyn Fn(&str) -> Option<String>, cwd: &Path) -> Option<PathBuf> {
+    let root = project_root(cwd)?;
+    claude::ClaudeCode
+        .memory_stores(home, env, Some(&root))
+        .into_iter()
+        .find(|store| store.kind == memory::Kind::Memory)
+        .map(|store| store.path)
+}
+
+/// The root an agent keys a project by for the folder `cwd`: a managed
+/// checkout's clone, a worktree's main working tree, else the nearest
+/// folder with a `.git`. `None` outside a repository.
+pub fn project_root(cwd: &Path) -> Option<PathBuf> {
+    if let Some(clone) = managed_clone(cwd) {
+        return Some(clone);
+    }
+    let dot_git = cwd.ancestors().map(|dir| dir.join(".git")).find(|path| path.exists())?;
+    let root = dot_git.parent()?.to_path_buf();
+    let Ok(pointer) = std::fs::read_to_string(&dot_git) else { return Some(root) };
+    // A worktree's `.git` names `<common>/worktrees/<id>`.
+    let git_dir = PathBuf::from(pointer.trim().strip_prefix("gitdir:").unwrap_or_default().trim());
+    let git_dir = if git_dir.is_absolute() { git_dir } else { root.join(git_dir) };
+    match git_dir.parent() {
+        Some(worktrees) if worktrees.file_name().is_some_and(|name| name == "worktrees") => {
+            let common = worktrees.parent()?;
+            Some(if common.file_name().is_some_and(|name| name == ".git") { common.parent()?.to_path_buf() } else { root })
+        }
+        _ => Some(root),
+    }
 }
 
 /// The clone a managed checkout at or above `cwd` was made from: its git dir
@@ -431,6 +466,62 @@ pub trait Agent: Send + Sync {
     /// the thread (ADR 0137). `env` reads the run's variables.
     fn memory(&self, _home: &Path, _env: &dyn Fn(&str) -> Option<String>, _cwd: &Path) -> Option<PathBuf> {
         None
+    }
+    /// Brings what threads remembered in folders of their own into the one
+    /// [`Agent::memory`] gives the project at `cwd`, once, before a run there.
+    /// Gives the memories brought in. `env` reads the run's variables.
+    /// `shared` is the folder every agent shares for the project while
+    /// agents share memory (ADR 0137), which its own may be linked to.
+    fn gather_memory(
+        &self,
+        _home: &Path,
+        _env: &dyn Fn(&str) -> Option<String>,
+        _cwd: &Path,
+        _shared: Option<&Path>,
+    ) -> std::io::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Brings what it remembered about the person outside its memory, such
+    /// as Gemini CLI's added lines in `GEMINI.md`, into `everywhere`, once:
+    /// `brought` keeps what was. Gives the memories brought in.
+    fn bring_in_everywhere(
+        &self,
+        _home: &Path,
+        _env: &dyn Fn(&str) -> Option<String>,
+        _everywhere: &Path,
+        _brought: &Path,
+    ) -> std::io::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Moves what it filed about the person under the project at `cwd`,
+    /// memories of kind `user`, to the store `everywhere`, which every
+    /// project reads (ADR 0137). Gives the memories moved.
+    fn move_person_memory(
+        &self,
+        home: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+        cwd: &Path,
+        everywhere: &Path,
+    ) -> std::io::Result<Vec<String>> {
+        let Some(root) = project_root(cwd) else { return Ok(Vec::new()) };
+        let mut moved = Vec::new();
+        for store in self.memory_stores(home, env, Some(&root)) {
+            if store.kind == memory::Kind::Memory {
+                moved.extend(memory::move_kind(&store.path, "user", everywhere)?);
+            }
+        }
+        Ok(moved)
+    }
+    /// It's given the index of what holds in every project, as its own
+    /// memory has no place for it.
+    fn reads_everywhere(&self) -> bool {
+        false
+    }
+    /// Where it keeps what it remembers of the project whose clone is
+    /// `project`, or, without one, what it remembers everywhere (ADR 0137).
+    /// `env` reads the run's variables.
+    fn memory_stores(&self, _home: &Path, _env: &dyn Fn(&str) -> Option<String>, _project: Option<&Path>) -> Vec<memory::Store> {
+        Vec::new()
     }
     /// The model APIs it calls with a key from a variable, which Silt's
     /// gateway adds instead, so its sandbox never holds the key (ADR 0093).

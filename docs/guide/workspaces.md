@@ -39,11 +39,21 @@ A workspace's defaults only preselect. In Settings › Workspaces, under **New t
 
 Rules refuse; they don't just preselect. `silt claude` in a workspace that doesn't allow Claude stops and says which rule, and `silt claude --dangerously-skip-permissions` under a cap does too. So does the web UI, which also greys out what the rules refuse. Silt also passes each agent its own locks: Claude Code gets settings with bypass permissions turned off and its sandbox on, Codex its sandbox and approval modes.
 
+## Files too large to record
+A file over the record limit, 100 MiB unless you set another, is in its thread by its path and size only: Silt never reads it, so it isn't stored, uploaded or written on another machine. When its size or modification time changes, the thread records that it changed. Resumed elsewhere, it's left out of the checkout, and that isn't recorded as deleting it.
+```bash
+silt workspace record-limit                           # this clone's project's limit, and what sets it
+silt workspace record-limit --set 500                 # this project's own, on this machine
+silt workspace record-limit --workspace Work --set 20 # a workspace's, which its projects take unless they set one
+silt workspace record-limit --clear                   # back to the workspace's
+```
+Raising it records the files now under it at the next scan. Lowering it leaves files already recorded as they are; a later change to one over the new limit is recorded by its size.
+
 ## Silt's sandbox
 ```bash
 silt workspace policy Work --silt-sandbox on
 ```
-A workspace with Silt's sandbox on runs every agent Silt starts in it, whichever agent it is and whether it starts from the terminal or the web UI. In the web UI it's **Run its agents in Silt's sandbox**, under Settings › Workspaces › What its agents can reach. It wraps the whole agent: its tools, its MCP servers and everything they run. It keeps an eager agent away from production, your credentials and the rest of your machine; it doesn't make code the agent wrote safe to run, so review its changes before you trust them. [Silt's sandbox: what it protects, and what it doesn't](sandbox.md) says more.
+A workspace with Silt's sandbox on runs every agent Silt starts in it, whichever agent it is and whether it starts from the terminal or the web UI. In the web UI it's **Run its agents in Silt's sandbox**, under Settings › Workspaces › What its agents can reach. One thread can choose otherwise: the shield before the agent's mark in its composer turns the sandbox on or off for that thread and sets what it reaches, starting from the workspace's rules, and **Make it the workspace's** saves the choice back. An org's policy still holds a thread's choice, so a sandbox it requires can't be turned off there. It wraps the whole agent: its tools, its MCP servers and everything they run. It keeps an eager agent away from production, your credentials and the rest of your machine; it doesn't make code the agent wrote safe to run, so review its changes before you trust them. [Silt's sandbox: what it protects, and what it doesn't](sandbox.md) says more.
 
 **Isolation** says what makes the sandbox (`--backend`). For now that's bubblewrap, on Linux, and it's picked once the sandbox is on: Silt uses the system's (`apt install bubblewrap`), or a `silt-bwrap` beside `silt`. Containers and virtual machines are to come, and Settings lists them already. Where it can't be made, agents don't start in that workspace, and the refusal says why. `silt access doctor` checks a machine, and Settings says so too.
 - **What it sees:** a root of its own, holding the system and your toolchains read-only, and the thread's checkout and the agent's own folder (such as `~/.claude`) writable. Caches such as `~/.cache`, `~/.npm` and `~/.cargo/registry` are writable too. Of the agent's folder, it sees this project's sessions only, not other projects'.

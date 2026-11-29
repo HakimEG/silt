@@ -156,6 +156,7 @@ Show a merge request: summary, conflict hints, diff and the fork's conversation
 Merge it into its target (on the device working on the target)
 
 - `<MR>`
+- `--keep <PATH=SIDE>`: Which side a binary file both sides changed keeps, as <path>=fork or <path>=target; once for each such file
 
 ### `silt mr decline`
 
@@ -495,6 +496,15 @@ Put this clone's project, or `--project`'s, in a workspace; `--rules` puts it ba
 ### `silt workspace which`
 
 Say which workspace this clone is in, and the rules in effect there
+
+### `silt workspace record-limit`
+
+Show or set the record limit: files over it are recorded by path and size, never read. This clone's project's, by default
+
+- `--set <SET>`: The limit in MiB; shows it when neither this nor `--clear` is given
+- `--clear`: Drop it, for the workspace's or the default (100 MiB) to apply
+- `--workspace <WORKSPACE>`: A workspace's own limit, which its projects take unless they set one
+- `--project <PROJECT>`: The project, by its normalized remote; this clone's by default
 
 ### `silt workspace policy`
 

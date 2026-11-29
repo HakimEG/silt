@@ -7,7 +7,7 @@ With the desktop app installed (`silt-desktop` beside `silt` or on your `PATH`, 
 ## The first time
 With no projects yet, the new thread lists the folders on this machine where your agents have run sessions, found without asking. **Start here** adds one as a project. You can also start a new project, open another folder or clone a repository. Silt offers to import the sessions it found, as `silt import` does; nothing is imported until you say so.
 
-A folder that isn't a git repository is listed but can't start threads yet: ask an agent to `git init` it first.
+A folder that isn't a git repository starts threads too, without a `.git` added to it: Silt keeps a git directory for it in its data directory, under `folders/`, and its threads work in the folder itself, so Worktree and Cloud are off there. That directory's `info/exclude` lists what isn't recorded, such as other version controls' directories, `node_modules`, `target`, `build` and `dist`, and Unity's and Unreal's caches; edit it to record more or less, and the folder's own `.gitignore` files apply too. Like a repository without a remote, such a folder's threads stay on this machine until you give its project a server in Settings › Projects. Once you run `git init` in the folder, its threads go on in the repository ([ADR 0147](../adr/0147-folders-without-git-through-a-git-directory-of-silts-own.md)).
 
 ## The sidebar
 Every page shares the sidebar:
@@ -75,8 +75,8 @@ Commands stand on their own, as `$ command` with the last lines of their output,
 
 **Prompting.** ⏎ sends and ⇧⏎ starts a new line. There's no send arrow, except on a touch screen, where ⏎ starts a new line and the arrow sends.
 - **Send** prompts the agent now.
-- While it works, **Queue** (⏎) holds your prompt until it's ready. Queued prompts can be edited, reordered and removed until they're sent.
-- **Steer now** (⌘⏎, Ctrl+⏎) tells the agent your prompt at once. An agent that can take it mid-turn (Codex) hears it in the turn it runs, and the command it's running goes on. Any other's turn is cancelled, which ends what it was running, and your prompt is sent next.
+- While it works, ⏎ **steers** an agent that can take a prompt mid-turn (Claude, Codex, OpenCode): it hears your prompt once the step it's on ends, such as the command it's running, and goes on in the same turn. Your prompt shows dashed where it will land until the agent takes it in; **Send now** beside it stops the turn and sends it at once. **Queue** (⌘⏎, Ctrl+⏎) holds it for when the turn ends instead. If the agent refuses a steer, it waits in the queue.
+- For any other agent, ⏎ **queues** your prompt until the agent is ready, and **Steer now** (⌘⏎, Ctrl+⏎) cancels its turn, which ends what it was running, and sends your prompt next. Queued prompts can be edited, reordered and removed until they're sent.
 - **Stop the turn** (Esc, or the square beside the microphone), or **Stop agent** at the bottom of the agent's menu, its logo under the composer.
 
 **Attachments.** Paste an image or file into either composer, drop it on one, or pick it from the composer's **+**; New thread sends it with the first prompt. Any file goes: images, text and PDFs go in the prompt as far as the agent takes them, and anything else, such as a spreadsheet, a Word document or a long log, is saved on the agent's machine under `$SILT_HOME/attachments/` and the agent is told where. Files have no size limit: each uploads to the machine as you attach it, with its progress on its chip, and the prompt goes once they're all there. A video goes to the agent as a file it can read, as no agent takes video in a prompt, and an image larger than 2048 px goes as a 2048 px copy. They're kept with the thread, and images and videos show in your message.

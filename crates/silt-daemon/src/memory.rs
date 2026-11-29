@@ -25,6 +25,11 @@ const BUDGET_MB: u64 = 1024;
 /// take one first: replaying fewer when it's loaded again costs little.
 const SNAPSHOT_ON_UNLOAD: usize = 50;
 
+/// How often the digests of the families held whose logs grew are kept, so
+/// a daemon ended without `Shutdown`, as Windows ends it at every shutdown
+/// and logoff, starts with at most this much of them stale.
+const KEEP_DIGESTS_EVERY: Duration = Duration::from_secs(3 * 60);
+
 /// How often files' states no snapshot names are looked for.
 const SWEEP_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -33,11 +38,12 @@ const SWEEP_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// still read it.
 const SWEEP_GRACE: Duration = Duration::from_secs(60 * 60);
 
-/// When the daemon last let go of what was unused, when it next sweeps, and
-/// how much the families it holds may take.
+/// When the daemon last let go of what was unused, when it next keeps the
+/// digests and sweeps, and how much the families it holds may take.
 #[derive(Debug)]
 pub(crate) struct Kept {
     released: Instant,
+    digests_at: Instant,
     sweep_at: Instant,
     pub(crate) budget: u64,
 }
@@ -48,11 +54,20 @@ impl Default for Kept {
     /// start writes are kept that long anyway.
     fn default() -> Self {
         let now = Instant::now();
-        Self { released: now, sweep_at: now + SWEEP_GRACE, budget: budget() }
+        Self { released: now, digests_at: now + KEEP_DIGESTS_EVERY, sweep_at: now + SWEEP_GRACE, budget: budget() }
     }
 }
 
 impl Kept {
+    /// Whether to keep the digests at `now`, setting when to next if so.
+    fn digests_due(&mut self, now: Instant) -> bool {
+        if now < self.digests_at {
+            return false;
+        }
+        self.digests_at = now + KEEP_DIGESTS_EVERY;
+        true
+    }
+
     /// Whether to sweep at `now`, setting when to sweep next if so.
     fn sweep_due(&mut self, now: Instant) -> bool {
         if now < self.sweep_at {
@@ -100,8 +115,12 @@ impl Core {
             }
             silt_os::return_freed_memory();
         }
+        if self.resident && self.kept.digests_due(Instant::now()) {
+            self.keep_digests().await;
+        }
         if self.resident && self.kept.sweep_due(Instant::now()) {
             self.sweep_file_states().await;
+            self.start_blob_sweep();
         }
     }
 
@@ -170,9 +189,10 @@ impl Core {
         }
     }
 
-    /// Keeps the digests of the families held whose logs grew, as the daemon
-    /// stops, so the next start finds them up to date. Snapshots wait for the
-    /// next load, which replays what came since: stopping stays quick.
+    /// Keeps the digests of the families held whose logs grew, now and then
+    /// and as the daemon stops, so the next start finds them up to date.
+    /// Snapshots wait for the next load, which replays what came since:
+    /// stopping stays quick.
     pub(crate) async fn keep_digests(&mut self) {
         let positions = self.store.positions().await.unwrap_or_default();
         for family in self.families.loaded_ids() {
@@ -261,27 +281,115 @@ impl Core {
                 }
             }
         }
-        let stored = match self.store.files().list().await {
+        let stored = match self.store.stored_file_states().await {
             Ok(stored) => stored,
             Err(error) => {
                 warn!(%error, "could not list files' states");
                 return;
             }
         };
-        let now = SystemTime::now();
-        let mut removed = 0;
-        for (hash, written) in stored {
-            if !named.contains(&hash)
-                && now.duration_since(written).is_ok_and(|age| age > SWEEP_GRACE)
-                && self.store.files().remove(hash).await.is_ok()
-            {
-                removed += 1;
+        let Some(before) = SystemTime::now().checked_sub(SWEEP_GRACE) else {
+            return;
+        };
+        let unnamed: Vec<BlobHash> = stored
+            .into_iter()
+            .filter(|(hash, written)| !named.contains(hash) && *written < before)
+            .map(|(hash, _)| hash)
+            .collect();
+        let removed = match self.store.remove_file_states(&unnamed, before).await {
+            Ok(removed) => removed,
+            Err(error) => {
+                warn!(%error, "could not remove files' states");
+                return;
             }
-        }
+        };
         if removed > 0 {
             debug!(removed, "removed files' states no snapshot names");
         }
     }
+}
+
+impl Core {
+    /// Sweeps the blobs nothing names off the event loop: reading every
+    /// family's deltas takes a while.
+    fn start_blob_sweep(&self) {
+        let shown: HashSet<BlobHash> = self.media_files.lock().expect("lock").iter().map(|(_, hash)| *hash).collect();
+        let (store, data_dir) = (self.store.clone(), self.data_dir.clone());
+        tokio::spawn(async move {
+            let Some(before) = SystemTime::now().checked_sub(BLOB_GRACE) else {
+                return;
+            };
+            match sweep_blobs(&store, shown, before).await {
+                Ok(0) => {}
+                Ok(removed) => {
+                    debug!(removed, "removed blobs nothing names");
+                    crate::media::prune_previews(&data_dir, store.blobs());
+                }
+                Err(error) => warn!(%error, "not sweeping blobs: what names them couldn't all be read"),
+            }
+        });
+    }
+}
+
+/// How old a blob nothing names must be before it's removed. A capture
+/// stores a blob before the delta naming it, here or in a hook's process,
+/// and storing one again makes it new (`BlobStore::put`).
+const BLOB_GRACE: Duration = Duration::from_secs(60 * 60);
+
+/// Removes the blobs written before `before` that nothing names, and says
+/// how many went. A blob is kept when any of these names it; a new kind of
+/// reference to a blob is added here, or its blobs go:
+///
+/// - a stored delta, as the blob it carries (`Delta::blob`): files' content
+///   (`Content::Blob`), conversation attachments (`ConvOp::Attachment`:
+///   uploads, artifacts' versions, files, previews, thumbnails and
+///   design-system CSS, a session's side files), translated lines
+///   (`ConvOp::SessionTranslated`), git bundles (`GitOp::Bundle`) and page
+///   assets (`PageOp::Asset`);
+/// - a stored delta, as a hash written out in its text: conversation records
+///   (a prompt's media and previews when it has no session to attach them
+///   to), artifacts' files and styles, and page data such as a thumbnail;
+/// - a note that it waits to be uploaded after its deltas (`.deferred`), so
+///   a blob no server has yet stays;
+/// - a note that a server refused it (`.refused`): no server has it either;
+/// - a file page showing it now (`shown`, held in memory).
+///
+/// Not references: snapshots and digests, projections of the deltas kept
+/// and dropped with them; checkouts' `disk_files` hashes, compared with
+/// what's on disk but never read from the store; previews under
+/// `previews/`, made again from their blob and pruned after it.
+///
+/// Blobs this machine only fetched from a server to show are named by no
+/// delta here and go, to be fetched again when next shown. If any of this
+/// can't be read, nothing goes.
+pub(crate) async fn sweep_blobs(
+    store: &silt_store::Store,
+    shown: HashSet<BlobHash>,
+    before: SystemTime,
+) -> Result<usize, silt_store::StoreError> {
+    let blobs = store.blobs();
+    blobs.restore_set_aside().await?;
+    let mut kept = shown;
+    kept.extend(blobs.deferred_uploads()?.into_iter().map(|(hash, _)| hash));
+    kept.extend(blobs.refused_blobs()?);
+    let candidates: HashSet<BlobHash> = blobs
+        .list()
+        .await?
+        .into_iter()
+        .filter(|(hash, written)| *written < before && !kept.contains(hash))
+        .map(|(hash, _)| hash)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    let named = store.named_among(candidates.clone()).await?;
+    let mut removed = 0;
+    for hash in candidates.difference(&named) {
+        if blobs.remove_if_older(*hash, before).await? {
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 fn budget() -> u64 {
@@ -305,6 +413,182 @@ mod tests {
     use crate::core::Event;
     use crate::protocol::Request;
 
+    /// A store whose one family's deltas do `ops`, each naming blob `named`
+    /// when told to, with `named` and an unnamed blob stored.
+    async fn store_naming(ops: impl FnOnce(BlobHash) -> Vec<Op>) -> (tempfile::TempDir, Store, BlobHash, BlobHash) {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = Store::open(data.path()).await.expect("opens");
+        let thread = ThreadRecord {
+            id: THREAD,
+            family: FAMILY,
+            repo_root: data.path().to_owned(),
+            repo: "example.com/repo".into(),
+            created_ms: 1,
+            owner: String::new(),
+        };
+        store.create_thread(&thread).await.expect("thread");
+        let named = store.blobs().put(b"named").await.expect("put");
+        let unnamed = store.blobs().put(b"named by nothing").await.expect("put");
+        let mut family = Family::new();
+        let mut log = Vec::new();
+        for op in ops(named) {
+            let delta = family.delta(ActorId(2), THREAD, Author::User, 5, family.thread_head(THREAD), op);
+            let _ = family.apply(delta.clone(), &mut HashMap::new());
+            log.push(delta);
+        }
+        store.append_deltas(FAMILY, &log).await.expect("appends");
+        (data, store, named, unnamed)
+    }
+
+    /// As though the grace had passed since every blob was stored.
+    fn after_grace() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(1)
+    }
+
+    fn session() -> silt_log::SessionRef {
+        silt_log::SessionRef { agent: "claude".into(), id: "s1".into() }
+    }
+
+    /// Sweeps once the grace has passed, and says whether `named` stayed
+    /// and the blob nothing names went.
+    async fn swept(ops: impl FnOnce(BlobHash) -> Vec<Op>) -> bool {
+        let (_data, store, named, unnamed) = store_naming(ops).await;
+        assert_eq!(sweep_blobs(&store, HashSet::new(), after_grace()).await.expect("sweeps"), 1);
+        assert!(!store.blobs().contains(unnamed), "a blob nothing names goes");
+        store.blobs().contains(named)
+    }
+
+    #[tokio::test]
+    async fn a_blob_whose_only_delta_was_purged_goes_once_the_grace_has_passed() {
+        let attach = |blob| vec![Op::Conv(ConvOp::Attachment { session: session(), name: "a.txt".into(), blob })];
+        let (_data, store, named, unnamed) = store_naming(attach).await;
+        assert_eq!(sweep_blobs(&store, HashSet::new(), SystemTime::now() - SWEEP_GRACE).await.expect("sweeps"), 0);
+        assert!(store.blobs().contains(unnamed), "not before the grace has passed");
+        store.replace_deltas(FAMILY, &[]).await.expect("purges");
+        assert_eq!(sweep_blobs(&store, HashSet::new(), after_grace()).await.expect("sweeps"), 2);
+        assert!(!store.blobs().contains(named) && !store.blobs().contains(unnamed));
+    }
+
+    #[tokio::test]
+    async fn a_files_content_stays() {
+        assert!(
+            swept(|blob| vec![Op::Create {
+                kind: silt_crdt::InodeKind::File,
+                parent: silt_crdt::Parent::Root,
+                name: "image.png".into(),
+                content: silt_log::Content::Blob(blob),
+                executable: false,
+            }])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn an_attachment_stays() {
+        assert!(
+            swept(|blob| vec![Op::Conv(ConvOp::Attachment { session: session(), name: "artifact/x/v1/files/a".into(), blob })])
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn translated_lines_stay() {
+        assert!(swept(|lines| vec![Op::Conv(ConvOp::SessionTranslated { session: session(), lines })]).await);
+    }
+
+    #[tokio::test]
+    async fn a_git_bundle_stays() {
+        assert!(swept(|blob| vec![Op::Git(GitOp::Bundle { commits: vec![COMMIT], blob })]).await);
+    }
+
+    #[tokio::test]
+    async fn a_page_asset_stays() {
+        assert!(
+            swept(|blob| vec![Op::Page(silt_log::PageOp::Asset {
+                artifact: silt_types::ArtifactId([1; 6]),
+                asset: "a1".into(),
+                blob,
+                name: "logo.png".into(),
+                media_type: "image/png".into(),
+                size: 5,
+            })])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_conversation_records_media_stays() {
+        let line = |blob: BlobHash| {
+            serde_json::json!({"type": "prompt", "media": [{"stored": {"blob": blob.to_string(), "previews": []}}]}).to_string()
+        };
+        assert!(
+            swept(|blob| vec![Op::Conv(ConvOp::Native {
+                session: session(),
+                file: silt_log::SessionFile::Main,
+                line: line(blob)
+            })])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn an_artifacts_style_and_previews_named_in_its_record_stay() {
+        let record = |blob: BlobHash| {
+            serde_json::json!({"artifact": {"files": {}, "style": blob.to_string(), "previews": [{"blob": blob.to_string()}]}})
+                .to_string()
+        };
+        assert!(
+            swept(|blob| vec![Op::Conv(ConvOp::Native {
+                session: session(),
+                file: silt_log::SessionFile::Subagent("artifacts".into()),
+                line: record(blob),
+            })])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thumbnail_named_in_page_data_stays() {
+        let value = |blob: BlobHash| serde_json::json!({"blob": blob.to_string(), "version": 1}).to_string();
+        assert!(
+            swept(|blob| vec![Op::Page(silt_log::PageOp::Set {
+                artifact: silt_types::ArtifactId([1; 6]),
+                path: "_thumbnail".into(),
+                value: value(blob),
+            })])
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blob_not_yet_uploaded_or_refused_or_shown_stays() {
+        let (_data, store, deferred, unnamed) = store_naming(|_| Vec::new()).await;
+        store.blobs().defer_upload(deferred, &FAMILY.to_string()).await.expect("defers");
+        let refused = store.blobs().put(b"too large for the server").await.expect("put");
+        store.blobs().note_refused(refused, "at most 1 MiB").await.expect("notes");
+        let shown = store.blobs().put(b"on a file page").await.expect("put");
+        assert_eq!(sweep_blobs(&store, HashSet::from([shown]), after_grace()).await.expect("sweeps"), 1);
+        assert!(!store.blobs().contains(unnamed));
+        assert!(store.blobs().contains(deferred) && store.blobs().contains(refused) && store.blobs().contains(shown));
+    }
+
+    #[tokio::test]
+    async fn a_blob_stored_again_since_the_sweep_began_stays() {
+        let (_data, store, _, unnamed) = store_naming(|_| Vec::new()).await;
+        let cutoff = SystemTime::now() - Duration::from_secs(1);
+        let old = SystemTime::now() - Duration::from_secs(10);
+        // Small, so it's kept raw, under its hash.
+        let hex = unnamed.to_string();
+        std::fs::File::options()
+            .write(true)
+            .open(store.blobs().root().join(&hex[..2]).join(&hex[2..]))
+            .and_then(|file| file.set_modified(old))
+            .expect("ages");
+        store.blobs().put(b"named by nothing").await.expect("stored again");
+        assert!(!store.blobs().remove_if_older(unnamed, cutoff).await.expect("looks"));
+        assert!(store.blobs().contains(unnamed));
+    }
+
     #[test]
     fn files_are_swept_once_the_grace_has_passed_since_start_then_now_and_then() {
         let mut kept = Kept::default();
@@ -316,12 +600,33 @@ mod tests {
         assert!(kept.sweep_due(start + SWEEP_GRACE + SWEEP_EVERY + Duration::from_secs(1)));
     }
 
+    #[test]
+    fn digests_are_kept_every_few_minutes_from_start() {
+        let mut kept = Kept::default();
+        let start = Instant::now();
+        assert!(!kept.digests_due(start), "not as the daemon starts");
+        assert!(kept.digests_due(start + KEEP_DIGESTS_EVERY + Duration::from_secs(1)));
+        assert!(!kept.digests_due(start + KEEP_DIGESTS_EVERY + Duration::from_secs(2)), "not again at once");
+        assert!(kept.digests_due(start + 2 * KEEP_DIGESTS_EVERY + Duration::from_secs(1)));
+    }
+
     const THREAD: ThreadId = ThreadId(7);
     const FAMILY: FamilyId = FamilyId(9);
     const COMMIT: silt_types::GitOid = silt_types::GitOid([7; 20]);
 
     /// A store with one titled thread in a clone; the directories go with it.
     async fn store_with_thread() -> (tempfile::TempDir, tempfile::TempDir, Store) {
+        let committed = Op::Git(GitOp::Committed { commit: COMMIT, branch: None });
+        store_with(vec![
+            Op::Conv(ConvOp::Title("held or not".into())),
+            committed,
+            Op::Conv(ConvOp::Title("still the same".into())),
+        ])
+        .await
+    }
+
+    /// A store with one thread in a clone, whose family's log is `ops`.
+    async fn store_with(ops: Vec<Op>) -> (tempfile::TempDir, tempfile::TempDir, Store) {
         let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
         assert!(Command::new("git").args(["init", "-q"]).current_dir(repo.path()).status().expect("git").success());
         let store = Store::open(data.path()).await.expect("opens");
@@ -336,8 +641,7 @@ mod tests {
         store.create_thread(&thread).await.expect("thread");
         let mut family = Family::new();
         let mut log: Vec<Delta> = Vec::new();
-        let committed = Op::Git(GitOp::Committed { commit: COMMIT, branch: None });
-        for op in [Op::Conv(ConvOp::Title("held or not".into())), committed, Op::Conv(ConvOp::Title("still the same".into()))] {
+        for op in ops {
             let delta = family.delta(ActorId(2), THREAD, Author::User, 5, family.thread_head(THREAD), op);
             family.apply(delta.clone(), &mut std::collections::HashMap::new()).expect("applies");
             log.push(delta);
@@ -471,6 +775,44 @@ mod tests {
             &HashMap::new(),
         );
         assert!(!core.families.loaded(&FAMILY).expect("held").log_decoded(), "what it added was read alone");
+    }
+
+    /// The web UI asks for each image it shows whole on its own, and an
+    /// image comes in the same line as its tool's output, after it.
+    #[tokio::test]
+    async fn an_entry_asked_for_whole_after_another_of_its_line_is_read_from_its_delta_alone() {
+        let acp = |line: serde_json::Value| {
+            let session = silt_log::SessionRef { agent: silt_agents::acp::AGENT.into(), id: "s".into() };
+            Op::Conv(ConvOp::Native { session, file: silt_log::SessionFile::Main, line: line.to_string() })
+        };
+        let picture = "A".repeat(4000);
+        let output = serde_json::json!([
+            {"type": "text", "text": "rendered"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": picture}},
+        ]);
+        let (data, _repo, store) = store_with(vec![
+            acp(serde_json::json!({"t": "prompt", "text": "render it"})),
+            acp(serde_json::json!({"t": "tool_call", "id": "c1", "title": "Render", "kind": "execute", "input": {}})),
+            acp(serde_json::json!({"t": "tool_result", "id": "c1", "status": "completed", "output": output.to_string()})),
+        ])
+        .await;
+        let (mut core, _inbox) = loaded_core(store, data.path()).await;
+        let entries = core.history_entries(THREAD);
+        let image = entries.iter().position(|(_, entry)| entry.kind == "image").expect("an image");
+        assert_eq!(entries[image - 1].1.kind, "tool_result");
+        assert_eq!(entries[image - 1].0, entries[image].0, "both from the one line");
+        core.release_log(FAMILY).await;
+        let asked = crate::history::PageAsked { offset: image, limit: 1, known: None, cut: false, tail: None, before: None };
+        let read = core.deltas_for_page(THREAD, asked).await;
+        let page = core.history_page(THREAD, asked, &read);
+        let whole = &page.entries[0];
+        assert_eq!(whole.kind, "image");
+        assert!(whole.cut.is_none());
+        assert_eq!(whole.image.as_ref().map(|image| image.data.as_str()), Some(picture.as_str()));
+        assert!(
+            !core.families.loaded(&FAMILY).expect("held").log_decoded(),
+            "read from its line alone, not from the history read again whole"
+        );
     }
 
     #[tokio::test]
@@ -627,5 +969,44 @@ mod tests {
         assert_eq!(shown, [THREAD.to_string(), THREAD.to_string()[..12].to_owned()], "in the order they came");
         let (reply, _answer) = oneshot::channel();
         assert!(core.unless_loading(Event::Request(Request::Show { thread: THREAD.to_string() }, reply)).is_some());
+    }
+
+    #[tokio::test]
+    async fn the_web_ui_is_found_while_stale_digests_are_taken() {
+        let (data, _repo, store) = store_with_thread().await;
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        assert!(!core.stale_digests.is_empty(), "a family stored without the daemon has no digest yet");
+        let (reply, _answer) = oneshot::channel();
+        assert!(core.unless_loading(Event::Request(Request::Threads, reply)).is_none(), "a view across families waits");
+        for request in [Request::OpenWeb { cwd: None, once: false }, Request::AgentHomes, Request::DaemonBuild] {
+            let (reply, _answer) = oneshot::channel();
+            assert!(core.unless_loading(Event::Request(request, reply)).is_some(), "what reads no family doesn't");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_daemon_ended_without_shutdown_starts_with_the_digests_it_kept_meanwhile() {
+        let (data, _repo, store) = store_with_thread().await;
+        let (mut core, _inbox) = loaded_core(store.clone(), data.path()).await;
+        let held = core.families.get_mut(&FAMILY).expect("loads");
+        let renamed = Op::Conv(ConvOp::Title("renamed while held".into()));
+        let delta = held.delta(ActorId(3), THREAD, Author::User, 9, held.thread_head(THREAD), renamed);
+        store.append_deltas(FAMILY, std::slice::from_ref(&delta)).await.expect("appends");
+        core.catch_up_with_store().await.expect("catches up");
+        assert!(core.digested(FAMILY).is_none(), "the family grew");
+        core.kept.digests_at = Instant::now();
+        core.tick().await;
+        assert!(core.families.is_loaded(&FAMILY), "still held when the daemon ends");
+        drop(core);
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        assert!(!core.stale_digests.contains(&FAMILY), "its digest was kept while the daemon ran");
+        let title = core
+            .thread_summaries()
+            .into_iter()
+            .find(|summary| summary.id == THREAD.to_string())
+            .and_then(|summary| summary.title);
+        assert_eq!(title.as_deref(), Some("renamed while held"));
     }
 }

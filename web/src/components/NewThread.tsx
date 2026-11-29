@@ -10,6 +10,7 @@ import {
   type FoundFolder,
   type Preset,
   type Project,
+  type SandboxChoice,
   type ThreadSummary,
   type WorkspaceView,
 } from '../api'
@@ -27,6 +28,7 @@ import { ago } from '../time'
 import { Button, Icon, Input, Kbd, Popover, Skeleton, Tabs, cx, toast } from '../ui'
 import { AgentSettings } from './AgentSettings'
 import { AgentChip, PermissionChip } from './AgentPickers'
+import { SandboxChip } from './SandboxChip'
 import { ATTACH, useAttachments } from '../attachments'
 import { NEW_THREAD_DRAFT, useDraft } from '../drafts'
 import { useHeldSend } from '../heldSend'
@@ -102,7 +104,7 @@ function OpenFolder({ found, onAdded }: { found: FoundFolder[]; onAdded: (path: 
       .finally(() => setBusy(false))
   }
   const suggested = found
-    .filter((folder) => !folder.added && folder.git && folder.path.toLowerCase().includes(path.trim().toLowerCase()))
+    .filter((folder) => !folder.added && folder.path.toLowerCase().includes(path.trim().toLowerCase()))
     .slice(0, 5)
   const foundAt = new Map(found.map((folder) => [folder.path, folder]))
   return (
@@ -191,7 +193,7 @@ function OpenFolder({ found, onAdded }: { found: FoundFolder[]; onAdded: (path: 
                 >
                   <span className="font-mono text-xs">{folder.path}</span>
                   <span className="inline-flex flex-wrap items-center gap-x-1 text-2xs text-fg-2">
-                    {folder.repo || 'no remote'}
+                    {folder.git ? folder.repo || 'no remote' : 'no git'}
                     {folder.sessions.length > 0 && (
                       <>
                         {' · '}
@@ -353,7 +355,18 @@ function cloneName(clone: CloneInfo): string {
 }
 
 /** This machine's projects, the one picked focused as they open so typing its first letters moves to another. */
-function ProjectList({ clones, value, onPick }: { clones: CloneInfo[]; value: string; onPick: (path: string) => void }) {
+function ProjectList({
+  clones,
+  noGit,
+  value,
+  onPick,
+}: {
+  clones: CloneInfo[]
+  /** The clones that are folders without git (ADR 0147). */
+  noGit: Set<string>
+  value: string
+  onPick: (path: string) => void
+}) {
   const list = useRef<HTMLUListElement>(null)
   const [opened] = useState(() =>
     Math.max(
@@ -383,6 +396,7 @@ function ProjectList({ clones, value, onPick }: { clones: CloneInfo[]; value: st
               <span className="font-mono font-medium">{clone.repo ? projectName(clone.repo) : clone.path}</span>
               <span className="truncate font-mono text-2xs text-fg-2">{clone.path}</span>
             </span>
+            {noGit.has(clone.path) && <span className="shrink-0 text-2xs text-fg-2">no git</span>}
             {clone.path === value && <Icon name="check" className="text-accent-fg" />}
           </button>
         </li>
@@ -459,6 +473,7 @@ function ProjectPicker({
           {tab === 'projects' && (
             <ProjectList
               clones={clones}
+              noGit={new Set(projects.filter((project) => project.no_git && project.clone).map((project) => project.clone!))}
               value={value}
               onPick={(path) => {
                 onPick(path)
@@ -508,8 +523,7 @@ function Welcome() {
   const [opening, setOpening] = useState<'new' | 'folder' | 'clone' | null>(null)
   const [error, setError] = useState<string>()
   const folders = found.data ?? []
-  const startable = (folder: FoundFolder) => folder.git
-  const firstStartable = folders.find(startable)?.path
+  const firstStartable = folders[0]?.path
   const added = (path: string) => {
     void queries.invalidateQueries({ queryKey: keys.agents })
     void queries.invalidateQueries({ queryKey: keys.projects })
@@ -550,7 +564,7 @@ function Welcome() {
                 <span className="flex min-w-[220px] flex-1 flex-col">
                   <span className="font-mono font-medium">{folder.path}</span>
                   <span className="inline-flex flex-wrap items-center gap-x-1 text-xs text-fg-2">
-                    {folder.git ? folder.repo || 'no remote' : 'not a git repository'}
+                    {folder.git ? folder.repo || 'no remote' : 'no git · Silt records it without adding a .git'}
                     {folder.sessions.length > 0 && (
                       <>
                         {' · '}
@@ -559,17 +573,10 @@ function Welcome() {
                     )}
                     {folder.last_ms !== null && ` · last ${ago(folder.last_ms, now)}`}
                   </span>
-                  {!startable(folder) && (
-                    <span className="text-xs text-fg-3">
-                      Threads need git: ask an agent to run git init here. Its sessions can be imported now.
-                    </span>
-                  )}
                 </span>
-                {startable(folder) && (
-                  <Button variant={folder.path === firstStartable ? 'primary' : 'secondary'} onClick={() => start(folder.path)}>
-                    Start here
-                  </Button>
-                )}
+                <Button variant={folder.path === firstStartable ? 'primary' : 'secondary'} onClick={() => start(folder.path)}>
+                  Start here
+                </Button>
               </li>
             ))}
           </ul>
@@ -716,7 +723,9 @@ export function NewThread() {
   const repo = clone?.repo ?? ''
   const defaults = projectsQuery.data?.find((candidate) => candidate.clone === project)
   const [where, setWhere] = useState<Where>()
-  const chosenWhere = where ?? stored<Where>(MODE_KEY + project, 'local')
+  // A folder without git is worked in where it is (ADR 0147).
+  const noGit = defaults?.no_git ?? false
+  const chosenWhere = noGit ? 'local' : (where ?? stored<Where>(MODE_KEY + project, 'local'))
   const [base, setBase] = useState('')
   const [chosenAgent, setAgent] = useState<string>()
   const [chosenSettings, setChosenSettings] = useState<Record<string, string>>({})
@@ -746,6 +755,9 @@ export function NewThread() {
   // The project's workspace, whose rules grey out what the daemon would refuse (ADR 0065).
   const workspacesQuery = useQuery({ queryKey: keys.workspaces, queryFn: api.workspaces, enabled: !hosted() })
   const workspace = workspaceOf(workspacesQuery.data, repo, defaults?.workspace)
+  // The new thread's own choice of Silt's sandbox, for the workspace it was made in (ADR 0140).
+  const [sandboxFor, setSandboxFor] = useState<{ workspace: string; choice: SandboxChoice | null }>()
+  const sandbox = sandboxFor && sandboxFor.workspace === workspace?.workspace.id ? sandboxFor.choice : null
   const allowed = (id: string | undefined | null) => (id && !agentRefused(workspace, id) ? id : undefined)
   const agent =
     allowed(chosenAgent) ??
@@ -860,6 +872,7 @@ export function NewThread() {
           prompt: prompt.trim() ? prompt : null,
           plan: false,
           attachments: attached,
+          sandbox,
         },
       )
       .then(
@@ -952,12 +965,20 @@ export function NewThread() {
                 : 'Describe the task. You can also start the agent and prompt it later.'
             }
             onFiles={chosenWhere === 'cloud' ? undefined : attach}
+            onRefused={setError}
             commands={chosenWhere === 'cloud' ? undefined : seen?.commands}
             voice={!hosted()}
             below={chosenWhere !== 'cloud' && <AttachedFiles files={attached} onRemove={remove} />}
             tools={
               chosenWhere !== 'cloud' && (
                 <>
+                  {agents.length > 0 && (
+                    <SandboxChip
+                      workspace={workspace}
+                      choice={sandbox}
+                      onChoice={(choice) => workspace && setSandboxFor({ workspace: workspace.workspace.id, choice })}
+                    />
+                  )}
                   {agents.length > 0 && !agent && workspace ? (
                     <span className="px-2 text-xs text-warn-fg">
                       No agent installed here is allowed in {workspace.workspace.name}
@@ -1025,10 +1046,13 @@ export function NewThread() {
                   role="radio"
                   aria-checked={chosenWhere === choice.id}
                   title={choice.says}
+                  disabled={noGit && choice.id !== 'local'}
                   onClick={() => chooseWhere(choice.id)}
                   className={cx(
                     'inline-flex h-7 items-center gap-1.5 px-3 text-xs max-md:min-h-11',
-                    chosenWhere === choice.id ? 'bg-accent-tint text-accent-fg' : 'text-fg-2 hover:bg-surface-2',
+                    chosenWhere === choice.id
+                      ? 'bg-accent-tint text-accent-fg'
+                      : 'text-fg-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:text-fg-3 disabled:hover:bg-transparent',
                   )}
                 >
                   {choice.id === 'cloud' && <Icon name="cloud" className="h-3.5 w-3.5" />}
@@ -1054,6 +1078,7 @@ export function NewThread() {
           <p className="mt-2 px-0.5 text-xs text-fg-2">
             {whereSays(chosenWhere, clone?.path ?? '', base, chosenWhere !== 'cloud' && devices > 0 ? device : null)}
           </p>
+          {noGit && <p className="mt-1 px-0.5 text-xs text-fg-2">No git here, so threads work in the folder itself.</p>}
           {workspace && (workspacesQuery.data?.saved || rulesLine(workspace.effective)) && <WorkspaceLine view={workspace} />}
           {choices.isSuccess && agents.length === 0 && chosenWhere !== 'cloud' && (
             <p className="mt-1 px-0.5 text-xs text-warn-fg">

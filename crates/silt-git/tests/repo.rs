@@ -79,7 +79,8 @@ fn lists_branches_and_finds_the_commit_a_name_means() {
     assert_eq!(repo.commit_of("--all").expect("resolves"), None);
 }
 
-#[cfg(unix)]
+// macOS' file systems refuse names that aren't UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn files_whose_names_are_not_utf8_are_left_out() {
     use std::os::unix::ffi::OsStrExt as _;
@@ -407,4 +408,46 @@ fn a_checkout_stash_or_reset_rewrites_the_worktree_and_a_commit_does_not() {
     fs::write(root.join("run.sh"), "#!/bin/sh\necho\n").expect("write");
     assert!(!repo.rewritten_since(&before), "an edit");
     assert_eq!(repo.git_state().to_string().parse::<silt_git::GitState>().expect("parses"), repo.git_state());
+}
+
+#[test]
+fn names_what_may_differ_from_head() {
+    let dir = repo_with_commit();
+    let root = dir.path();
+    fs::write(root.join("a b.txt"), "one\n").expect("write");
+    fs::write(root.join("kept.txt"), "kept\n").expect("write");
+    fs::write(root.join("skipped.txt"), "skipped\n").expect("write");
+    fs::write(root.join("assumed.txt"), "assumed\n").expect("write");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "more"]);
+    fs::write(root.join("src/main.rs"), "fn main() { changed() }\n").expect("write");
+    fs::write(root.join("a b.txt"), "two\n").expect("write");
+    git(root, &["add", "a b.txt"]);
+    fs::write(root.join("staged.txt"), "new\n").expect("write");
+    git(root, &["add", "staged.txt"]);
+    fs::remove_file(root.join("run.sh")).expect("remove");
+    fs::write(root.join("untracked.txt"), "untracked\n").expect("write");
+    git(root, &["update-index", "--skip-worktree", "skipped.txt"]);
+    git(root, &["update-index", "--assume-unchanged", "assumed.txt"]);
+    let repo = Repo::discover(root).expect("discovers");
+    let mut differing: Vec<String> = repo.differing_from_head().expect("status").into_iter().collect();
+    differing.sort();
+    assert_eq!(differing, ["a b.txt", "assumed.txt", "run.sh", "skipped.txt", "src/main.rs", "staged.txt"]);
+}
+
+#[test]
+fn a_blobs_id_is_gits_when_its_bytes_go_by_in_parts() {
+    let dir = repo_with_commit();
+    let bytes: Vec<u8> = (0..70_000u32).map(|n| (n % 251) as u8).collect();
+    fs::write(dir.path().join("asset.bin"), &bytes).expect("writes");
+    let output = Command::new("git").args(["hash-object", "asset.bin"]).current_dir(dir.path()).output().expect("git");
+    let expected = String::from_utf8(output.stdout).expect("hex");
+    let mut id = silt_git::BlobId::new(bytes.len() as u64);
+    for part in bytes.chunks(4096) {
+        id.update(part);
+    }
+    assert_eq!(id.finish().expect("an id").to_string(), expected.trim());
+    let mut short = silt_git::BlobId::new(bytes.len() as u64 + 1);
+    short.update(&bytes);
+    assert!(short.finish().is_none(), "fewer bytes than said have no id");
 }

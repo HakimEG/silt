@@ -24,15 +24,16 @@ A machine talks to the servers you sign in to, and only those. A thread syncs wi
 **Check for updates** in Settings › Network turns all of them off, as does `SILT_UPDATE_CHECK=never` in the daemon's environment. A debug build never checks.
 
 ## Plan usage
-When the message box opens for Claude Code, Codex or GitHub Copilot, the web UI shows how much of your plan is left. To find out, the daemon reads that agent's own sign-in on this machine and asks the agent's provider directly. For Copilot that's a GitHub token from `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, or the sign-in GitHub's Copilot editors keep. It asks:
+When the message box opens for Claude Code, Codex, GitHub Copilot or Antigravity, the web UI shows how much of your plan is left. To find out, the daemon reads that agent's own sign-in on this machine and asks the agent's provider directly (or for Antigravity, asks `agy` itself through its `statusLine` hook). For Copilot that's a GitHub token from `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, or the sign-in GitHub's Copilot editors keep. It asks:
 - `api.anthropic.com` for Claude Code;
 - `chatgpt.com` for Codex;
-- `api.github.com` for Copilot.
+- `api.github.com` for Copilot;
+- `agy` itself for Antigravity.
 
 The sign-in goes only to the provider it belongs to, and the answer stays on this machine. Nothing is asked for an agent you aren't signed in to. **Plan usage** in Settings › Network turns it off.
 
 ## The agent registry
-The list of agents Silt can start from the web UI comes from the ACP registry, fetched from `cdn.agentclientprotocol.com` at most once a day. A copy built into Silt stands in when it can't be reached, and always when **Agent registry** is off in Settings › Network.
+The agents Silt can start from the web UI, and the version each runs at, come from a copy of the ACP registry built into Silt: the agents Silt checked, at the versions it checked. The public registry, fetched from `cdn.agentclientprotocol.com` at most once a day, adds only the agents that copy doesn't have, marked **Not checked by Silt yet**; a newer version of an agent Silt checked waits until Silt checks it. With **Agent registry** off in Settings › Network, only the built-in copy is used.
 
 ## Artifacts' libraries and fonts
 An agent's page can load libraries and fonts from a few CDNs: `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `cdn.tailwindcss.com`, `code.jquery.com`, and Google Fonts (`fonts.googleapis.com` and `fonts.gstatic.com`).
@@ -54,6 +55,7 @@ The agent CLIs you run through Silt talk to their own providers: Claude Code to 
 - **Dictation:** the speech models, from Hugging Face and the speech engine's GitHub releases, the first time you dictate, checked against pinned hashes.
 - **Plugins:** installing a plugin from git clones its repository with your own sign-in ([Plugins](plugins.md)). What a plugin reaches is what its manifest declares and you granted.
 - **Forges:** pushing to GitHub or opening a pull request goes to the forge with your own sign-in ([Git and forges](git-and-forges.md)).
+- **Copilot Memory:** off until you turn it on for a project in Settings › Memory. Then the daemon sends that project's memory to Copilot Memory on GitHub with the Copilot CLI and your own sign-in, at once and every few minutes after, only what changed and never while offline.
 - **Phones on your network:** off until you turn it on. Then the machine listens on your local network for the phones you pair, and drops connections from anywhere else. Notifications to a paired phone go through its browser's push service, encrypted for that browser, so the service sees only that one was sent ([The hosted app and phones](hosted-app-and-phones.md)).
 
 ## A server

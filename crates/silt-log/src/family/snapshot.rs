@@ -12,8 +12,13 @@ use super::{Family, FileState, Files, Log, NewFile, ReadCovered, ReadFile, Threa
 use crate::delta::{Delta, SessionRef};
 
 /// The encoding of [`Family::snapshot`]: the tree, an index of the files'
-/// states, stored apart, and the rest (ADR 0116).
-pub const SNAPSHOT_FORMAT: i64 = 6;
+/// states, stored apart, and the rest (ADR 0116), with content held by
+/// reference to a blob or not recorded (ADR 0146).
+pub const SNAPSHOT_FORMAT: i64 = 7;
+
+/// [`SNAPSHOT_FORMAT`] before its content kinds, which came last so these
+/// still decode.
+const BEFORE_BLOB_TEXT: i64 = 6;
 
 /// The encoding before files were stored apart: the tree, the files, the
 /// rest. Read, and taken again in [`SNAPSHOT_FORMAT`].
@@ -21,7 +26,7 @@ const FILES_WITHIN: i64 = 5;
 
 /// Whether a snapshot in `format` can be read; one that can't is replayed.
 pub fn is_readable_format(format: i64) -> bool {
-    format == SNAPSHOT_FORMAT || format == FILES_WITHIN
+    format == SNAPSHOT_FORMAT || format == BEFORE_BLOB_TEXT || format == FILES_WITHIN
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -46,7 +51,7 @@ pub struct TakenSnapshot {
 /// they're all there before reading it.
 pub fn snapshot_files(snapshot: &[u8], format: i64) -> Result<Vec<BlobHash>, SnapshotError> {
     match format {
-        SNAPSHOT_FORMAT => {
+        SNAPSHOT_FORMAT | BEFORE_BLOB_TEXT => {
             let (_, after) = framed(snapshot)?;
             let (index, _) = framed(after)?;
             let index: Vec<(InodeId, BlobHash)> = postcard::from_bytes(index)?;
@@ -92,8 +97,8 @@ impl Read {
         let (tree, after) = framed(snapshot)?;
         let (files, rest) = framed(after)?;
         let files = match (format, read) {
-            (SNAPSHOT_FORMAT, Some(read)) => Part::Index(files, read),
-            (SNAPSHOT_FORMAT, None) => return Err(SnapshotError::Format(format)),
+            (SNAPSHOT_FORMAT | BEFORE_BLOB_TEXT, Some(read)) => Part::Index(files, read),
+            (SNAPSHOT_FORMAT | BEFORE_BLOB_TEXT, None) => return Err(SnapshotError::Format(format)),
             (FILES_WITHIN, read) => Part::Within(files, read),
             (other, _) => return Err(SnapshotError::Format(other)),
         };
@@ -526,6 +531,63 @@ mod tests {
         let mut deltas = stored;
         let again = Family::from_snapshot(&snapshot, SNAPSHOT_FORMAT, &mut deltas, Some(files.reader())).expect("matches");
         assert_eq!(text(&again, a), Some(FileView::Text("alpha\n".into())));
+    }
+
+    #[test]
+    fn text_bases_and_unrecorded_files_come_back_from_a_snapshot() {
+        let base = silt_types::BlobHash([7; 32]);
+        let mut bases = HashMap::from([(crate::Base::Blob(base), "one\ntwo\n".to_owned())]);
+        let mut family = Family::new();
+        let mut stored = Vec::new();
+        let mut create = |family: &mut Family, name: &str, content: Content| {
+            let op = Op::Create {
+                kind: silt_crdt::InodeKind::File,
+                parent: Parent::Root,
+                name: name.into(),
+                content,
+                executable: false,
+            };
+            let created = write(family, op);
+            stored.push(created.clone());
+            InodeId(created.span.first())
+        };
+        let unedited = create(&mut family, "a", Content::TextBlob(base));
+        let edited = create(&mut family, "b", Content::TextBlob(base));
+        let large = create(&mut family, "c", Content::Unrecorded { size: 1 << 40 });
+        let edit = family.delta(
+            ActorId(1),
+            THREAD,
+            Author::User,
+            0,
+            family.thread_head(THREAD),
+            Op::Text { inode: edited, op: TextOp::Insert { pos: 0, content: "zero\n".into() } },
+        );
+        family.apply(edit.clone(), &mut bases).expect("applies");
+        stored.push(edit);
+
+        let files = MemoryFiles::default();
+        let snapshot = take(&mut family, &files);
+        let mut rest = stored;
+        let restored = Family::from_snapshot(&snapshot, SNAPSHOT_FORMAT, &mut rest, Some(files.reader())).expect("matches");
+        assert_eq!(restored.file(unedited), Some(FileView::TextBlob(base)));
+        assert_eq!(restored.file(edited), Some(FileView::Text("zero\none\ntwo\n".into())));
+        assert_eq!(restored.file(large), Some(FileView::Unrecorded { size: 1 << 40 }));
+        let vv = restored.graph().version_vector(restored.graph().frontier());
+        let lines = restored.lines_at("b", &vv, &mut HashMap::new()).expect("text");
+        assert!(lines.iter().all(|(_, id)| id.is_some()), "a blob base's lines are the log's, not git's: {lines:?}");
+    }
+
+    #[test]
+    fn a_snapshot_from_before_blob_text_still_reads() {
+        let files = MemoryFiles::default();
+        let mut family = Family::new();
+        let (a, mut stored) = file(&mut family, "a", "alpha\n");
+        let snapshot = take(&mut family, &files);
+        assert!(is_readable_format(BEFORE_BLOB_TEXT));
+        assert_eq!(snapshot_files(&snapshot, BEFORE_BLOB_TEXT).expect("reads its index").len(), 1);
+        let restored =
+            Family::from_snapshot(&snapshot, BEFORE_BLOB_TEXT, &mut stored, Some(files.reader())).expect("reads format 6");
+        assert_eq!(text(&restored, a), Some(FileView::Text("alpha\n".into())));
     }
 
     #[test]

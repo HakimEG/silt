@@ -7,8 +7,8 @@ use std::collections::{HashMap, VecDeque};
 use std::str::FromStr;
 
 use silt_checkout::text_edits;
-use silt_log::{Author, Delta, Family, FileView, LogError, Op, PageOp};
-use silt_types::{ActorId, ArtifactId, Frontier, GitOid, ParseIdError, ThreadId};
+use silt_log::{Author, Base, Delta, Family, FileView, LogError, Op, PageOp};
+use silt_types::{ActorId, ArtifactId, BlobHash, Frontier, GitOid, ParseIdError, ThreadId};
 use wasm_bindgen::prelude::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -23,15 +23,35 @@ pub enum ReplicaError {
     NoText(String),
     #[error(transparent)]
     Log(#[from] LogError),
+    #[error("{0} names no base")]
+    NoBase(String),
+}
+
+/// A base as the web UI names it: `git:<oid>`, fetched by the git route,
+/// or `blob:<hash>`, by the thread's blob route (ADR 0146).
+pub fn base_name(base: Base) -> String {
+    match base {
+        Base::Git(oid) => format!("git:{oid}"),
+        Base::Blob(hash) => format!("blob:{hash}"),
+    }
+}
+
+pub fn parse_base(name: &str) -> Result<Base, ReplicaError> {
+    let bad = || ReplicaError::NoBase(name.to_owned());
+    match name.split_once(':').ok_or_else(bad)? {
+        ("git", oid) => Ok(Base::Git(GitOid::from_str(oid)?)),
+        ("blob", hash) => Ok(Base::Blob(BlobHash::from_str(hash)?)),
+        _ => Err(bad()),
+    }
 }
 
 /// The replica's logic, free of JavaScript types so it runs in tests.
 pub struct Core {
     family: Family,
-    bases: HashMap<GitOid, String>,
+    bases: HashMap<Base, String>,
     actor: ActorId,
     thread: ThreadId,
-    /// Deltas received but not applied yet, waiting for a git base text.
+    /// Deltas received but not applied yet, waiting for a base's text.
     pending: VecDeque<Delta>,
     received: usize,
     /// What the editor shows of each file and the version it is of. Edits
@@ -56,7 +76,7 @@ impl Core {
     /// Takes the daemon's deltas from position `after` on. Ones already
     /// received, as when two syncs overlap, are skipped; a batch that would
     /// leave a gap is refused.
-    pub fn receive(&mut self, after: usize, deltas: Vec<Delta>) -> Result<Option<GitOid>, ReplicaError> {
+    pub fn receive(&mut self, after: usize, deltas: Vec<Delta>) -> Result<Option<Base>, ReplicaError> {
         if after > self.received {
             return Err(ReplicaError::Gap { after, received: self.received });
         }
@@ -66,18 +86,18 @@ impl Core {
         Ok(self.apply_pending())
     }
 
-    pub fn add_base(&mut self, oid: GitOid, text: String) -> Result<Option<GitOid>, ReplicaError> {
-        self.bases.insert(oid, text);
+    pub fn add_base(&mut self, base: Base, text: String) -> Result<Option<Base>, ReplicaError> {
+        self.bases.insert(base, text);
         Ok(self.apply_pending())
     }
 
     /// A delta that can't apply is dropped, as the daemon does (ADR 0016);
-    /// one waiting for a git base stays first until the text arrives, and
-    /// its base is returned.
-    fn apply_pending(&mut self) -> Option<GitOid> {
+    /// one waiting for a base stays first until the text arrives, and its
+    /// base is returned.
+    fn apply_pending(&mut self) -> Option<Base> {
         while let Some(delta) = self.pending.front().cloned() {
             match self.family.apply(delta, &mut self.bases) {
-                Err(LogError::MissingBase(oid)) => return Some(oid),
+                Err(LogError::MissingBase(base)) => return Some(base),
                 Ok(_) | Err(_) => {
                     self.pending.pop_front();
                 }
@@ -90,12 +110,9 @@ impl Core {
         self.family.thread_view(self.thread).paths().keys().cloned().collect()
     }
 
-    pub fn needed_base(&self, path: &str) -> Option<GitOid> {
+    pub fn needed_base(&self, path: &str) -> Option<Base> {
         let inode = *self.family.thread_view(self.thread).paths().get(path)?;
-        match self.family.file(inode)? {
-            FileView::GitText(oid) if !self.bases.contains_key(&oid) => Some(oid),
-            _ => None,
-        }
+        self.family.file(inode)?.base().filter(|base| !self.bases.contains_key(base))
     }
 
     pub fn text(&self, path: &str) -> Option<String> {
@@ -103,8 +120,8 @@ impl Core {
         let inode = *view.paths().get(path)?;
         match view.file(inode)? {
             FileView::Text(text) => Some(text),
-            FileView::GitText(oid) => self.bases.get(&oid).cloned(),
-            FileView::Blob(_) => None,
+            base @ (FileView::GitText(_) | FileView::TextBlob(_)) => self.bases.get(&base.base()?).cloned(),
+            FileView::Blob(_) | FileView::Unrecorded { .. } => None,
         }
     }
 
@@ -222,17 +239,17 @@ impl Replica {
     }
 
     /// Takes deltas from the daemon, starting at position `after` of its
-    /// log. Returns the git blob whose text is needed before the rest can
-    /// apply, if any.
+    /// log. Returns the base whose text is needed before the rest can
+    /// apply, if any, as `git:<oid>` or `blob:<hash>`.
     pub fn receive(&mut self, after: usize, bytes: &[u8]) -> Result<Option<String>, JsError> {
         let deltas: Vec<Delta> = postcard::from_bytes(bytes).map_err(js)?;
-        Ok(self.0.receive(after, deltas).map_err(js)?.map(|oid| oid.to_string()))
+        Ok(self.0.receive(after, deltas).map_err(js)?.map(base_name))
     }
 
-    /// A git blob's text, as asked for by `receive` or `needed_base`.
-    pub fn add_base(&mut self, oid: &str, text: String) -> Result<Option<String>, JsError> {
-        let oid = GitOid::from_str(oid).map_err(js)?;
-        Ok(self.0.add_base(oid, text).map_err(js)?.map(|oid| oid.to_string()))
+    /// A base's text, as asked for by `receive` or `needed_base`.
+    pub fn add_base(&mut self, base: &str, text: String) -> Result<Option<String>, JsError> {
+        let base = parse_base(base).map_err(js)?;
+        Ok(self.0.add_base(base, text).map_err(js)?.map(base_name))
     }
 
     /// The thread's files.
@@ -240,9 +257,9 @@ impl Replica {
         self.0.paths()
     }
 
-    /// The git blob a file's text still comes from, before anyone edited it.
+    /// The base a file's text still comes from, before anyone edited it.
     pub fn needed_base(&self, path: &str) -> Option<String> {
-        self.0.needed_base(path).map(|oid| oid.to_string())
+        self.0.needed_base(path).map(base_name)
     }
 
     /// The file's text in the thread as it is now.
@@ -301,7 +318,7 @@ mod tests {
     const THREAD: &str = "0000000000000000000000000000000a";
 
     /// The daemon's side: a file `main.rs` that came from git, unedited.
-    fn daemon_log() -> (Vec<Delta>, GitOid) {
+    fn daemon_log() -> (Vec<Delta>, Base) {
         let oid = GitOid::from_str("1111111111111111111111111111111111111111").expect("oid");
         let mut family = Family::new();
         let thread = ThreadId::from_str(THREAD).expect("thread");
@@ -320,7 +337,40 @@ mod tests {
             },
         );
         family.apply(delta.clone(), &mut HashMap::new()).expect("applies");
-        (vec![delta], oid)
+        (vec![delta], Base::Git(oid))
+    }
+
+    #[test]
+    fn a_text_blob_is_read_from_its_base_and_edited() {
+        let hash = BlobHash([3; 32]);
+        let mut family = Family::new();
+        let thread = ThreadId::from_str(THREAD).expect("thread");
+        let file = |name: &str, content| Op::Create {
+            kind: InodeKind::File,
+            parent: Parent::Root,
+            name: name.into(),
+            content,
+            executable: false,
+        };
+        let mut log = Vec::new();
+        for op in [file("notes.txt", Content::TextBlob(hash)), file("big.iso", Content::Unrecorded { size: 1 << 40 })] {
+            let delta = family.delta(ActorId(1), thread, Author::User, 0, family.thread_head(thread), op);
+            family.apply(delta.clone(), &mut HashMap::new()).expect("applies");
+            log.push(delta);
+        }
+        let mut replica = Core::new(THREAD, "000000000000000000000000000000a1").expect("replica");
+        assert_eq!(replica.receive(0, log), Ok(None));
+        assert_eq!(replica.needed_base("notes.txt"), Some(Base::Blob(hash)));
+        assert_eq!(parse_base(&base_name(Base::Blob(hash))), Ok(Base::Blob(hash)));
+        assert_eq!(replica.text("notes.txt"), None, "not until its base arrives");
+        assert_eq!(replica.add_base(Base::Blob(hash), "one\n".into()), Ok(None));
+        assert_eq!(replica.text("notes.txt").as_deref(), Some("one\n"));
+        replica.edit("notes.txt", "one\ntwo\n", 1).expect("edits");
+        assert_eq!(replica.text("notes.txt").as_deref(), Some("one\ntwo\n"));
+        assert_eq!(replica.needed_base("big.iso"), None);
+        assert_eq!(replica.text("big.iso"), None, "an unrecorded file has no text");
+        assert!(replica.edit("big.iso", "x", 1).is_err());
+        assert!(parse_base("tree:00").is_err());
     }
 
     #[test]

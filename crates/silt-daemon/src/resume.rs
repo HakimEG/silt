@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use silt_agents::{Agent, CheckedSession, Entry, RecordedSession, Rewrites, SessionIds, Transcripts, render_transcript};
 use silt_crdt::InodeKind;
 use silt_git::Repo;
-use silt_log::{Author, ConvOp, Delta, Family, GitOp, HistorySource, LogError, Op, SessionFile, SessionRef};
+use silt_log::{Author, Content, ConvOp, Delta, Family, GitOp, HistorySource, LogError, Op, SessionFile, SessionRef};
 use silt_store::{CheckoutId, ThreadRecord};
 use silt_types::{BlobHash, DeltaId, FamilyId, GitOid, ThreadId};
 use tracing::warn;
@@ -39,6 +39,8 @@ impl Core {
         if chat_folder.is_some() {
             self.bind_chat_folder(thread, repo.root()).await?;
         }
+        // A folder without git is worked in where it is (ADR 0147).
+        let here = here || repo.is_folder();
         self.take_lease(thread).await?;
         let resumed = self.check_out(thread, &repo, base, here, false, target).await?;
         self.warn_of_others_work(thread, thread).await;
@@ -63,6 +65,7 @@ impl Core {
         let chat_folder = self.is_chat(source).then(|| self.new_chat_folder_for(source)).transpose()?;
         let (cwd, here) = chat_folder.as_deref().map_or((cwd, here), |folder| (folder, true));
         let (repo, base) = self.prepare_thread(source, cwd, here).await?;
+        let here = here || repo.is_folder();
         let at = turn
             .map(|turn| self.turn_point(source, turn).ok_or_else(|| CoreError::Invalid(format!("the thread has no turn {turn}"))))
             .transpose()?;
@@ -109,13 +112,24 @@ impl Core {
             )));
         }
         let cwd = CanonicalCwd::new(cwd)?;
-        let repo = Repo::discover(&cwd)?;
+        let repo = match Repo::discover(&cwd) {
+            // A thread of a folder without git goes on in that folder here,
+            // recorded the same way (ADR 0147).
+            Err(silt_git::GitError::NotARepository { .. })
+                if silt_git::is_folder_project(&record.repo)
+                    && silt_git::normalize_remote(&cwd.to_string_lossy()) == record.repo =>
+            {
+                self.record_folder(&cwd)?
+            }
+            found => found?,
+        };
         let identity = repo.project()?;
         if identity != record.repo {
             return Err(CoreError::Invalid(format!("this clone is of {identity:?} but the thread belongs to {:?}", record.repo)));
         }
         // A chat's own folder holds only its files, which the thread has.
-        let own_chat = repo.is_chat() && record.repo_root == repo.root();
+        // A folder without git has nothing tracked to differ.
+        let own_chat = (repo.is_chat() && record.repo_root == repo.root()) || repo.memory_project().is_some() || repo.is_folder();
         if here && !own_chat && !repo.git(&["status", "--porcelain"], None)?.is_empty() {
             return Err(CoreError::Invalid("--here needs a clean working tree".into()));
         }
@@ -125,6 +139,7 @@ impl Core {
         if let Some(base) = base {
             self.ensure_commit(&repo, record.family, thread, base).await?;
         }
+        self.fetch_text_bases(record.family).await?;
         self.project_family(record.family, &repo)?;
         // A chat's folder is bound by whoever picked it, as a fork's isn't its source's.
         if record.repo_root.as_os_str().is_empty() && !silt_types::is_chat(&record.repo) {
@@ -203,6 +218,16 @@ impl Core {
         let checkout_id = self.attach_checkout(thread, &path, false).await?;
         self.materialize(checkout_id).await?;
         Ok((checkout_id, path))
+    }
+
+    /// Takes on the memory `thread` in its store's folder here (ADR 0137),
+    /// without its lease: every machine keeps the memory checked out at
+    /// once, and none of them continues it in a fork.
+    pub(crate) async fn check_out_memory(&mut self, thread: ThreadId, folder: &Path) -> Result<CheckoutId, CoreError> {
+        let (repo, _) = self.prepare_thread(thread, folder, true).await?;
+        let checkout_id = self.attach_checkout(thread, repo.root(), false).await?;
+        self.materialize(checkout_id).await?;
+        Ok(checkout_id)
     }
 
     /// Records `root` as the chat `thread`'s folder on this machine.
@@ -341,6 +366,30 @@ impl Core {
         }
     }
 
+    /// Fetches the text bases a family known only from the server names and
+    /// this machine lacks, which projecting it reads (ADR 0146).
+    pub(crate) async fn fetch_text_bases(&mut self, family_id: FamilyId) -> Result<(), CoreError> {
+        let Some(deltas) = self.families.raw(&family_id) else {
+            return Ok(());
+        };
+        let mut missing: Vec<BlobHash> = deltas
+            .iter()
+            .filter_map(|delta| match &delta.op {
+                Op::Create { content: Content::TextBlob(hash), .. } | Op::SetContent { content: Content::TextBlob(hash), .. } => {
+                    Some(*hash)
+                }
+                _ => None,
+            })
+            .filter(|hash| !self.store.blobs().contains(*hash))
+            .collect();
+        missing.sort_unstable_by_key(|hash| hash.0);
+        missing.dedup();
+        for hash in missing {
+            self.blob(family_id, hash).await?;
+        }
+        Ok(())
+    }
+
     /// Turns a family known only from the server into a projection, reading
     /// git blobs from `repo`.
     /// The raw deltas stay until the projection succeeds, so a clone that
@@ -352,7 +401,7 @@ impl Core {
         };
         let mut family = Family::new();
         for delta in deltas {
-            match family.apply(delta.clone(), &mut RepoBases(repo)) {
+            match family.apply(delta.clone(), &mut RepoBases::new(repo, self.store.blobs())) {
                 Ok(_) => {}
                 Err(error @ LogError::MissingBase(_)) => return Err(error.into()),
                 Err(error) => warn!(%error, id = %delta.span.first(), "skipping a delta that can't apply here"),
@@ -399,12 +448,16 @@ impl Core {
     /// thread deleted, so the following rescan finds nothing to record.
     async fn materialize(&mut self, checkout_id: CheckoutId) -> Result<(), CoreError> {
         let checkout = &self.checkouts[&checkout_id];
-        let family_id = checkout.family;
+        let (family_id, thread) = (checkout.family, checkout.record.thread);
+        let view = self.families[&family_id].thread_view(thread);
+        let files: Vec<_> =
+            view.paths().values().copied().filter(|inode| view.tree().kind(*inode) != Some(InodeKind::Dir)).collect();
+        self.fetch_bases_of(family_id, thread, &files).await;
+        let checkout = &self.checkouts[&checkout_id];
         let family = &self.families[&family_id];
-        let view = family.thread_view(checkout.record.thread);
+        let view = family.thread_view(thread);
         let paths = view.paths();
-        let files: Vec<_> = paths.values().copied().filter(|inode| view.tree().kind(*inode) != Some(InodeKind::Dir)).collect();
-        let actions = checkout.bridge.reconcile(family, &mut RepoBases(&checkout.repo), files);
+        let actions = checkout.bridge.reconcile(family, &mut RepoBases::new(&checkout.repo, self.store.blobs()), files);
         let root = checkout.record.path.clone();
         let stale: Vec<String> = checkout
             .repo

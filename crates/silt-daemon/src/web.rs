@@ -265,6 +265,7 @@ fn api_routes() -> Router<Web> {
         .route("/api/found/import", post(import_found))
         .route("/api/folders", get(subfolders))
         .route("/api/projects/home", axum::routing::put(project_home))
+        .route("/api/projects/record-limit", get(record_limit).put(set_record_limit))
         .route("/api/chats/settings", get(chat_settings).put(set_chat_settings))
         .route("/api/models", get(models))
         .route("/api/models/pull", post(model_pull))
@@ -287,6 +288,12 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/design-system", get(thread_design))
         .route("/api/artifact-settings", get(artifact_settings).put(set_artifact_settings))
         .route("/api/network-settings", get(network_settings).put(set_network_settings))
+        .route("/api/memory", get(memory_overview))
+        .route("/api/memory/store", get(memory_of).put(set_memory).delete(forget_memory))
+        .route("/api/memory/move", post(move_memory))
+        .route("/api/memory/settings", get(memory_settings).put(set_memory_settings))
+        .route("/api/memory/copilot", put(set_copilot_memory))
+        .route("/api/memory/copilot/send", post(send_copilot_memory))
         .route("/api/themes", get(themes))
         .route("/api/themes/detail", get(theme_detail))
         .route("/api/themes/css", get(theme_css))
@@ -307,8 +314,9 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/agent/sign-in/code", post(agent_sign_in_code))
         .route("/api/threads/{id}/agent/sign-in/cancel", post(agent_sign_in_cancel))
         .route("/api/threads/{id}/agent/stop", post(agent_stop))
-        .route("/api/threads/{id}/agent/steer", post(agent_steer))
+        .route("/api/threads/{id}/agent/steer", post(agent_steer).layer(DefaultBodyLimit::max(PROMPT_BODY_BYTES)))
         .route("/api/threads/{id}/agent/preset", post(agent_preset))
+        .route("/api/threads/{id}/agent/sandbox", post(agent_sandbox))
         .route("/api/threads/{id}/agent/mode", post(agent_mode))
         .route("/api/threads/{id}/agent/setting", post(agent_setting))
         .route("/api/threads/{id}/queue", get(queue).post(queue_add))
@@ -1039,16 +1047,27 @@ async fn thread_blob(
         Err(failed) => return failed.into_response(),
     };
     let range = request.headers().get(header::RANGE).and_then(|value| value.to_str().ok()).map(str::to_owned);
-    if let Some(path) = source.path {
-        let (path, etag) = match query.preview {
+    if let (Some(store), Ok(hash)) = (source.store, blob.parse()) {
+        let blobs = silt_store::BlobStore::new(store);
+        let download = query.download.as_deref();
+        match query.preview {
             Some(edge) if silt_media::PREVIEW_EDGES.contains(&edge) => {
                 let previews = crate::paths::data_dir().join("previews");
-                (silt_media::serve::preview(&path, &previews, &blob, edge).await, format!("{blob}-{edge}"))
+                let Ok(original) = blobs.open(hash) else {
+                    return StatusCode::NOT_FOUND.into_response();
+                };
+                if let Some(preview) = silt_media::serve::preview(original, &previews, &blob, edge).await {
+                    return silt_media::serve::file(&preview, &format!("{blob}-{edge}"), range.as_deref(), download).await;
+                }
             }
             Some(_) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "a preview is 960 or 2048 px"}))).into_response(),
-            None => (path, blob),
+            None => {}
+        }
+        let Ok(original) = blobs.open(hash) else {
+            return StatusCode::NOT_FOUND.into_response();
         };
-        return silt_media::serve::file(&path, &etag, range.as_deref(), query.download.as_deref()).await;
+        let size = original.len();
+        return silt_media::serve::source(original, size, &blob, range.as_deref(), download).await;
     }
     let Some(remote) = source.remote.map(crate::remote::Remote::new) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "this file isn't on this machine"}))).into_response();
@@ -1100,8 +1119,8 @@ async fn thread_blob_state(State(web): State<Web>, Path((thread, blob)): Path<(S
         Ok(source) => source,
         Err(failed) => return failed.into_response(),
     };
-    if let Some(path) = source.path {
-        let size = tokio::fs::metadata(path).await.ok().map(|meta| meta.len());
+    if let (Some(store), Ok(hash)) = (source.store, blob.parse()) {
+        let size = silt_store::BlobStore::new(store).size(hash);
         let state = silt_proto::BlobState {
             stored: true,
             received: size.unwrap_or_default(),
@@ -1222,6 +1241,80 @@ async fn duplicate_theme(State(web): State<Web>, Json(body): Json<ThemeDuplicate
 
 async fn set_appearance(State(web): State<Web>, Json(settings): Json<silt_proto::view::AppearanceSettings>) -> HttpResponse {
     ask(&web, Request::SetAppearance { settings }).await
+}
+
+async fn memory_overview(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::Memory).await
+}
+
+#[derive(Deserialize)]
+struct MemoryQuery {
+    /// The project's clone; without it, what's remembered everywhere.
+    #[serde(default)]
+    clone: Option<PathBuf>,
+}
+
+async fn memory_of(State(web): State<Web>, Query(query): Query<MemoryQuery>) -> HttpResponse {
+    ask(&web, Request::MemoryOf { clone: query.clone }).await
+}
+
+#[derive(Deserialize)]
+struct MemoryChange {
+    #[serde(default)]
+    clone: Option<PathBuf>,
+    store: String,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    text: String,
+}
+
+async fn set_memory(State(web): State<Web>, Json(change): Json<MemoryChange>) -> HttpResponse {
+    ask(&web, Request::SetMemory { clone: change.clone, store: change.store, file: change.file, text: change.text }).await
+}
+
+async fn forget_memory(State(web): State<Web>, Json(change): Json<MemoryChange>) -> HttpResponse {
+    let Some(file) = change.file else {
+        return Failed { status: StatusCode::BAD_REQUEST, message: "name the memory to forget".into() }.into_response();
+    };
+    ask(&web, Request::ForgetMemory { clone: change.clone, store: change.store, file }).await
+}
+
+#[derive(Deserialize)]
+struct MemoryMove {
+    #[serde(default)]
+    clone: Option<PathBuf>,
+    store: String,
+    file: String,
+    /// The project to move it to; without one, everywhere.
+    #[serde(default)]
+    to: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct CopilotMemoryChange {
+    clone: PathBuf,
+    on: bool,
+}
+
+async fn set_copilot_memory(State(web): State<Web>, Json(change): Json<CopilotMemoryChange>) -> HttpResponse {
+    ask(&web, Request::SetCopilotMemory { clone: change.clone, on: change.on }).await
+}
+
+async fn send_copilot_memory(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::SendCopilotMemory).await
+}
+
+async fn memory_settings(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::MemorySettings).await
+}
+
+async fn set_memory_settings(State(web): State<Web>, Json(settings): Json<crate::protocol::MemorySettings>) -> HttpResponse {
+    ask(&web, Request::SetMemorySettings { settings }).await
+}
+
+async fn move_memory(State(web): State<Web>, Json(moved): Json<MemoryMove>) -> HttpResponse {
+    ask(&web, Request::MoveMemory { clone: moved.clone, store: moved.store, file: moved.file, to: moved.to }).await
 }
 
 async fn network_settings(State(web): State<Web>) -> HttpResponse {
@@ -2116,6 +2209,20 @@ struct ProjectHome {
     home: String,
 }
 
+#[derive(Deserialize)]
+struct RecordLimitQuery {
+    #[serde(default)]
+    repo: Option<String>,
+}
+
+async fn record_limit(State(web): State<Web>, Query(query): Query<RecordLimitQuery>) -> HttpResponse {
+    ask(&web, Request::RecordLimit { repo: query.repo }).await
+}
+
+async fn set_record_limit(State(web): State<Web>, Json(body): Json<silt_proto::view::SetRecordLimit>) -> HttpResponse {
+    ask(&web, Request::SetRecordLimit(body)).await
+}
+
 async fn project_home(State(web): State<Web>, Json(body): Json<ProjectHome>) -> HttpResponse {
     ask(&web, Request::ProjectHome { repo: body.repo, home: body.home }).await
 }
@@ -2226,7 +2333,7 @@ async fn agent_sign_in_cancel(State(web): State<Web>, Path(thread): Path<String>
 }
 
 async fn agent_steer(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<AgentPrompt>) -> HttpResponse {
-    ask(&web, Request::AcpSteer { thread, text: body.text }).await
+    ask(&web, Request::AcpSteer { thread, text: body.text, attachments: body.attachments }).await
 }
 
 #[derive(Deserialize)]
@@ -2236,6 +2343,15 @@ struct PresetBody {
 
 async fn agent_preset(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<PresetBody>) -> HttpResponse {
     ask(&web, Request::AgentPreset { thread, preset: body.preset }).await
+}
+
+#[derive(Deserialize)]
+struct SandboxBody {
+    sandbox: Option<silt_workspace::SandboxChoice>,
+}
+
+async fn agent_sandbox(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<SandboxBody>) -> HttpResponse {
+    ask(&web, Request::AgentSandbox { thread, sandbox: body.sandbox }).await
 }
 
 #[derive(Deserialize)]
@@ -2521,8 +2637,15 @@ async fn merge_request(
     }
 }
 
-async fn approve(State(web): State<Web>, Path(mr): Path<String>) -> HttpResponse {
-    ask(&web, Request::MrApprove { mr }).await
+#[derive(Deserialize, Default)]
+struct ApproveBody {
+    #[serde(default)]
+    keep: std::collections::BTreeMap<String, crate::protocol::MrSide>,
+}
+
+async fn approve(State(web): State<Web>, Path(mr): Path<String>, body: Option<Json<ApproveBody>>) -> HttpResponse {
+    let keep = body.map(|Json(body)| body).unwrap_or_default().keep;
+    ask(&web, Request::MrApprove { mr, keep }).await
 }
 
 #[derive(Deserialize, Default)]

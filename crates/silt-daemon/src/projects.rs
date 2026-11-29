@@ -32,7 +32,7 @@ impl Core {
                 }
             }
             let mut projects = merged(listed, local);
-            projects.retain(|project| !silt_types::is_chat(&project.repo));
+            projects.retain(|project| !silt_types::is_personal(&project.repo));
             for project in &mut projects {
                 let clone = project.clone.as_ref().map(|path| path.to_string_lossy().replace('\\', "/"));
                 let resolved = workspaces.resolve(&project.repo, clone.as_deref(), chosen.get(&project.repo));
@@ -73,6 +73,8 @@ impl Core {
             .collect();
         for project in &mut projects {
             project.origin_url = project.clone.as_deref().and_then(origin_url);
+            project.no_git =
+                project.clone.as_deref().is_some_and(|clone| !clone.join(".git").exists() && silt_git::is_recorded_folder(clone));
         }
         projects.sort_by(|a, b| a.name.cmp(&b.name));
         projects
@@ -80,9 +82,17 @@ impl Core {
 
     /// Adds the clone at `path`, naming its project.
     pub(crate) async fn add_clone(&mut self, path: &Path) -> Result<String, CoreError> {
-        let repo = silt_git::Repo::discover(path).map_err(|_| {
-            CoreError::Invalid(format!("{} isn't in a git repository; create it as a new project instead", path.display()))
-        })?;
+        let repo = match silt_git::Repo::discover(path) {
+            Ok(repo) => repo,
+            // Recorded without git (ADR 0147).
+            Err(_) if path.is_dir() => self.record_folder(path)?,
+            Err(_) => {
+                return Err(CoreError::Invalid(format!(
+                    "there's no folder at {}; create it as a new project instead",
+                    path.display()
+                )));
+            }
+        };
         self.remember_clone(repo.root()).await;
         Ok(repo.project()?)
     }
@@ -359,6 +369,7 @@ fn project(repo: &str) -> Project {
         server: None,
         workspace: None,
         workspace_why: None,
+        no_git: false,
     }
 }
 
@@ -440,6 +451,7 @@ fn merged(servers: Vec<(String, Vec<ProjectInfo>)>, local: Vec<Project>) -> Vec<
                 server: Some(server.clone()),
                 workspace: None,
                 workspace_why: None,
+                no_git: false,
             });
         }
     }
