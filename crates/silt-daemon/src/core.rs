@@ -464,24 +464,26 @@ impl BaseText for RepoBases<'_> {
     }
 }
 
-/// What a checkout write copies to disk: bytes in hand, or a stored blob
-/// read as it's written.
+/// What a checkout write puts on disk: bytes in hand, or a stored blob,
+/// cloned or read as it's written.
 enum WriteSource {
     Bytes(Vec<u8>),
-    /// A blob of the store, read raw however it's kept.
-    Stored(BlobHash, silt_store::BlobStore),
+    /// A blob of the store, cloned where it can be and else read raw,
+    /// however it's kept.
+    Stored(BlobHash),
 }
 
 impl WriteSource {
     fn hash(&self) -> BlobHash {
         match self {
             Self::Bytes(bytes) => silt_store::BlobStore::hash(bytes),
-            Self::Stored(hash, _) => *hash,
+            Self::Stored(hash) => *hash,
         }
     }
 
     fn write(
         &self,
+        blobs: &silt_store::BlobStore,
         root: &Path,
         path: &str,
         executable: bool,
@@ -489,7 +491,7 @@ impl WriteSource {
     ) -> std::io::Result<Option<disk::Hashed>> {
         match self {
             Self::Bytes(bytes) => disk::replace(root, path, &mut bytes.as_slice(), executable, unchanged),
-            Self::Stored(hash, blobs) => disk::replace(root, path, &mut blobs.open(*hash)?, executable, unchanged),
+            Self::Stored(hash) => disk::replace_from_blob(root, path, blobs, *hash, executable, unchanged),
         }
     }
 }
@@ -2526,7 +2528,7 @@ impl Core {
             first.entry(path.to_lowercase()).or_insert_with(|| path.clone());
         }
         actions.retain(|action| match action {
-            DiskAction::Write { path, .. } => {
+            DiskAction::Write { path, .. } | DiskAction::AwaitBase { path, .. } => {
                 let kept = first.get(&path.to_lowercase()).is_none_or(|winner| winner == path);
                 if !kept {
                     warn!(
@@ -2587,7 +2589,7 @@ impl Core {
                             self.wait_for_blob(family, hash, checkout_id, inode, force);
                             return Ok(None);
                         }
-                        WriteSource::Stored(hash, self.store.blobs().clone())
+                        WriteSource::Stored(hash)
                     }
                     DiskContent::GitBlob(oid) => {
                         let repo = &self.checkout(checkout_id)?.repo;
@@ -2606,7 +2608,7 @@ impl Core {
                     Some(current) if current.hash == source.hash() && (current.executable == executable || !modes_count) => {
                         current
                     }
-                    _ => match source.write(&root, &path, executable, unchanged)? {
+                    _ => match source.write(self.store.blobs(), &root, &path, executable, unchanged)? {
                         Some(written) => written,
                         None => return Ok(Some(path)),
                     },
@@ -2626,6 +2628,17 @@ impl Core {
                 }
             }
             DiskAction::Remove { path } => return self.remove_from_disk(checkout_id, &root, path).await,
+            DiskAction::AwaitBase { path, inode, base } => {
+                // Here, yet not read as text: fetching it again wouldn't help.
+                if self.store.blobs().contains(base) {
+                    warn!(path, %base, "a file's text base isn't readable as text; it's left as it is on disk");
+                    return Ok(None);
+                }
+                let checkout = self.checkout(checkout_id)?;
+                let (family, thread) = (checkout.family, checkout.record.thread);
+                tracing::info!(path, %base, %thread, "a file waits for its text base before it's written; it's left as it is on disk meanwhile");
+                self.wait_for_blob(family, base, checkout_id, inode, force);
+            }
         }
         Ok(None)
     }

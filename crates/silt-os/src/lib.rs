@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod clone;
 mod secrets;
 mod wsl;
 
@@ -38,6 +39,7 @@ pub use wsl::{WslPath, in_wsl, is_distribution_name, linux_path, wsl_path};
 /// Makes `dir`, or an existing one, reachable by this user alone. One that
 /// isn't a plain directory of this user's is refused: in a shared place it
 /// could be a trap.
+pub use clone::{VolumeId, clone_file, clones, clones_between, volume};
 pub use secrets::{secret, set_secret};
 
 pub fn make_private_dir(dir: &Path) -> io::Result<()> {

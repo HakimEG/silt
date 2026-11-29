@@ -1,0 +1,1 @@
+- A file whose text base hadn't reached this machine was left as it was on disk until another change touched it. Its write now waits for the base, retried as a large file's is, and happens through git's filters once the base arrives; the daemon's log says which files wait and why (ADR 0146).
