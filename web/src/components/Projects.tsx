@@ -13,6 +13,7 @@ import { useWorkspace } from '../workspace'
 import { ImportOffer } from './ImportOffer'
 import { Mock } from './Mock'
 import { Page } from './Page'
+import { ProjectRecordLimit } from './RecordLimit'
 import { WorkspaceBadge } from './WorkspaceSwitcher'
 
 /** Where a clone of `project` might go: next to this machine's other clones. */
@@ -627,6 +628,14 @@ export function Projects() {
                     {!hosted() && project.clone && <ProjectDesignSystem project={project} />}
                     {!hosted() && workspaces.data?.saved && (
                       <ProjectWorkspace project={project} views={workspaces.data.workspaces} />
+                    )}
+                    {!hosted() && project.clone && (
+                      <ProjectRecordLimit
+                        project={project}
+                        workspaceName={(id) =>
+                          workspaces.data?.workspaces.find((view) => view.workspace.id === id)?.workspace.name ?? id
+                        }
+                      />
                     )}
                   </div>
                   {open ? (

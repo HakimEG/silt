@@ -69,6 +69,8 @@ export const keys = {
   themeCss: ['themes', 'css'] as const,
   cloneDesignSystems: (clone: string) => ['design-systems', 'clone', clone] as const,
   projectDesignSystems: ['design-systems', 'projects'] as const,
+  recordLimits: ['record-limit'] as const,
+  recordLimit: (repo: string) => ['record-limit', repo] as const,
   voice: ['voice'] as const,
   models: ['models'] as const,
   modelSearch: (words: string) => ['models', 'search', words] as const,

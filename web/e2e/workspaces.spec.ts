@@ -199,6 +199,44 @@ test("a workspace's defaults pick the agent's model, and the project picker move
   await expect(form.getByRole('button', { name: /^model and effort: Smart/ })).toBeVisible()
 })
 
+test("a record limit is set for a workspace and for a project, which can go back to its workspace's (ADR 0146)", async ({
+  page,
+}) => {
+  const { origin, hash } = new URL(fixture.ada)
+  await page.goto(`${origin}/settings/workspaces${hash}`)
+  const settings = page.getByRole('region', { name: 'Workspaces' })
+  await settings.getByRole('tab', { name: /Work/ }).click()
+  const workspace = settings.getByRole('region', { name: 'Large files' })
+  const limit = workspace.getByLabel("Work's record limit")
+  await expect(workspace).toContainText('Unset: projects here take the default, 100 MiB.')
+  await limit.fill('0')
+  await expect(workspace.getByRole('alert')).toHaveText('The record limit is between 1 and 1048576 MiB, not 0.')
+  await expect(settings.getByRole('button', { name: 'Save workspaces' })).toBeDisabled()
+  await limit.fill('20')
+  await expect(workspace).toContainText("Files over 20 MiB in Work's projects are kept by path and size.")
+  await settings.getByRole('button', { name: 'Save workspaces' }).click()
+  await expect(page.getByText('Workspaces saved')).toBeVisible()
+
+  await page.goto(`${origin}/settings/projects${hash}`)
+  const app = page.getByRole('listitem', { name: 'app' })
+  const own = app.getByLabel("app's record limit")
+  await expect(own).toHaveAttribute('placeholder', '20')
+  await expect(app).toContainText("workspace Work's")
+  await own.fill('0')
+  await expect(app.getByRole('alert')).toHaveText('The record limit is between 1 and 1048576 MiB, not 0.')
+  await own.fill('2048')
+  await own.press('Enter')
+  await expect(page.getByText("Saved app's record limit")).toBeVisible()
+  await expect(app).toContainText("its own, above workspace Work's 20")
+  await page.reload()
+  await expect(own).toHaveValue('2048')
+
+  await app.getByRole('button', { name: "Use the workspace's" }).click()
+  await expect(page.getByText("app takes its workspace's record limit")).toBeVisible()
+  await expect(own).toHaveValue('')
+  await expect(own).toHaveAttribute('placeholder', '20')
+})
+
 test("a workspace's sandbox reach and its plugins are set in its settings, and a plugin is on only where turned on (ADR 0093)", async ({
   page,
 }) => {
