@@ -7,7 +7,7 @@ use std::path::Path;
 use silt_log::{Note, NoteAuthor, Origins};
 use silt_types::{GitOid, ThreadId};
 
-use crate::core::{Core, CoreError};
+use crate::core::{Core, CoreError, RepoBases};
 use crate::protocol::{BlameLine, BlameSource};
 
 impl Core {
@@ -24,7 +24,7 @@ impl Core {
             return Ok(lines);
         };
         let at = family.graph().version_vector(&family.thread_head(thread));
-        let Some(ours) = family.lines_at(&relative, &at) else {
+        let Some(ours) = family.lines_at(&relative, &at, &mut RepoBases::maybe(Some(&repo), self.store.blobs())) else {
             return Ok(lines);
         };
         let origins = Origins::new(family.log());

@@ -1,0 +1,1 @@
+- **The sync protocol goes to 27: update every machine and the server together.** A thread's files can now be held as a text base stored once as a blob, or recorded by path and size only when they're too large to record (ADR 0146). Every machine, the server's views and the web UI read both, so a machine on 26 can't read a family that has them. Nothing records files this way yet.

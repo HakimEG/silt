@@ -169,7 +169,7 @@ impl Core {
                     continue;
                 };
                 let mut projected = Family::new();
-                crate::load::apply_stored(&mut projected, kept, &mut RepoBases(&repo));
+                crate::load::apply_stored(&mut projected, kept, &mut RepoBases::new(&repo, self.store.blobs()));
                 self.families.hold(
                     family,
                     crate::load::Loaded::Projected { family: Box::new(projected), covered: 0, outdated: false },

@@ -553,6 +553,8 @@ export const api = {
   },
   replica: (id: string, after: number) => request<ReplicaDeltas>('GET', `${thread(id)}/replica?after=${after}`),
   gitText: (id: string, oid: string) => request<string>('GET', `${thread(id)}/git/${oid}`),
+  /** A text base of the thread's, by the blob route, as it names its blobs (ADR 0146). */
+  blobText: (id: string, blob: string) => requestBlob(`${thread(id)}/blobs/${blob}`).then((bytes) => bytes.text()),
   sendDeltas: (id: string, deltas: string) => request<number>('POST', `${thread(id)}/replica`, { deltas }),
   presence: (id: string, state: { file: string | null; line: number | null; draft: string; leaving?: boolean }) =>
     // The heartbeat sends again every few seconds, so one that hangs is given up rather than holding a connection.
