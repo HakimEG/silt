@@ -502,7 +502,7 @@ fn a_text_blob_whose_base_isnt_here_is_left_as_it_is_on_disk_until_it_arrives() 
     // Moved meanwhile, it stays where it was until the base is here, then
     // moves as it's written.
     let version = family.thread_head(THREAD);
-    let entry = DiskEntry { inode: notes, hash: content_hash("notes\n"), size: 6, mtime_ns: 0, executable: false, version };
+    let entry = DiskEntry { inode: notes, hash: Some(content_hash("notes\n")), size: 6, mtime_ns: 0, executable: false, version };
     let bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::from([("notes.txt".to_owned(), entry)]));
     let moved = family.delta(
         ActorId(2),
