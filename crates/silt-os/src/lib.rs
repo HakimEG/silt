@@ -383,6 +383,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stat_says_a_file_could_run_as_its_metadata_does() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("script");
+        fs::write(&path, "echo\n").expect("writes");
+        let mut read_only = fs::metadata(&path).expect("stats").permissions();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).expect("sets");
+        let metadata = fs::metadata(&path).expect("stats");
+        assert!(!FileStat::of(&metadata).is_executable(), "read-only isn't runnable, Windows' attributes included");
+        let mut writable = metadata.permissions();
+        #[expect(clippy::permissions_set_readonly_false, reason = "the temp dir has to be removable")]
+        writable.set_readonly(false);
+        fs::set_permissions(&path, writable).expect("sets");
+        make_executable(&path).expect("makes executable");
+        let metadata = fs::metadata(&path).expect("stats");
+        assert_eq!(FileStat::of(&metadata).is_executable(), is_executable(&metadata));
+        assert_eq!(is_executable(&metadata), cfg!(unix));
+    }
+
+    #[test]
     fn a_path_gains_only_the_directories_it_lacks() {
         let path = std::env::join_paths(["/usr/bin", "/opt/tools/"]).expect("joins");
         let dirs = ["/opt/tools", "/home/me/.local/bin", "/home/me/.local/bin"].map(PathBuf::from).to_vec();
