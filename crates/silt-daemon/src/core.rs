@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
 use crate::disk::{self, Body, Scan, Scanned};
+use crate::first_scan::Race;
 use crate::homes::Home;
 use crate::lifecycle::Lifecycle;
 use crate::load::{self, Loaded};
@@ -2460,6 +2461,7 @@ impl Core {
         let in_family =
             || self.families.get(&family_id).is_some_and(|family| family.thread_view(thread).paths().contains_key(path));
         let mut found = None;
+        let mut stat = None;
         let disk_file = match scan {
             Scan::Known { size, mtime_ns } => {
                 let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
@@ -2468,7 +2470,7 @@ impl Core {
                 }
                 return Ok(());
             }
-            Scan::Absent if entry.is_none() && !in_family() => return Ok(()),
+            Scan::Absent if entry.is_none() && !in_family() && !self.listed_present(checkout_id, path) => return Ok(()),
             Scan::Absent => None,
             Scan::Found(scanned) => {
                 batch.bytes += match &scanned.body {
@@ -2484,18 +2486,38 @@ impl Core {
                     },
                     observed_ns: scanned.observed_ns,
                 });
+                stat = Some(scanned.stat);
                 Some(self.disk_file(checkout_id, path, scanned).await?)
             }
-            Scan::Unrecorded { size, mtime_ns, executable } => {
+            Scan::Unrecorded { size, mtime_ns, executable, stat: found_stat } => {
+                stat = Some(found_stat);
                 Some(self.unrecorded_file(checkout_id, path, entry.as_ref(), size, mtime_ns, executable)?)
             }
         };
-        let author = match self.as_first_listed(checkout_id, path, found.map(|found| found.stat)) {
-            Some(author) => author,
-            None => self.author_for(checkout_id),
+        let race = self.race(checkout_id, path, stat);
+        let author = match race {
+            Race::AsListed => Author::Import,
+            Race::Not | Race::Changed(_) => self.author_for(checkout_id),
+        };
+        let at_listing = match race {
+            Race::Changed(listed) => Some(self.found_unrecorded(checkout_id, path, listed)?),
+            Race::Not | Race::AsListed => None,
         };
         let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
         let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
+        if let Some(at_listing) = at_listing {
+            // What the listing found is all that's known of the thread's
+            // base: there, unread; what was read since is a change (#385).
+            let listed = checkout.bridge.ingest(
+                family,
+                &mut RepoBases::new(&checkout.repo, self.store.blobs()).with_staged(&batch.bases),
+                path,
+                Some(at_listing),
+                &Author::Import,
+                now_ms(),
+            )?;
+            batch.deltas.extend(listed.deltas);
+        }
         let ingested = checkout.bridge.ingest(
             family,
             &mut RepoBases::new(&checkout.repo, self.store.blobs()).with_staged(&batch.bases),
@@ -2618,6 +2640,13 @@ impl Core {
             let view = family.thread_view(checkout.record.thread);
             view.paths().get(path).is_some_and(|inode| view.is_executable(*inode))
         }))
+    }
+
+    /// A file as a new thread's listing found it, `stat`, and never read.
+    fn found_unrecorded(&self, checkout_id: CheckoutId, path: &str, stat: silt_os::FileStat) -> Result<DiskFile, CoreError> {
+        let executable = self.executable(checkout_id, path, stat.mode & 0o111 != 0)?;
+        let content = DiskContent::Unrecorded { size: stat.size };
+        Ok(DiskFile { content, executable, hash: None, size: stat.size, mtime_ns: stat.mtime_ns })
     }
 
     /// A file over the record limit, as its stat has it (ADR 0146). One the

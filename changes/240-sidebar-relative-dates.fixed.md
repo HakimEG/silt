@@ -1,0 +1,1 @@
+- Sidebar and machine dates in date-first locales no longer get an incorrect "ago" suffix. A thread with a state, such as one waiting on you, still shows a plain relative time.

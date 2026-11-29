@@ -31,6 +31,8 @@ silt project home local
 
 Its new threads never sync. `silt log` says "this machine only", and sharing them is refused. To move them to a server later, choose one with `silt project home <url>`. They sync there from then on, with all their history.
 
+A project without a remote, whether a repository with none or a folder without git, is kept on this machine from the start. Run `silt project home <url>` in it to give it a server.
+
 ## In the web UI
 The workspace switcher at the top of the sidebar picks what you see:
 - everything;

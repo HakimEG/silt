@@ -395,17 +395,17 @@ Teams within an org, for `team:<name>` visibility
 
 ## `silt project`
 
-The project (repository) this clone belongs to
+The project (repository, or folder without git) here
 
 ### `silt project move`
 
-Move this clone's project into an org
+Move the project here into an org; one without a remote needs a server home first
 
 - `<ORG>`
 
 ### `silt project set`
 
-Name this clone's project and say what its new threads start with; an empty value clears a setting
+Name the project here and say what its new threads start with; an empty value clears a setting
 
 - `--name <NAME>`
 - `--agent <AGENT>`: The agent's registry id, such as claude-acp
@@ -415,7 +415,7 @@ Name this clone's project and say what its new threads start with; an empty valu
 
 ### `silt project home`
 
-Choose where this clone's project's new threads sync: a server this machine is signed in to, or `local` to keep them on this machine. Threads kept here move to the server chosen
+Choose where the project here syncs its new threads: a server this machine is signed in to, or `local` to keep them on this machine. Threads kept here move to the server chosen
 
 - `<HOME>`
 
