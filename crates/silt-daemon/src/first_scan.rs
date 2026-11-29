@@ -22,6 +22,7 @@ use crate::disk;
 struct Same<'a> {
     path: &'a str,
     stat: FileStat,
+    executable: bool,
     oid: GitOid,
     hash: Option<BlobHash>,
     /// The folder's records already said so.
@@ -56,12 +57,13 @@ fn same_as_head<'a>(
             let (oid, stat) = (*head.get(file.path.as_str())?, file.stat?);
             let path = file.path.as_str();
             if let Some(row) = recorded_as(rows, path, &stat, oid) {
-                return Some(Same { path, stat, oid, hash: row.hash, recorded: true });
+                return Some(Same { path, stat, executable: file.executable, oid, hash: row.hash, recorded: true });
             }
             let held = rows.get(path).filter(|row| row.holds_for(&stat)).and_then(|row| row.hash);
             differing.is_some_and(|differing| !differing.contains(path)).then_some(Same {
                 path,
                 stat,
+                executable: file.executable,
                 oid,
                 hash: held,
                 recorded: false,
@@ -116,6 +118,7 @@ impl Core {
                     hash: same.hash,
                     size: same.stat.size,
                     mtime_ns: same.stat.mtime_ns,
+                    executable: same.executable,
                     version: version.clone(),
                 };
                 Some((same.path, entry))
@@ -280,7 +283,7 @@ mod tests {
     }
 
     fn listed(path: &str, mtime_ns: i64) -> ListedFile {
-        ListedFile { path: path.to_owned(), stat: Some(stat(mtime_ns)) }
+        ListedFile { path: path.to_owned(), stat: Some(stat(mtime_ns)), executable: false }
     }
 
     #[test]

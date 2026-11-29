@@ -17,6 +17,9 @@ pub struct DiskEntry {
     pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
+    /// Whether the file on disk was executable, as `chmod` changes no other
+    /// stat a scan compares.
+    pub executable: bool,
     /// A family version whose content of this file is what's on disk.
     pub version: Frontier,
 }
@@ -254,7 +257,14 @@ impl Bridge {
         }
         self.entries.insert(
             path.to_owned(),
-            DiskEntry { inode, hash: Some(disk.hash), size: disk.size, mtime_ns: disk.mtime_ns, version },
+            DiskEntry {
+                inode,
+                hash: Some(disk.hash),
+                size: disk.size,
+                mtime_ns: disk.mtime_ns,
+                executable: disk.executable,
+                version,
+            },
         );
         Ok(Ingested { deltas, actions })
     }

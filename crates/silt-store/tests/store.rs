@@ -385,10 +385,12 @@ async fn checkouts_and_disk_state() {
         hash: Some(BlobHash([1; 32])),
         size: 3,
         mtime_ns: 99,
+        executable: false,
         version: Frontier::single(DeltaId::new(ActorId(5), Lamport(2))),
     };
     store.put_disk_file(checkout.id, "src/main.rs", &file).await.expect("put");
-    let updated = DiskFile { size: 4, ..file.clone() };
+    assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], file);
+    let updated = DiskFile { size: 4, executable: true, ..file.clone() };
     store.put_disk_file(checkout.id, "src/main.rs", &updated).await.expect("update");
     assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], updated);
     let unread = DiskFile { hash: None, ..file };

@@ -459,7 +459,7 @@ impl Repo {
             .filter_map(|(path, metadata)| {
                 let metadata = metadata?;
                 let stat = metadata.is_file().then(|| silt_os::FileStat::of(&metadata));
-                Some(ListedFile { path, stat })
+                Some(ListedFile { path, stat, executable: silt_os::is_executable(&metadata) })
             })
             .collect();
         listed.sort_unstable_by(|one, other| one.path.cmp(&other.path));
@@ -722,6 +722,7 @@ pub struct ListedFile {
     pub path: String,
     /// A regular file's `stat`; `None` for anything else, such as a symlink.
     pub stat: Option<silt_os::FileStat>,
+    pub executable: bool,
 }
 
 /// A file's modification time in nanoseconds since the epoch, 0 if unknown.
