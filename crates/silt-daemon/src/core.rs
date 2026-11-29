@@ -3532,7 +3532,7 @@ fn look(
     if entry.is_none()
         && git.is_none()
         && let Scan::Found(Scanned { body: Body::Text(text), .. }) = &scan
-        && !text.is_empty()
+        && text.len() >= silt_checkout::TEXT_BASE_MIN
     {
         let stored = blobs.put_blocking(text)?;
         return Ok((scan, Some(stored)));

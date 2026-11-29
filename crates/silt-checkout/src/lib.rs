@@ -8,4 +8,4 @@ pub use bridge::{
 };
 pub use diff::text_edits;
 pub use import::{ImportFile, import};
-pub use policy::{TEXT_LIMIT, is_writable, unwritten, windows_can_hold};
+pub use policy::{TEXT_BASE_MIN, TEXT_LIMIT, is_writable, unwritten, windows_can_hold};

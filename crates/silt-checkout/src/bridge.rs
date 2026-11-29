@@ -6,7 +6,7 @@ use silt_log::{Author, Base, BaseText, Content, Delta, Family, FileView, LogErro
 use silt_types::{ActorId, BlobHash, Frontier, GitOid, ThreadId};
 
 use crate::diff::text_edits;
-use crate::policy::TEXT_LIMIT;
+use crate::policy::{TEXT_BASE_MIN, TEXT_LIMIT};
 
 /// What the checkout last read from or wrote to disk for one path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -468,18 +468,25 @@ impl<'a> Writer<'a> {
             DiskContent::Blob(hash) => Content::Blob(*hash),
             DiskContent::GitBlob(oid) => Content::GitText(*oid),
         };
+        let inline = content == Content::Empty;
         let created =
             self.tree_op(actor, Op::Create { kind: InodeKind::File, parent, name, content, executable: disk.executable })?;
         let inode = InodeId(created.ids()[0]);
         self.listed.push(Listed::Added(path.to_owned(), inode));
+        if let DiskContent::Text(text) = &disk.content
+            && inline
+        {
+            self.edit_text(actor, inode, "", text, created)?;
+        }
         Ok(inode)
     }
 
     /// New text as content: a base held once in the blob store rather than
     /// an insert of all of it, which the log, the snapshot and each thread
-    /// finding the file would keep again (ADR 0146). Empty text needs none.
+    /// finding the file would keep again (ADR 0146). Text shorter than
+    /// [`TEXT_BASE_MIN`] is `Empty`, for an insert of it to follow.
     fn text_content(&mut self, text: &str) -> Content {
-        if text.is_empty() {
+        if text.len() < TEXT_BASE_MIN {
             return Content::Empty;
         }
         let hash = text_base_hash(text);
@@ -549,7 +556,11 @@ impl<'a> Writer<'a> {
             }
             DiskContent::Text(text) => {
                 let content = self.text_content(text);
-                self.tree_op(actor, Op::SetContent { inode, content })?;
+                let inline = content == Content::Empty;
+                let replaced = self.tree_op(actor, Op::SetContent { inode, content })?;
+                if inline {
+                    self.edit_text(actor, inode, "", text, replaced)?;
+                }
             }
             DiskContent::Blob(hash) if self.family.file(inode) == Some(FileView::Blob(*hash)) => {}
             DiskContent::Blob(hash) => {

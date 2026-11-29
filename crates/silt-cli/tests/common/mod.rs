@@ -471,6 +471,12 @@ pub fn file_ops(deltas: &[silt_log::Delta], thread: silt_types::ThreadId, path: 
         .collect()
 }
 
+/// Text long enough to be recorded as a text base, not inserted
+/// (`silt_checkout::TEXT_BASE_MIN`), its lines naming `what`.
+pub fn long_text(what: &str) -> String {
+    (0..100).map(|line| format!("{what}, line {line:03}, long enough to be a base\n")).collect()
+}
+
 /// The hash a text base of `text` is stored under (ADR 0146).
 pub fn text_base(text: &str) -> silt_types::BlobHash {
     silt_types::BlobHash(*blake3::hash(text.as_bytes()).as_bytes())

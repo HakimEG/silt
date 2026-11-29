@@ -774,7 +774,8 @@ fn the_hosted_app_reads_a_threads_files_with_no_device_online() {
     // Not in git: its text is a base the laptop uploads before its deltas (ADR 0146).
     let checkouts = laptop.repo.join(".silt/checkouts");
     let checkout = fs::read_dir(&checkouts).expect("checkouts").flatten().next().expect("the thread's checkout").path();
-    fs::write(checkout.join("src/notes.md"), "untracked notes\n").expect("write");
+    let text = common::long_text("untracked notes");
+    fs::write(checkout.join("src/notes.md"), &text).expect("write");
     let thread_id: silt_types::ThreadId = thread.parse().expect("an id");
     // Pulled through the server, so the server has it.
     let pulled = || {
@@ -803,7 +804,7 @@ fn the_hosted_app_reads_a_threads_files_with_no_device_online() {
         "read from the mirror, or said why not: {read}"
     );
     let notes = browser.call("POST", &files, Some(serde_json::json!({"op": "read", "path": "src/notes.md"})));
-    assert_eq!(notes["text"], "untracked notes\n", "read from the server's own blobs: {notes}");
+    assert_eq!(notes["text"].as_str(), Some(text.as_str()), "read from the server's own blobs: {notes}");
     let outside = browser.call("POST", &files, Some(serde_json::json!({"op": "read", "path": "README.md"})));
     assert!(outside["text"].is_null(), "outside its globs: {outside}");
 }

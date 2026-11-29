@@ -409,7 +409,8 @@ fn untracked_text_is_one_base_the_other_machine_resumes_and_edits() {
 
     let world = world();
     let (laptop, home) = (&world.laptop, &world.home);
-    let notes = "untracked notes\n";
+    let notes = common::long_text("untracked notes");
+    let notes = notes.as_str();
     fs::write(laptop.repo.join("notes.md"), notes).expect("write");
     laptop.silt(&["claude"]);
     let short = thread_of(laptop);
@@ -439,7 +440,7 @@ fn untracked_text_is_one_base_the_other_machine_resumes_and_edits() {
     assert!(eventually(|| home.log_line(&short).is_some()), "{}", home.stdout(&["log"]));
     let checkout = checkout_from(&home.silt(&["resume", &short]).stderr);
     assert_eq!(fs::read_to_string(checkout.join("notes.md")).expect("written at home"), notes);
-    fs::write(checkout.join("notes.md"), "untracked notes\nedited at home\n").expect("edit");
+    fs::write(checkout.join("notes.md"), format!("{notes}edited at home\n")).expect("edit");
     home.next_turn();
     assert!(
         eventually(|| laptop.stdout(&["diff", &short]).contains("+edited at home")),
