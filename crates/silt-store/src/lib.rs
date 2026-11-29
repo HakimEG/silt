@@ -148,7 +148,8 @@ pub struct CheckoutRecord {
 pub struct DiskFile {
     /// The id of the delta that created the file's inode.
     pub inode: DeltaId,
-    pub hash: BlobHash,
+    /// `None` for a file not read: over the record limit (ADR 0146).
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
     pub version: Frontier,
@@ -1716,16 +1717,20 @@ impl Store {
         let mut buffer = Vec::new();
         rows.into_iter()
             .map(|(path, inode, hash, size, mtime_ns, version)| {
-                let mut hash_bytes = [0; 32];
-                if hash.len() != 64 {
-                    return Err(StoreError::Corrupt { what: "hash" });
-                }
-                unhex_into(hash, &mut hash_bytes)?;
+                let hash = match hash.len() {
+                    0 => None,
+                    64 => {
+                        let mut bytes = [0; 32];
+                        unhex_into(hash, &mut bytes)?;
+                        Some(BlobHash(bytes))
+                    }
+                    _ => return Err(StoreError::Corrupt { what: "hash" }),
+                };
                 Ok((
                     path,
                     DiskFile {
                         inode: postcard::from_bytes(unhex_reused(inode, &mut buffer)?)?,
-                        hash: BlobHash(hash_bytes),
+                        hash,
                         size: u64::try_from(size).unwrap_or_default(),
                         mtime_ns,
                         version: postcard::from_bytes(unhex_reused(version, &mut buffer)?)?,
@@ -1985,8 +1990,12 @@ async fn put_disk_file_in(
     file: &DiskFile,
 ) -> Result<(), StoreError> {
     let checkout = checkout.0;
-    let (inode, hash, version) =
-        (postcard::to_allocvec(&file.inode)?, file.hash.0.as_slice(), postcard::to_allocvec(&file.version)?);
+    // Unread is an empty hash, as the column was made `NOT NULL`.
+    let (inode, hash, version) = (
+        postcard::to_allocvec(&file.inode)?,
+        file.hash.as_ref().map_or(&[][..], |hash| hash.0.as_slice()),
+        postcard::to_allocvec(&file.version)?,
+    );
     let size = i64::try_from(file.size).unwrap_or(i64::MAX);
     sqlx::query!(
         "INSERT INTO disk_files (checkout_id, path, inode, hash, size, mtime_ns, version) VALUES (?, ?, ?, ?, ?, ?, ?)

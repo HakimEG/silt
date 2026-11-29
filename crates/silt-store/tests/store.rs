@@ -382,15 +382,19 @@ async fn checkouts_and_disk_state() {
     let checkout = store.add_checkout(THREAD, &PathBuf::from("/repo"), ActorId(5), false, 1).await.expect("checkout");
     let file = DiskFile {
         inode: DeltaId::new(ActorId(1), Lamport(1)),
-        hash: BlobHash([1; 32]),
+        hash: Some(BlobHash([1; 32])),
         size: 3,
         mtime_ns: 99,
         version: Frontier::single(DeltaId::new(ActorId(5), Lamport(2))),
     };
     store.put_disk_file(checkout.id, "src/main.rs", &file).await.expect("put");
-    let updated = DiskFile { size: 4, ..file };
+    let updated = DiskFile { size: 4, ..file.clone() };
     store.put_disk_file(checkout.id, "src/main.rs", &updated).await.expect("update");
     assert_eq!(store.disk_files(checkout.id).await.expect("files")["src/main.rs"], updated);
+    let unread = DiskFile { hash: None, size: 1 << 40, ..file.clone() };
+    store.put_disk_file(checkout.id, "big.iso", &unread).await.expect("put");
+    assert_eq!(store.disk_files(checkout.id).await.expect("files")["big.iso"], unread, "a file never read has no hash");
+    store.remove_disk_file(checkout.id, "big.iso").await.expect("remove");
     store.remove_disk_file(checkout.id, "src/main.rs").await.expect("remove");
     assert!(store.disk_files(checkout.id).await.expect("files").is_empty());
     assert_eq!(store.checkouts().await.expect("checkouts"), vec![checkout]);

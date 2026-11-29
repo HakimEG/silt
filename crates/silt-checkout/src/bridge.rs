@@ -12,8 +12,9 @@ use crate::policy::TEXT_LIMIT;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskEntry {
     pub inode: InodeId,
-    /// Hash of the bytes on disk, to recognise our own writes.
-    pub hash: BlobHash,
+    /// Hash of the bytes on disk, to recognise our own writes; `None` for a
+    /// file not read, as one over the record limit (ADR 0146).
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
     /// A family version whose content of this file is what's on disk.
@@ -25,7 +26,8 @@ pub struct DiskEntry {
 pub struct DiskFile {
     pub content: DiskContent,
     pub executable: bool,
-    pub hash: BlobHash,
+    /// `None` when the bytes weren't read.
+    pub hash: Option<BlobHash>,
     pub size: u64,
     pub mtime_ns: i64,
 }
@@ -38,6 +40,9 @@ pub enum DiskContent {
     Blob(BlobHash),
     /// A git blob that isn't text, written byte for byte.
     GitBlob(GitOid),
+    /// Over the record limit, so never read: its size as found (ADR 0146).
+    /// Never written, as there's nothing to write.
+    Unrecorded { size: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -446,6 +451,7 @@ impl<'a> Writer<'a> {
             DiskContent::Text(_) => Content::Empty,
             DiskContent::Blob(hash) => Content::Blob(*hash),
             DiskContent::GitBlob(oid) => Content::GitText(*oid),
+            DiskContent::Unrecorded { size } => Content::Unrecorded { size: *size },
         };
         let created =
             self.tree_op(actor, Op::Create { kind: InodeKind::File, parent, name, content, executable: disk.executable })?;
@@ -529,6 +535,11 @@ impl<'a> Writer<'a> {
             DiskContent::GitBlob(oid) => {
                 self.tree_op(actor, Op::SetContent { inode, content: Content::GitText(*oid) })?;
             }
+            // Its stat moved, which is all that's known: a change, even at
+            // the same size (ADR 0146).
+            DiskContent::Unrecorded { size } => {
+                self.tree_op(actor, Op::SetContent { inode, content: Content::Unrecorded { size: *size } })?;
+            }
         }
         if disk.executable != self.family.thread_view(self.thread).is_executable(inode) {
             self.tree_op(actor, Op::SetExecutable { inode, executable: disk.executable })?;
@@ -573,7 +584,7 @@ mod tests {
         DiskFile {
             content: DiskContent::Text(text.to_owned()),
             executable: false,
-            hash: BlobHash(hash),
+            hash: Some(BlobHash(hash)),
             size: text.len() as u64,
             mtime_ns: 0,
         }

@@ -45,7 +45,7 @@ impl Checkout {
         DiskFile {
             content: DiskContent::Text(text.to_owned()),
             executable: false,
-            hash: content_hash(text),
+            hash: Some(content_hash(text)),
             size: text.len() as u64,
             mtime_ns: 0,
         }
@@ -79,7 +79,7 @@ impl Checkout {
                     }
                     self.bridge.record_written(
                         &path,
-                        DiskEntry { inode, hash: content_hash(&text), size: text.len() as u64, mtime_ns: 0, version },
+                        DiskEntry { inode, hash: Some(content_hash(&text)), size: text.len() as u64, mtime_ns: 0, version },
                     );
                     self.disk.insert(path, text);
                 }
@@ -310,7 +310,7 @@ fn a_binary_file_moved_elsewhere_is_written_before_it_leaves_its_old_path() {
     let logo = ImportFile { path: "logo.png".into(), oid: oid(3), executable: false };
     import(&mut family, ActorId(100), THREAD, Some((oid(9), None)), &[logo], 0).expect("imports");
     let inode = family.tree().paths()["logo.png"];
-    let entry = DiskEntry { inode, hash: BlobHash([3; 32]), size: 3, mtime_ns: 0, version: family.thread_head(THREAD) };
+    let entry = DiskEntry { inode, hash: Some(BlobHash([3; 32])), size: 3, mtime_ns: 0, version: family.thread_head(THREAD) };
     let bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::from([("logo.png".to_owned(), entry)]));
     let moved = family.delta(
         ActorId(2),
@@ -490,4 +490,46 @@ fn an_unrecorded_file_is_never_written_and_its_absence_is_no_delete() {
     let deltas = checkout.edit(&mut family, "game.pak", None);
     assert!(deltas.is_empty(), "{deltas:?}");
     assert_eq!(family.file(large), Some(FileView::Unrecorded { size: 1 << 40 }));
+}
+
+fn unrecorded(size: u64, mtime_ns: i64) -> DiskFile {
+    DiskFile { content: DiskContent::Unrecorded { size }, executable: false, hash: None, size, mtime_ns }
+}
+
+#[test]
+fn a_file_over_the_record_limit_is_created_unread_and_each_change_is_recorded() {
+    let mut family = Family::new();
+    let mut bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::new());
+    let mut ingest = |family: &mut Family, file| {
+        bridge.ingest(family, &mut bases(), "big.iso", Some(file), &Author::User, 0).expect("ingests")
+    };
+    let created = ingest(&mut family, unrecorded(1 << 30, 1));
+    assert!(matches!(
+        created.deltas[..],
+        [Delta { op: Op::Create { content: Content::Unrecorded { size: 1_073_741_824 }, .. }, .. }]
+    ));
+    assert!(created.actions.is_empty(), "nothing to write back");
+    // Touched: the same size, a new time.
+    let touched = ingest(&mut family, unrecorded(1 << 30, 2));
+    assert!(
+        matches!(
+            touched.deltas[..],
+            [Delta { op: Op::SetContent { content: Content::Unrecorded { size: 1_073_741_824 }, .. }, .. }]
+        ),
+        "{:?}",
+        touched.deltas
+    );
+    assert!(touched.actions.is_empty());
+}
+
+#[test]
+fn an_unrecorded_file_now_under_the_limit_is_recorded_whole() {
+    let mut family = Family::new();
+    let mut bridge = Bridge::new(ActorId(1), THREAD, BTreeMap::new());
+    bridge.ingest(&mut family, &mut bases(), "notes.txt", Some(unrecorded(6, 1)), &Author::User, 0).expect("ingests");
+    let inode = *family.thread_view(THREAD).paths().get("notes.txt").expect("created");
+    assert_eq!(bridge.entries()["notes.txt"].hash, None);
+    bridge.ingest(&mut family, &mut bases(), "notes.txt", Some(Checkout::file("notes\n")), &Author::User, 0).expect("ingests");
+    assert_eq!(family.file(inode), Some(FileView::Text("notes\n".to_owned())));
+    assert_eq!(bridge.entries()["notes.txt"].hash, Some(content_hash("notes\n")));
 }
