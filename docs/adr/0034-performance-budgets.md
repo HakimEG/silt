@@ -132,7 +132,7 @@ The sync and hosted app budgets were measured later the same day, once their ben
 - **Durability:** the store runs SQLite at `synchronous=NORMAL` with its WAL. A crash can't corrupt it, but a power cut can lose the last commits. A transcript's offset is stored in the same commit as its lines, so recording takes those lines in again.
 - **The server's durability:** the server runs at `synchronous=NORMAL` too. A power cut there can lose the last pushes it answered, but every start is a new generation, and clients push again what it lacks.
 - **Checkpoints:** in the daemon and the running server, a commit no longer copies the WAL into the database itself, as SQLite does every 4 MB by default.
-  - A background task copies it once commits pause.
+  - A background task copies it once commits pause, and empties it, as SQLite otherwise keeps a WAL at the largest it ever was ([#397](https://github.com/Urcra/silt/issues/397)). Emptying it needs every reader off the WAL, so it tries once without waiting, never holding back the writers that would queue behind it, and tries again at its next look.
   - A commit still copies it when the WAL passes 64 MB, so it can't grow without bound.
   - The daemon empties the WAL when it stops.
   - So a batch's pages are written once while it's written, rather than twice.
