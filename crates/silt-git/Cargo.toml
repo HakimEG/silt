@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 gix = { version = "0.91.0", default-features = false, features = ["attributes", "sha1"] }
+sha2 = "0.11.1"
 silt-os = { path = "../silt-os" }
 silt-types = { path = "../silt-types" }
 tempfile = "3.27.0"

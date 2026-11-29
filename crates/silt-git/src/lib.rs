@@ -5,6 +5,7 @@ mod bundle;
 mod checkout;
 pub mod conventions;
 mod filters;
+mod folder;
 mod moves;
 mod notes;
 mod remote;
@@ -22,6 +23,7 @@ use silt_types::GitOid;
 
 pub use checkout::ManagedCheckout;
 pub use filters::Filters;
+pub use folder::{folder_git_dir, folders_dir, is_recorded_folder};
 pub use moves::{BadGitState, GitState};
 pub use notes::{BlamedLine, NOTES_REF, changed_lines};
 pub use remote::{is_folder_project, normalize_remote};
@@ -36,6 +38,10 @@ pub enum GitError {
     Command { args: String, stderr: String },
     #[error("could not run git")]
     Spawn(#[from] std::io::Error),
+    #[error("{} can't be recorded without git: {why}", path.display())]
+    FolderRefused { path: PathBuf, why: &'static str },
+    #[error("{} has no git of its own, so its threads work in the folder itself", path.display())]
+    FolderOnly { path: PathBuf },
 }
 
 impl GitError {
@@ -61,6 +67,9 @@ pub struct TreeFile {
 pub struct Repo {
     root: PathBuf,
     repo: gix::Repository,
+    /// Whether this is a folder without git, recorded through a git
+    /// directory of Silt's own (ADR 0147).
+    folder: bool,
     /// Whether filtering needs the git CLI, as of when `.git/info/attributes`
     /// was last modified then.
     needs_git_cli_filters: Cell<Option<(bool, Option<std::time::SystemTime>)>>,
@@ -89,19 +98,59 @@ fn now_ns() -> i64 {
 }
 
 impl Repo {
-    /// The repository containing `path`, which must have a worktree.
+    /// The repository containing `path`, which must have a worktree, or the
+    /// folder without git containing it that Silt records, as
+    /// [`Repo::discover_in`] finds them in [`folders_dir`].
     pub fn discover(path: &Path) -> Result<Self, GitError> {
+        Self::discover_in(path, &folders_dir())
+    }
+
+    /// The repository containing `path`, or the folder without git
+    /// containing it whose git directory is in `folders`. The innermost
+    /// wins, as with nested repositories: a repository made around a
+    /// recorded folder leaves it recorded as it was, while one made in the
+    /// folder itself takes over from its git directory.
+    pub fn discover_in(path: &Path, folders: &Path) -> Result<Self, GitError> {
         let not_a_repo = || GitError::NotARepository { path: path.to_owned() };
-        let repo = gix::discover(path).map_err(|_| not_a_repo())?;
-        let root = repo.workdir().ok_or_else(not_a_repo)?.to_owned();
-        let root = silt_os::canonicalize(&root).unwrap_or(root);
-        Ok(Self {
+        let found = gix::discover(path).ok().and_then(|repo| {
+            let root = repo.workdir()?.to_owned();
+            Some((silt_os::canonicalize(&root).unwrap_or(root), repo))
+        });
+        let at = silt_os::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        for folder in at.ancestors() {
+            if found.as_ref().is_some_and(|(root, _)| root == folder) {
+                break;
+            }
+            if let Some(repo) = Self::open_folder(&folder_git_dir(folders, folder), folder) {
+                return Ok(repo);
+            }
+        }
+        let (root, repo) = found.ok_or_else(not_a_repo)?;
+        let repo = Self::new(root, repo, false);
+        repo.take_over_folder(folders);
+        Ok(repo)
+    }
+
+    fn new(root: PathBuf, repo: gix::Repository, folder: bool) -> Self {
+        Self {
             root,
             repo,
+            folder,
             needs_git_cli_filters: Cell::new(None),
             untracked: std::cell::RefCell::default(),
             filter_stack: std::cell::RefCell::default(),
-        })
+        }
+    }
+
+    /// What git needs to find a folder's git directory, which isn't in it.
+    fn location(&self) -> Vec<(String, String)> {
+        if !self.folder {
+            return Vec::new();
+        }
+        vec![
+            ("GIT_DIR".to_owned(), self.repo.git_dir().to_string_lossy().into_owned()),
+            ("GIT_WORK_TREE".to_owned(), self.root.to_string_lossy().into_owned()),
+        ]
     }
 
     pub fn root(&self) -> &Path {
@@ -283,14 +332,14 @@ impl Repo {
     }
 
     pub fn set_chat_workspace(&self, workspace: &str) -> Result<(), GitError> {
-        run_git(&self.root, &["config", WORKSPACE_KEY, workspace], None)?;
+        self.git(&["config", WORKSPACE_KEY, workspace], None)?;
         Ok(())
     }
 
     /// Makes a chat's repository an ordinary one, a project named by its
     /// folder (ADR 0053).
     pub fn leave_chats(&self) -> Result<(), GitError> {
-        run_git(&self.root, &["config", "--unset", CHAT_KEY], None)?;
+        self.git(&["config", "--unset", CHAT_KEY], None)?;
         Ok(())
     }
 
@@ -372,7 +421,8 @@ impl Repo {
         if !dir.is_empty() {
             args.extend(["--", &pathspec]);
         }
-        let by_git = if kept { None } else { Some(git_command(&self.root, &args, &[]).stdin(Stdio::null()).spawn()?) };
+        let by_git =
+            if kept { None } else { Some(git_command(&self.root, &args, &self.location()).stdin(Stdio::null()).spawn()?) };
         let index = self.repo.index_or_empty().map_err(GitError::gix)?;
         let prefix = format!("{dir}/");
         let mut paths: Vec<String> = index
@@ -452,7 +502,7 @@ impl Repo {
         let use_git_cli = match self.needs_git_cli_filters.get() {
             Some((known, seen)) if seen == info => known,
             _ => {
-                let found = filters::uses_attributes_gix_gets_wrong(&self.root, self.repo.git_dir());
+                let found = filters::uses_attributes_gix_gets_wrong(self);
                 self.needs_git_cli_filters.set(Some((found, info)));
                 found
             }
@@ -471,7 +521,7 @@ impl Repo {
                 (gix::filter::Pipeline::new(&self.repo, stack).map_err(GitError::gix)?, index)
             }
         };
-        Ok(Filters::new(pipeline, index, &self.root, self.repo.common_dir(), use_git_cli))
+        Ok(Filters::new(pipeline, index, &self.root, self.repo.common_dir(), self.location(), use_git_cli))
     }
 
     pub fn attributes_changed(&self) {
@@ -490,7 +540,7 @@ impl Repo {
     pub fn needs_git_cli_filters(root: &Path) -> Result<FiltersCheck, GitError> {
         let repo = Self::discover(root)?;
         let info = repo.attributes_info();
-        Ok(FiltersCheck { needed: filters::uses_attributes_gix_gets_wrong(&repo.root, repo.repo.git_dir()), info })
+        Ok(FiltersCheck { needed: filters::uses_attributes_gix_gets_wrong(&repo), info })
     }
 
     /// Takes what [`Self::needs_git_cli_filters`] found.
@@ -505,13 +555,14 @@ impl Repo {
 
     /// Runs `git` in the worktree, failing on a non-zero exit.
     pub fn git(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, GitError> {
-        run_git(&self.root, args, stdin)
+        run_git_with(&self.root, args, stdin, &self.location())
     }
 
     /// Runs git with extra configuration given through the environment, so
     /// values such as tokens don't show up in process listings.
     pub fn git_with_config(&self, args: &[&str], config: &[(&str, &str)]) -> Result<Vec<u8>, GitError> {
-        let mut envs = vec![("GIT_CONFIG_COUNT".to_owned(), config.len().to_string())];
+        let mut envs = self.location();
+        envs.push(("GIT_CONFIG_COUNT".to_owned(), config.len().to_string()));
         for (index, (key, value)) in config.iter().enumerate() {
             envs.push((format!("GIT_CONFIG_KEY_{index}"), (*key).to_owned()));
             envs.push((format!("GIT_CONFIG_VALUE_{index}"), (*value).to_owned()));
