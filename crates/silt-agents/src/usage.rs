@@ -513,7 +513,8 @@ fn antigravity_usage(value: &Value, now_ms: i64) -> Option<PlanUsage> {
             limits.push(limit);
         }
     }
-    let mut extra: Vec<&String> = buckets.keys().filter(|key| !ANTIGRAVITY_BUCKETS.iter().any(|(known, _)| known == key)).collect();
+    let mut extra: Vec<&String> =
+        buckets.keys().filter(|key| !ANTIGRAVITY_BUCKETS.iter().any(|(known, _)| known == key)).collect();
     extra.sort();
     for key in extra {
         if let Some(limit) = read_bucket(key, &buckets[key]) {
