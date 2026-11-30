@@ -132,6 +132,12 @@ Record a file over the record limit as it is now; its earlier versions stay unre
 - `<PATH>`: The file, relative to here
 - `--thread <THREAD>`: The thread; defaults to the one checked out here
 
+## `silt handoff`
+
+Upload a thread's large files that only this machine has, so another machine can resume it whole
+
+- `<THREAD>`
+
 ## `silt mr`
 
 Merge requests from forks back to their source threads

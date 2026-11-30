@@ -62,6 +62,7 @@ impl Request {
             | Self::Turns { .. }
             | Self::Unwritten { .. }
             | Self::Waiting { .. }
+            | Self::Handoff { .. }
             | Self::Commits { .. }
             | Self::Graph { .. }
             | Self::FindCommit { .. }
@@ -213,6 +214,8 @@ impl Request {
             | Self::FoundFolders { .. }
             | Self::ImportFound { .. }
             | Self::Send { .. }
+            | Self::HandOff { .. }
+            | Self::StopHandoff { .. }
             | Self::Fork { .. }
             | Self::Pull { .. }
             | Self::Revert { .. }

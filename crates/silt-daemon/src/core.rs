@@ -360,6 +360,8 @@ pub struct Core {
     pub(crate) fetches: crate::sync::BlobFetches,
     /// Files over the record limit being recorded on request (ADR 0146).
     pub(crate) recordings: crate::record::Recordings,
+    /// Each thread's latest Hand off (ADR 0146).
+    pub(crate) handoffs: crate::handoff::Handoffs,
     /// The blobs file pages showed, which their pages then read.
     pub(crate) media_files: crate::media::MediaFiles,
     pub(crate) registry_checked: bool,
@@ -790,6 +792,7 @@ impl Core {
             fetches: crate::sync::BlobFetches::default(),
             recordings: crate::record::Recordings::default(),
             deferred: Default::default(),
+            handoffs: Default::default(),
             media_files: Default::default(),
             registry_checked: false,
             asked: HashMap::new(),
@@ -1595,6 +1598,9 @@ impl Core {
             }
             Request::Unwritten { thread } => to_response(self.find_thread(&thread).map(|thread| self.unwritten(thread))),
             Request::Waiting { thread } => to_response(self.find_thread(&thread).map(|thread| self.waiting_files(thread))),
+            Request::Handoff { thread } => to_response(self.find_thread(&thread).map(|thread| self.handoff_view(thread))),
+            Request::HandOff { thread } => to_response(self.find_thread(&thread).and_then(|thread| self.start_handoff(thread))),
+            Request::StopHandoff { thread } => to_response(self.find_thread(&thread).map(|thread| self.stop_handoff(thread))),
             Request::Commits { thread } => to_response(self.find_thread(&thread).map(|thread| self.commits(thread))),
             Request::FindCommit { commit } => to_response(self.find_commit(&commit)),
             Request::Graph { query } => Response::ok(self.graph(&query)),

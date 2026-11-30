@@ -494,11 +494,45 @@ impl BlobStore {
         Ok(found)
     }
 
-    pub async fn uploaded(&self, hash: BlobHash) -> io::Result<()> {
-        match fs::remove_file(self.root.join(DEFERRED).join(hash.to_string())).await {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
+    /// Notes that blob `hash` of `family` is held back on this machine until
+    /// someone hands the thread off (ADR 0146): the server hasn't had it, and
+    /// nothing uploads it by itself. Kept on disk, so a restart keeps it.
+    pub async fn hold_upload(&self, hash: BlobHash, family: &str) -> io::Result<()> {
+        let dir = self.root.join(HELD);
+        fs::create_dir_all(&dir).await?;
+        fs::write(dir.join(hash.to_string()), family).await
+    }
+
+    /// The blobs held back until Hand off, each with its family: the server
+    /// hasn't acknowledged them, so this machine's copy is the only one.
+    pub fn held_uploads(&self) -> io::Result<Vec<(BlobHash, String)>> {
+        let Ok(entries) = std::fs::read_dir(self.root.join(HELD)) else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            if let Ok(hash) = entry.file_name().to_string_lossy().parse::<BlobHash>() {
+                found.push((hash, std::fs::read_to_string(entry.path())?.trim().to_owned()));
+            }
         }
+        Ok(found)
+    }
+
+    /// Whether blob `hash` is held back until Hand off.
+    pub fn is_held(&self, hash: BlobHash) -> bool {
+        self.root.join(HELD).join(hash.to_string()).is_file()
+    }
+
+    /// Notes that the server has acknowledged blob `hash`, whether it waited
+    /// after its deltas or was held back.
+    pub async fn uploaded(&self, hash: BlobHash) -> io::Result<()> {
+        for dir in [DEFERRED, HELD] {
+            match fs::remove_file(self.root.join(dir).join(hash.to_string())).await {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                other => other?,
+            }
+        }
+        Ok(())
     }
 
     /// Notes that a server refused blob `hash`, and why, so this machine
@@ -921,6 +955,8 @@ impl io::Seek for Blob {
 const PARTIAL: &str = ".partial";
 /// Blobs waiting to be uploaded after their deltas.
 const DEFERRED: &str = ".deferred";
+/// Blobs held back until Hand off (ADR 0146).
+const HELD: &str = ".held";
 /// Blobs a server refused, with why.
 const REFUSED: &str = ".refused";
 /// How a blob a sweep set aside is named, before its hash and the sweep's
@@ -1734,6 +1770,21 @@ mod tests {
         assert!(blobs.remove_if_older(hash, SystemTime::now() + std::time::Duration::from_secs(1)).await.expect("removes"));
         assert!(!blobs.contains(hash));
         assert_eq!(std::fs::read_dir(dir.path().join(&hash.to_string()[..2])).expect("dir").count(), 0, "nothing left aside");
+    }
+
+    #[tokio::test]
+    async fn held_uploads_are_kept_until_handed_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blobs = BlobStore::new(dir.path());
+        let hash = blobs.put(b"large").await.expect("put");
+        blobs.hold_upload(hash, "family-1").await.expect("hold");
+        assert!(blobs.is_held(hash));
+        assert_eq!(blobs.held_uploads().expect("list"), vec![(hash, "family-1".to_owned())]);
+        assert!(blobs.deferred_uploads().expect("list").is_empty(), "nothing uploads it by itself");
+        assert!(blobs.list().await.expect("list").iter().all(|(listed, _)| *listed == hash), "it isn't listed as a blob");
+        blobs.uploaded(hash).await.expect("uploaded");
+        assert!(!blobs.is_held(hash));
+        assert!(blobs.held_uploads().expect("list").is_empty());
     }
 
     #[tokio::test]

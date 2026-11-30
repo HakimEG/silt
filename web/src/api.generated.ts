@@ -1287,6 +1287,62 @@ received: number, why: Waiting, };
 
 export type Waiting = { "state": "asking" } | { "state": "arriving" } | { "state": "uploading", from: string | null, } | { "state": "not_uploaded", from: string | null, } | { "state": "refused", reason: string, } | { "state": "not_kept", from: string | null, } | { "state": "unreachable", error: string, };
 
+export type HeldFile = { path: string, 
+/**
+ * Its size, once known.
+ */
+size: number | null, };
+
+export type OnlyOn = { 
+/**
+ * The machine, by its name, when known.
+ */
+device: string | null, 
+/**
+ * It's the machine answering.
+ */
+here: boolean, files: Array<HeldFile>, 
+/**
+ * What the files whose size is known come to.
+ */
+size: number, 
+/**
+ * The machine is uploading some of them now.
+ */
+handing_off: boolean, };
+
+export type HandoffFileState = { "state": "next" } | { "state": "moving" } | { "state": "done" } | { "state": "refused", reason: string, };
+
+export type HandoffFile = { path: string, size: number, 
+/**
+ * How much of it the server has.
+ */
+sent: number, state: HandoffFileState, };
+
+export type HandoffState = "uploading" | "stopped" | "done";
+
+export type HandoffRun = { state: HandoffState, 
+/**
+ * Why it stopped, when an error stopped it.
+ */
+error: string | null, files: Array<HandoffFile>, 
+/**
+ * Files whose held-back version changed or went before it was
+ * uploaded, so no one has that version.
+ */
+not_kept: Array<string>, 
+/**
+ * When it finished or stopped, in ms since the epoch.
+ */
+ended_ms: number | null, };
+
+export type HandoffView = { 
+/**
+ * The answering machine's own held-back files first, then each other
+ * machine's.
+ */
+only_on: Array<OnlyOn>, run: HandoffRun | null, };
+
 export type SetRecordLimit = { repo: string | null, workspace: string | null, mib: number | null, };
 
 export type ArtifactFile = { blob: string, size: number, media_type: string, };

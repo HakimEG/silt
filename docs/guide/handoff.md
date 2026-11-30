@@ -17,6 +17,19 @@ When you stop, everything is already recorded: the conversation, each file the a
 silt log
 ```
 
+### Large files stay until you hand them off
+A file over 8 MiB that the thread's agent writes or you change doesn't upload by itself. It stays on the machine that made it, while the conversation and the other files reach the server at once. The thread says what's only there: the Handoff section of its Details tab lists the files with their size ("2 files · 21 MB"), and the Changes tab notes it.
+
+Hand off sends them, so another machine can resume the thread whole:
+
+```sh
+silt handoff <thread>
+```
+
+The button in the Handoff section does the same, and shows each file's progress. A Hand off goes on in the background, can be stopped, and picks up where it was the next time. A file over the server's size limit stays on this machine, and the thread says so. A file that changed or went before it was uploaded loses that version, which the thread lists as not kept.
+
+Large attachments to the conversation, such as screenshots and videos, don't wait: they upload in the background after it.
+
 ## On the other machine
 In a clone of the same repository, continue the thread:
 
@@ -28,6 +41,8 @@ Silt does three things:
 - It makes a checkout of the thread under Silt's data directory, with its files as they were left.
 - It restores the agent's session there.
 - It starts the agent, which continues where it stopped.
+
+Files still only on the first machine are left as they are on disk. The thread's Details tab lists them under "Waiting for content", with why, and writes each once it arrives.
 
 With `--here` it uses your clone instead, if its working tree is clean. With `--agent codex`, or any other agent, the conversation goes on in that agent. It gets its own session translated from the conversation, or a new one primed with it.
 

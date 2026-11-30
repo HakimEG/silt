@@ -33,6 +33,7 @@ mod forks;
 mod frames;
 mod gallery;
 mod gateway;
+mod handoff;
 mod history;
 mod homes;
 mod import;
