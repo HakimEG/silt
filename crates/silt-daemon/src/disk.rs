@@ -253,22 +253,50 @@ pub fn scan(
             return Ok(found(hash, size, Body::Git(git)));
         }
         file.rewind()?;
-        let (hash, size) = store_found(blobs, &full, file, &[])?;
+        let (hash, size) = store_found(blobs, &full, &metadata, file, &[], Some((hash, size)))?;
         return Ok(found(hash, size, Body::Stored));
     }
-    let (hash, size) = store_found(blobs, &full, file, &head)?;
+    let (hash, size) = store_found(blobs, &full, &metadata, file, &head, None)?;
     Ok(found(hash, size, Body::Stored))
 }
 
-/// Stores a found file: a clone of it where it and the store share a volume
-/// that clones, else a copy of the `head` read already and the rest of
-/// `file` (ADR 0146). Adopting a large file on a volume without clones goes
-/// between the two.
-fn store_found(blobs: &BlobStore, full: &Path, file: fs::File, head: &[u8]) -> io::Result<(BlobHash, u64)> {
+/// Stores a found file, `metadata` as it was opened (ADR 0146): a clone of
+/// it where it and the store share a volume that clones; else, over
+/// [`silt_proto::BLOB_CHUNK`], adopted, held by reference to it after one
+/// hash, `hashed` when it was hashed already; else a copy of the `head` read
+/// already and the rest of `file`.
+fn store_found(
+    blobs: &BlobStore,
+    full: &Path,
+    metadata: &fs::Metadata,
+    mut file: fs::File,
+    head: &[u8],
+    hashed: Option<(BlobHash, u64)>,
+) -> io::Result<(BlobHash, u64)> {
+    use std::io::Seek as _;
     if let Some(cloned) = blobs.put_clone(&file, full, None)? {
         return Ok(cloned);
     }
-    blobs.put_reader(io::Read::chain(head, file))
+    if metadata.len() <= silt_proto::BLOB_CHUNK || !blobs.adopts() {
+        return blobs.put_reader(io::Read::chain(head, file));
+    }
+    let (hash, size) = match hashed {
+        Some(hashed) => hashed,
+        None => {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(head);
+            hasher.update_reader(&mut file)?;
+            (BlobHash(*hasher.finalize().as_bytes()), hasher.count())
+        }
+    };
+    let (before, after) = (silt_os::FileStat::of(metadata), silt_os::FileStat::of(&file.metadata()?));
+    let unchanged = size == before.size && (after.size, after.mtime_ns, after.ino) == (before.size, before.mtime_ns, before.ino);
+    if unchanged && blobs.adopt(hash, full, &before)? {
+        return Ok((hash, size));
+    }
+    // Changed as it was hashed, or not adoptable: copied as it is now.
+    file.rewind()?;
+    blobs.put_reader(file)
 }
 
 /// A regular file's hash and size, read a block at a time; `None` as for
@@ -658,6 +686,73 @@ mod tests {
             assert_eq!(blobs.clone_to(found.hash, &into).expect("tries"), cloned, "cloned only where the volume clones");
             assert_eq!(into.exists(), cloned);
         }
+    }
+
+    /// Files under `dir`, in its subfolders too.
+    fn files_in(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| if entry.path().is_dir() { files_in(&entry.path()) } else { 1 })
+            .sum()
+    }
+
+    #[tokio::test]
+    async fn a_large_binary_is_adopted_where_the_volume_does_not_clone() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = silt_store::Store::open(data.path()).await.expect("opens");
+        let blobs = store.blobs().clone();
+        let bytes = noise(silt_proto::BLOB_CHUNK as usize + 4096);
+        for folder in checkout_folders() {
+            if silt_os::clones_between(folder.path(), data.path()) {
+                continue;
+            }
+            fs::write(folder.path().join("level.pak"), &bytes).expect("writes");
+            let other = BlobStore::hash(b"what it was before");
+            for known in [None, Some(other)] {
+                let Scan::Found(found) =
+                    scan(folder.path(), "level.pak", known, None, RecordLimit::DEFAULT, &blobs).expect("scans")
+                else {
+                    panic!("found")
+                };
+                assert_eq!((found.hash, found.body), (BlobStore::hash(&bytes), Body::Stored));
+                assert_eq!(files_in(&data.path().join("blobs")), 0, "recorded with no bytes in blobs/");
+                assert!(blobs.is_adopted(found.hash));
+            }
+            let hash = BlobStore::hash(&bytes);
+            assert_eq!(blobs.read(hash).expect("read from the working file"), bytes);
+            let written = replace_from_blob(folder.path(), "copy.pak", &blobs, hash, false, |_| true)
+                .expect("writes")
+                .expect("an unconditional write happens");
+            assert_eq!(written.hash, hash);
+            assert_eq!(fs::read(folder.path().join("copy.pak")).expect("reads"), bytes);
+
+            // Changed in place: the blob's bytes are gone from here.
+            let mut file = fs::File::options().write(true).open(folder.path().join("level.pak")).expect("opens");
+            io::Write::write_all(&mut file, b"patched").expect("writes");
+            drop(file);
+            let error = blobs.read(hash).expect_err("not kept");
+            assert_eq!(silt_store::not_kept(&error), Some(hash));
+            assert!(!blobs.contains(hash) && blobs.adopted(hash).expect("rows").is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_binary_up_to_a_chunk_is_still_copied() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = silt_store::Store::open(data.path()).await.expect("opens");
+        let blobs = store.blobs().clone();
+        let bytes = noise(silt_proto::BLOB_CHUNK as usize);
+        let folder = tempfile::tempdir().expect("temp dir");
+        fs::write(folder.path().join("small.pak"), &bytes).expect("writes");
+        let Scan::Found(found) = scan(folder.path(), "small.pak", None, None, RecordLimit::DEFAULT, &blobs).expect("scans")
+        else {
+            panic!("found")
+        };
+        assert!(!blobs.is_adopted(found.hash) && blobs.contains(found.hash));
+        fs::write(folder.path().join("small.pak"), b"changed").expect("writes");
+        assert_eq!(blobs.read(found.hash).expect("its own copy"), bytes);
     }
 
     /// Bytes on the volume `dir` is on, as `df` counts them once written out.
