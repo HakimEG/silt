@@ -120,7 +120,7 @@ impl Updates {
         };
         let (run, output, relaunch) = tokio::task::spawn_blocking(move || {
             let state = run::read_state(&data_dir);
-            let run = state.as_ref().map(|state| state.view(now_ms(), !state.in_flight() || run::runner_alive(state)));
+            let run = state.as_ref().map(|state| state.view(now_ms(), !state.in_flight() || run::runner_alive(&data_dir, state)));
             let output = std::fs::read_to_string(run::output_path(&data_dir))
                 .map(|text| run::tail(&text, OUTPUT_LINES))
                 .unwrap_or_default();
@@ -175,7 +175,9 @@ impl Updates {
             }
             Channel::Stable => return Err(CoreError::Invalid("a stable build updates with its installer".to_owned())),
         }
-        if run::read_state(&self.data_dir).is_some_and(|state| state.in_flight() && run::runner_alive(&state)) {
+        if run::lock_held(&self.data_dir)
+            || run::read_state(&self.data_dir).is_some_and(|state| state.in_flight() && run::runner_alive(&self.data_dir, &state))
+        {
             return Err(CoreError::Invalid("an update is already running".to_owned()));
         }
         let exe = exe.ok_or_else(|| CoreError::Invalid("the daemon doesn't know its own program".to_owned()))?;
