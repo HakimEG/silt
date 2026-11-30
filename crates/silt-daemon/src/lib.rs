@@ -74,6 +74,7 @@ pub mod sandbox;
 mod server;
 mod sessions;
 mod spool;
+pub mod storage;
 mod sync;
 mod sync_once;
 pub mod theme;
