@@ -305,10 +305,6 @@ pub fn daemon_status() -> Result<(), Exn<CliError>> {
     } else {
         println!("not running");
     }
-    match silt_daemon::storage::blob_use(&paths::data_dir()) {
-        Ok((used, budget)) => println!("files kept: {} of a {} budget", size_of(used), size_of(budget)),
-        Err(error) => println!("files kept: unknown ({error})"),
-    }
     Ok(())
 }
 

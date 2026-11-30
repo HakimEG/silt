@@ -53,13 +53,6 @@ impl Storage {
     }
 }
 
-/// How much disk the blobs kept as files take under `data_dir`, and the
-/// budget they're held to, for `silt daemon status`. It blocks.
-pub fn blob_use(data_dir: &Path) -> std::io::Result<(u64, u64)> {
-    let files = silt_store::BlobStore::new(data_dir.join("blobs")).kept_files()?;
-    Ok((files.iter().map(|file| file.size).sum(), Storage::load(data_dir).blob_budget()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
