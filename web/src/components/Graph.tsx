@@ -12,6 +12,8 @@ import { keys, message } from '../query'
 import { hosted } from '../served'
 import { threadTone } from '../threadLook'
 import { ago } from '../time'
+import { badgeOf } from '../diffParse'
+import { ForkedNote, RevertedNote } from './Unrestored'
 import { Button, Counts, Dot, EmptyState, Icon, Input, KeyValue, Skeleton, Tabs, buttonClass, cx, toast } from '../ui'
 import { CopyLink } from './CopyLink'
 import { Markdown } from './Markdown'
@@ -152,7 +154,7 @@ function Details({ row, thread, described }: { row: GraphRow; thread: ThreadSumm
             {files?.slice(0, LISTED_FILES).map((file) => (
               <li key={file.path} className="flex gap-2">
                 <span className="min-w-0 flex-1 truncate">{file.path}</span>
-                <Counts added={file.added} removed={file.removed} binary={file.binary} />
+                <Counts added={file.added} removed={file.removed} binary={badgeOf(file.binary, file.unrecorded)} />
               </li>
             ))}
           </ul>
@@ -186,9 +188,10 @@ function Details({ row, thread, described }: { row: GraphRow; thread: ThreadSumm
             <Button
               icon="fork"
               onClick={() =>
-                api
-                  .fork(row.thread, row.turn!)
-                  .then((made) => void navigate({ to: '/t/$id', params: { id: made.thread } }), failed)
+                api.fork(row.thread, row.turn!).then((made) => {
+                  if (made.unrestored.length > 0) toast(<ForkedNote made={made} turn={row.turn!} />)
+                  void navigate({ to: '/t/$id', params: { id: made.thread } })
+                }, failed)
               }
             >
               Fork from here
@@ -197,7 +200,7 @@ function Details({ row, thread, described }: { row: GraphRow; thread: ThreadSumm
               icon="revert"
               onClick={() =>
                 api.revert(row.thread, row.turn!).then((reverted) => {
-                  toast(`Reverted to turn ${reverted.turn}: ${reverted.files.length} files written back`)
+                  toast(<RevertedNote reverted={reverted} />)
                   void queries.invalidateQueries()
                 }, failed)
               }

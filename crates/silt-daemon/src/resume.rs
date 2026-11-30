@@ -2,9 +2,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use silt_agents::{Agent, CheckedSession, Entry, RecordedSession, Rewrites, SessionIds, Transcripts, render_transcript};
-use silt_crdt::InodeKind;
+use silt_checkout::DiskEntry;
+use silt_crdt::{InodeId, InodeKind};
 use silt_git::Repo;
-use silt_log::{Author, Content, ConvOp, Delta, Family, GitOp, HistorySource, LogError, Op, SessionFile, SessionRef};
+use silt_log::{Author, Content, ConvOp, Delta, Family, FileView, GitOp, HistorySource, LogError, Op, SessionFile, SessionRef};
+use silt_proto::view::{Unrestorable, Unrestored};
 use silt_store::{CheckoutId, ThreadRecord};
 use silt_types::{BlobHash, DeltaId, FamilyId, GitOid, ThreadId};
 use tracing::warn;
@@ -75,9 +77,80 @@ impl Core {
         }
         self.register_thread_now(fork).await?;
         self.take_lease(fork).await?;
-        let resumed = self.check_out(fork, &repo, base, here, true, target).await?;
+        let mut resumed = self.check_out(fork, &repo, base, here, true, target).await?;
+        resumed.unrestored = self.bring_unread(source, fork).await?;
         self.warn_of_others_work(source, fork).await;
         Ok(resumed)
+    }
+
+    /// Gives a fork's checkout the files over the record limit it has,
+    /// which no checkout writes as they were never read (ADR 0146): each
+    /// copied from the source's checkout here when it's the same version
+    /// there, unchanged on disk since recorded. Returns the files the fork
+    /// doesn't have as it should, left as they are.
+    async fn bring_unread(&mut self, source: ThreadId, fork: ThreadId) -> Result<Vec<Unrestored>, CoreError> {
+        let Some((fork_checkout, fork_root)) = self
+            .checkouts
+            .values()
+            .find(|checkout| checkout.record.thread == fork)
+            .map(|checkout| (checkout.record.id, checkout.record.path.clone()))
+        else {
+            return Ok(Vec::new());
+        };
+        let family_id = self.threads[&fork].family;
+        let family = &self.families[&family_id];
+        let fork_view = family.thread_view(fork);
+        let source_view = family.thread_view(source);
+        let source_paths: HashMap<InodeId, String> =
+            source_view.paths().iter().map(|(path, inode)| (*inode, path.clone())).collect();
+        let (fork_vv, source_vv) = (
+            family.graph().version_vector(&family.thread_head(fork)),
+            family.graph().version_vector(&family.thread_head(source)),
+        );
+        let source_checkout = self.checkouts.values().find(|checkout| checkout.record.thread == source);
+        let version = family.thread_head(fork);
+        let mut wanted = Vec::new();
+        for (path, inode) in fork_view.paths().iter() {
+            let Some(FileView::Unrecorded { size }) =
+                fork_view.file(*inode).filter(|_| fork_view.tree().kind(*inode) == Some(InodeKind::File))
+            else {
+                continue;
+            };
+            let same_version = family.content_source_where(*inode, |id| fork_vv.contains(id))
+                == family.content_source_where(*inode, |id| source_vv.contains(id));
+            let from = source_checkout.filter(|_| same_version).and_then(|checkout| {
+                let source_path = source_paths.get(inode)?;
+                let entry = checkout.bridge.entries().get(source_path)?;
+                (entry.size == size).then(|| (checkout.record.path.clone(), source_path.clone(), (entry.size, entry.mtime_ns)))
+            });
+            let executable = fork_view.is_executable(*inode);
+            wanted.push((path.clone(), *inode, size, executable, from));
+        }
+        let mut unrestored = Vec::new();
+        for (path, inode, size, executable, from) in wanted {
+            let here = disk::stat(&fork_root, &path)?;
+            let copied = match (&from, here) {
+                // The same file, as with --here: left as it is, which is as it should be.
+                (Some((_, _, expect)), Some((size, mtime, _))) if (size, mtime) == *expect => Some((size, mtime)),
+                (Some((from_root, from_path, expect)), None) => {
+                    let (from_root, from_path, expect, to_root, to) =
+                        (from_root.clone(), from_path.clone(), *expect, fork_root.clone(), path.clone());
+                    tokio::task::spawn_blocking(move || disk::copy_unread(&from_root, &from_path, expect, &to_root, &to))
+                        .await
+                        .map_err(|error| CoreError::Invalid(format!("copying {path} stopped: {error}")))??
+                }
+                _ => None,
+            };
+            let Some((size, mtime_ns)) = copied else {
+                unrestored.push(Unrestored { path, size: Some(size), why: Unrestorable::Unrecorded });
+                continue;
+            };
+            let entry = DiskEntry { inode, hash: None, size, mtime_ns, executable, version: version.clone() };
+            let checkout = self.checkouts.get_mut(&fork_checkout).expect("found above");
+            checkout.bridge.record_written(&path, entry);
+            self.persist_entry(fork_checkout, &path).await?;
+        }
+        Ok(unrestored)
     }
 
     /// Tells the agent continuing `thread` that its conversation so far came
@@ -193,6 +266,7 @@ impl Core {
             session_id,
             agent: agent.map_or_else(String::new, |agent| agent.command().to_owned()),
             start,
+            unrestored: Vec::new(),
         })
     }
 

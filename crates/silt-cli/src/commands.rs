@@ -778,6 +778,7 @@ pub fn fork(
         turn,
     })?;
     eprintln!("silt: forked {} as thread {}, in {}", short(thread), short(&forked.thread), forked.checkout.display());
+    print_unrestored(&forked.unrestored, "so not in the fork");
     continue_session(forked, args)
 }
 
@@ -1184,6 +1185,36 @@ pub fn revert(thread: Option<String>, turn: usize) -> Result<(), Exn<CliError>> 
     for file in &reverted.files {
         println!("  {file}");
     }
+    print_unrestored(&reverted.unrestored, "left as is");
+    Ok(())
+}
+
+/// Files a revert or fork couldn't write, by why (ADR 0146).
+fn print_unrestored(files: &[silt_proto::view::Unrestored], unrecorded: &str) {
+    use silt_proto::view::{Unrestorable, size_of};
+    for (why, said) in [
+        (Unrestorable::Unrecorded, format!("not recorded, {unrecorded}")),
+        (Unrestorable::Missing, "not on this machine, left as is".to_owned()),
+    ] {
+        let these: Vec<_> = files.iter().filter(|file| file.why == why).collect();
+        if these.is_empty() {
+            continue;
+        }
+        println!("{said}:");
+        for file in these {
+            match file.size {
+                Some(size) => println!("  {} ({})", file.path, size_of(size)),
+                None => println!("  {}", file.path),
+            }
+        }
+    }
+}
+
+pub fn record(thread: Option<String>, path: String) -> Result<(), Exn<CliError>> {
+    ensure_daemon()?;
+    eprintln!("silt: recording {path}");
+    let recorded: silt_proto::view::Recorded = call(&Request::Record { thread, cwd: current_dir()?, path })?;
+    println!("recorded {} ({})", recorded.path, silt_proto::view::size_of(recorded.size));
     Ok(())
 }
 

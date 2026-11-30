@@ -750,7 +750,14 @@ old_path: string | null, added: number, removed: number, binary: boolean,
 /**
  * How long its part of the diff is, in bytes.
  */
-size: number, };
+size: number, 
+/**
+ * Its sizes when it's over the record limit on either side, never read
+ * (ADR 0146); `binary` too then.
+ */
+unrecorded?: UnrecordedSizes | null, };
+
+export type UnrecordedSizes = { old: number | null, new: number | null, };
 
 export type FileTurns = { path: string, runs: Array<TurnRun>, };
 
@@ -776,7 +783,34 @@ text: string | null,
 /**
  * A binary file that's an image or a video, read by its blob (ADR 0121).
  */
-media?: FileMedia | null, };
+media?: FileMedia | null, 
+/**
+ * A file over the record limit, never read (ADR 0146).
+ */
+unrecorded?: UnrecordedFile | null, };
+
+export type UnrecordedFile = { size: number, 
+/**
+ * The machine answering can record it: it has the thread's checkout,
+ * and the version shown is the thread's current one.
+ */
+recordable: boolean, };
+
+export type Unrestored = { path: string, 
+/**
+ * Its size, when known.
+ */
+size: number | null, why: Unrestorable, };
+
+export type Unrestorable = "unrecorded" | "missing";
+
+export type Recording = { path: string, read: number, size: number, };
+
+export type Recorded = { thread: string, path: string, size: number, 
+/**
+ * Recorded as text, rather than whole.
+ */
+text: boolean, };
 
 export type GraphQuery = { 
 /**
@@ -1940,7 +1974,11 @@ fork_size: number | null, target_size: number | null,
 /**
  * The side the merge kept, once the request is merged.
  */
-kept: MrSide | null, };
+kept: MrSide | null, 
+/**
+ * Neither side was read, being over the record limit (ADR 0146).
+ */
+unrecorded: boolean, };
 
 export type MrSummary = { id: string, fork: string, target: string, title: string, summary: string, 
 /**
@@ -2081,7 +2119,11 @@ export type Reverted = { thread: string, turn: number,
 /**
  * The files written back.
  */
-files: Array<string>, };
+files: Array<string>, 
+/**
+ * The files left as they are, which it couldn't write back (ADR 0146).
+ */
+unrestored: Array<Unrestored>, };
 
 export type ReplicaDeltas = { 
 /**
@@ -2105,7 +2147,12 @@ session_id: string | null, mount: Mount | null,
 /**
  * The agent to run and how to start it.
  */
-agent: string, start: AgentStart | null, };
+agent: string, start: AgentStart | null, 
+/**
+ * Files over the record limit the fork doesn't have as that turn left
+ * them, left as they are (ADR 0146).
+ */
+unrestored: Array<Unrestored>, };
 
 export type SearchFilters = { repo: string | null, author: string | null, status: ThreadStatus | null, branch: string | null, file: string | null, since: number | null, until: number | null, };
 

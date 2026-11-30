@@ -137,6 +137,15 @@ enum Command {
         #[arg(long)]
         turn: usize,
     },
+    /// Record a file over the record limit as it is now; its earlier
+    /// versions stay unrecorded
+    Record {
+        /// The file, relative to here
+        path: String,
+        /// The thread; defaults to the one checked out here
+        #[arg(long)]
+        thread: Option<String>,
+    },
     /// Upload a thread's large files that only this machine has, so another
     /// machine can resume it whole
     Handoff { thread: String },
@@ -1030,6 +1039,7 @@ fn run() -> Result<(), Exn<CliError>> {
         }
         Command::Pull { thread } => commands::pull(thread),
         Command::Revert { thread, turn } => commands::revert(thread, turn),
+        Command::Record { path, thread } => commands::record(thread, path),
         Command::Handoff { thread } => commands::handoff(&thread),
         Command::Mr { command } => match command {
             MrCommand::Create { thread, title, summary } => commands::mr_create(thread, title, summary),

@@ -35,6 +35,7 @@ import { useHideGit, useHideOthers, useShared } from '../hideGit'
 import { useHistory } from '../historyLoad'
 import { appHref, filePath } from '../permalink'
 import { keys, message } from '../query'
+import { ForkedNote, RevertedNote, UnrestorableNote } from './Unrestored'
 import { useNow } from '../now'
 import { useMedia } from '../media'
 import { MainScroll } from '../scroll'
@@ -1013,14 +1014,17 @@ function TurnBar({
   ].filter(Boolean)
   const forkHere = () =>
     api.fork(thread, turn.number).then(
-      (made) => void navigate({ to: '/t/$id', params: { id: made.thread } }),
+      (made) => {
+        if (made.unrestored.length > 0) toast(<ForkedNote made={made} turn={turn.number} />)
+        void navigate({ to: '/t/$id', params: { id: made.thread } })
+      },
       (failure: unknown) => toast(message(failure), 'danger'),
     )
   const revertHere = () =>
     api.revert(thread, turn.number).then(
       (reverted) => {
         setReverting(false)
-        toast(`Reverted to turn ${reverted.turn}: ${reverted.files.length} files written back`)
+        toast(<RevertedNote reverted={reverted} />)
         void queryClient.invalidateQueries()
       },
       (failure: unknown) => toast(message(failure), 'danger'),
@@ -1066,8 +1070,9 @@ function TurnBar({
           {!hosted() &&
             !rewound &&
             (reverting ? (
-              <span className="flex items-center gap-2">
+              <span className="flex flex-wrap items-center gap-2">
                 Files go back to how turn {turn.number} left them; later turns stay, marked rewound.
+                <UnrestorableNote thread={thread} turn={turn.number} />
                 <Button variant="danger" size="sm" onClick={() => void revertHere()}>
                   Revert
                 </Button>

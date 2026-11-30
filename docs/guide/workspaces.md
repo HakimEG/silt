@@ -41,6 +41,8 @@ Rules refuse; they don't just preselect. `silt claude` in a workspace that doesn
 
 ## Files too large to record
 A file over the record limit, 100 MiB unless you set another, is in its thread by its path and size only: Silt never reads it, so it isn't stored, uploaded or written on another machine. When its size or modification time changes, the thread records that it changed. Resumed elsewhere, it's left out of the checkout, and that isn't recorded as deleting it.
+
+Diffs mark such a file `unrecorded`, with its sizes, and its page says it isn't recorded. Reverting to a turn, or forking from one, writes the rest and names the files it couldn't: a fork copies one from the thread's checkout on this machine when it hasn't changed since that turn. To record one as it is now, use Record this file on its page, or `silt record <path>` in the thread's checkout. Its earlier versions stay unrecorded.
 ```bash
 silt workspace record-limit                           # this clone's project's limit, and what sets it
 silt workspace record-limit --set 500                 # this project's own, on this machine

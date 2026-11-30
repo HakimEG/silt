@@ -58,6 +58,7 @@ mod presets;
 mod projects;
 pub mod protocol;
 mod queue;
+mod record;
 mod recorder;
 mod recovery;
 pub mod remote;

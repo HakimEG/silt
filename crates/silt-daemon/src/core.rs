@@ -358,6 +358,8 @@ pub struct Core {
     pub(crate) deferred: crate::sync::DeferredUploads,
     /// Checkout writes waiting for a blob being fetched (ADR 0121).
     pub(crate) fetches: crate::sync::BlobFetches,
+    /// Files over the record limit being recorded on request (ADR 0146).
+    pub(crate) recordings: crate::record::Recordings,
     /// Each thread's latest Hand off (ADR 0146).
     pub(crate) handoffs: crate::handoff::Handoffs,
     /// The blobs file pages showed, which their pages then read.
@@ -788,6 +790,7 @@ impl Core {
             recovered: Vec::new(),
             uploaded: std::sync::Arc::default(),
             fetches: crate::sync::BlobFetches::default(),
+            recordings: crate::record::Recordings::default(),
             deferred: Default::default(),
             handoffs: Default::default(),
             media_files: Default::default(),
@@ -1574,6 +1577,10 @@ impl Core {
             }
             Request::Pull { thread, cwd } => to_response(self.pull(thread.as_deref(), &cwd).await),
             Request::Revert { thread, cwd, turn } => to_response(self.revert(thread.as_deref(), &cwd, turn).await),
+            Request::Unrestorable { thread, cwd, turn } => to_response(self.unrestorable(thread.as_deref(), &cwd, turn)),
+            Request::Record { thread, cwd, path } => to_response(self.record(thread.as_deref(), &cwd, &path).await),
+            Request::Recording { thread, path } => to_response(self.recording(&thread, &path)),
+            Request::StopRecording { thread, path } => to_response(self.stop_recording(&thread, &path)),
             Request::MrCreate { thread, cwd, title, summary } => {
                 to_response(self.mr_create(thread.as_deref(), &cwd, title, summary).await)
             }
@@ -2427,6 +2434,17 @@ impl Core {
     /// meanwhile and need another pass. One file that can't be recorded
     /// doesn't keep the rest from being recorded.
     pub(crate) async fn ingest_files(&mut self, checkout_id: CheckoutId, paths: Vec<String>) -> Vec<String> {
+        self.ingest_files_recording(checkout_id, paths, None).await
+    }
+
+    /// [`Self::ingest_files`], reading the file `recording` names whatever
+    /// its size, its reads counted into its progress (ADR 0146).
+    pub(crate) async fn ingest_files_recording(
+        &mut self,
+        checkout_id: CheckoutId,
+        paths: Vec<String>,
+        recording: Option<(&str, std::sync::Arc<disk::Progress>)>,
+    ) -> Vec<String> {
         let Ok(limit) = self.checkout_record_limit(checkout_id).await else {
             return Vec::new();
         };
@@ -2450,8 +2468,13 @@ impl Core {
             };
             let unread = matches!(recorded, Some(silt_log::FileView::Unrecorded { .. }));
             let (root, blobs, entry) = (root.clone(), blobs.clone(), entries.get(&path).cloned());
+            let (limit, progress) = match &recording {
+                Some((asked, progress)) if *asked == path => (RecordLimit::from_bytes(u64::MAX), progress.clone()),
+                _ => (limit, std::sync::Arc::default()),
+            };
             move || {
-                let scan = look(&root, &path, entry.as_ref(), Looking { modes_count, git, unread, limit }, &blobs);
+                let looking = Looking { modes_count, git, unread, limit };
+                let scan = look(&root, &path, entry.as_ref(), looking, &blobs, &progress);
                 (path, entry, scan)
             }
         });
@@ -3012,7 +3035,7 @@ impl Core {
         self.propagate(checkout_id, &forgotten.deltas).await
     }
 
-    async fn persist_entry(&self, checkout: CheckoutId, path: &str) -> Result<(), CoreError> {
+    pub(crate) async fn persist_entry(&self, checkout: CheckoutId, path: &str) -> Result<(), CoreError> {
         match self.checkout(checkout)?.bridge.entries().get(path) {
             Some(entry) => self.store.put_disk_file(checkout, path, &stored_entry(entry)).await?,
             None => self.store.remove_disk_file(checkout, path).await?,
@@ -3813,6 +3836,7 @@ fn look(
     entry: Option<&DiskEntry>,
     looking: Looking,
     blobs: &silt_store::BlobStore,
+    progress: &disk::Progress,
 ) -> std::io::Result<(Scan, Option<BlobHash>)> {
     let stat = disk::stat(root, path).ok().flatten();
     // `chmod` leaves the size, the modification time and the bytes as they
@@ -3832,8 +3856,8 @@ fn look(
             return Ok((Scan::Known { size, mtime_ns }, None));
         }
     }
-    let scan =
-        disk::scan(root, path, entry.filter(|_| !mode_changed).and_then(|entry| entry.hash), looking.git, looking.limit, blobs)?;
+    let known = entry.filter(|_| !mode_changed).and_then(|entry| entry.hash);
+    let scan = disk::scan_with(root, path, known, looking.git, looking.limit, blobs, progress)?;
     // Text git doesn't track, new to this checkout, becomes a text base: one
     // kept as a file is stored here, off the core, as a binary is, rather
     // than when its batch is stored (ADR 0146). One kept as a row is stored
