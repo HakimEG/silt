@@ -1194,6 +1194,7 @@ fn print_unrestored(files: &[silt_proto::view::Unrestored], unrecorded: &str) {
     use silt_proto::view::{Unrestorable, size_of};
     for (why, said) in [
         (Unrestorable::Unrecorded, format!("not recorded, {unrecorded}")),
+        (Unrestorable::NotKept, format!("not kept, {unrecorded}")),
         (Unrestorable::Missing, "not on this machine, left as is".to_owned()),
     ] {
         let these: Vec<_> = files.iter().filter(|file| file.why == why).collect();

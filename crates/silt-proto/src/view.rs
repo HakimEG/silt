@@ -1268,6 +1268,9 @@ pub struct DiffStat {
     /// (ADR 0146); `binary` too then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unrecorded: Option<UnrecordedSizes>,
+    /// The version no one has, on either side (ADR 0146); `binary` too then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_kept: Option<NotKeptFile>,
 }
 
 /// A diffed file's sizes, on the sides where it's unrecorded: over the
@@ -1381,6 +1384,44 @@ pub struct FileAt {
     /// A file over the record limit, never read (ADR 0146).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unrecorded: Option<UnrecordedFile>,
+    /// A binary file whose version no one has (ADR 0146).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_kept: Option<NotKeptFile>,
+}
+
+/// A version of a binary file no one has: the machine holding it back
+/// until Hand off saw it change before it was uploaded (ADR 0146).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NotKeptFile {
+    /// Its size, when known.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub size: Option<u64>,
+    /// The machine it changed on, by its name, when known.
+    pub from: Option<String>,
+    /// It changed on the machine answering.
+    pub here: bool,
+}
+
+impl NotKeptFile {
+    /// The machine it changed on, as Silt says it.
+    pub fn machine(&self) -> &str {
+        match &self.from {
+            _ if self.here => "this machine",
+            Some(name) => name,
+            None => "another machine",
+        }
+    }
+
+    /// As a diff says it: `40.0 MB (changed on desktop before it was
+    /// uploaded)`.
+    pub fn shown(&self) -> String {
+        let why = format!("(changed on {} before it was uploaded)", self.machine());
+        match self.size {
+            Some(size) => format!("{} {why}", size_of(size)),
+            None => why,
+        }
+    }
 }
 
 /// A permalink's file that's over the record limit: Silt has its path and
@@ -1416,6 +1457,9 @@ pub enum Unrestorable {
     Unrecorded,
     /// Its content isn't on this machine, and couldn't be fetched.
     Missing,
+    /// It changed on the machine holding it before it was uploaded, so no
+    /// one has it.
+    NotKept,
 }
 
 /// How far recording a file over the record limit has read it.

@@ -79,6 +79,7 @@ impl Core {
         self.take_lease(fork).await?;
         let mut resumed = self.check_out(fork, &repo, base, here, true, target).await?;
         resumed.unrestored = self.bring_unread(source, fork).await?;
+        resumed.unrestored.extend(self.not_kept_in(fork));
         self.warn_of_others_work(source, fork).await;
         Ok(resumed)
     }
@@ -151,6 +152,26 @@ impl Core {
             self.persist_entry(fork_checkout, &path).await?;
         }
         Ok(unrestored)
+    }
+
+    /// The thread's files whose version no one has, which its checkout
+    /// leaves as they are rather than wait for (ADR 0146).
+    fn not_kept_in(&self, thread: ThreadId) -> Vec<Unrestored> {
+        let family = &self.families[&self.threads[&thread].family];
+        let view = family.thread_view(thread);
+        let mut lost: Vec<Unrestored> = view
+            .paths()
+            .iter()
+            .filter_map(|(path, inode)| match view.file(*inode)? {
+                FileView::Blob(hash) => {
+                    let file = self.not_kept_file([Some(hash)])?;
+                    Some(Unrestored { path: path.clone(), size: file.size, why: Unrestorable::NotKept })
+                }
+                _ => None,
+            })
+            .collect();
+        lost.sort_by(|a, b| a.path.cmp(&b.path));
+        lost
     }
 
     /// Tells the agent continuing `thread` that its conversation so far came

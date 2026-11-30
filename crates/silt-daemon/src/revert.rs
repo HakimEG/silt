@@ -32,7 +32,8 @@ impl Core {
     }
 
     /// The files reverting to `turn` would leave as they are, as they were
-    /// never read then: what revert's confirmation names (ADR 0146).
+    /// never read then, or no one kept that version: what revert's
+    /// confirmation names (ADR 0146).
     pub(crate) fn unrestorable(&self, selector: Option<&str>, cwd: &Path, turn: usize) -> Result<Vec<Unrestored>, CoreError> {
         let thread = self.thread_at(selector, cwd)?;
         let changes =
@@ -41,8 +42,12 @@ impl Core {
             .into_iter()
             .filter(|change| change.new_path.is_some())
             .filter_map(|change| {
-                let unread = change.new_unrecorded?;
-                Some(Unrestored { path: change.path().to_owned(), size: Some(unread.size), why: Unrestorable::Unrecorded })
+                let path = change.path().to_owned();
+                if let Some(unread) = change.new_unrecorded {
+                    return Some(Unrestored { path, size: Some(unread.size), why: Unrestorable::Unrecorded });
+                }
+                let lost = self.not_kept_file([change.new_blob])?;
+                Some(Unrestored { path, size: lost.size, why: Unrestorable::NotKept })
             })
             .collect())
     }
@@ -111,9 +116,12 @@ impl Core {
         let checkout = self.checkouts.values().find(|checkout| checkout.record.path == root).expect("checked out above");
         let repo = &checkout.repo;
         let fetched = |hash: BlobHash, got: Result<Vec<u8>, CoreError>| {
-            got.map_err(|error| {
-                tracing::warn!(%path, %error, "revert couldn't write a file back");
-                Left { size: self.store.blobs().size(hash), why: Unrestorable::Missing }
+            got.map_err(|error| match self.store.blobs().not_kept(hash) {
+                Some(note) => Left { size: note.size, why: Unrestorable::NotKept },
+                None => {
+                    tracing::warn!(%path, %error, "revert couldn't write a file back");
+                    Left { size: self.store.blobs().size(hash), why: Unrestorable::Missing }
+                }
             })
         };
         Ok(match view {
