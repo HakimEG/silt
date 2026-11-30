@@ -6,6 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Instant;
 
 use common::{HostedBrowser, Machine, Server, checkout_from, eventually, git, origin, thread_of};
 
@@ -218,6 +219,138 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
     assert_eq!(waiting_here(), serde_json::json!([]), "nothing waits once it's written");
     let on_server = browser.call("GET", &format!("/threads/{thread}/waiting"), None);
     assert_eq!(on_server, serde_json::json!([]), "the server has it");
+}
+
+#[test]
+fn the_daemon_answers_while_a_large_file_is_written_into_its_checkout() {
+    let world = world();
+    let home = &world.home;
+    let (thread, checkout, large) = large_file_handed_off_home(&world);
+    if cloned_into_checkouts(home, &checkout, &large) {
+        return;
+    }
+
+    // Asked again and again while it arrives and is written: each answer
+    // comes as quickly as when nothing is written. A thread notes when the
+    // write's temporary file is there, to tell which answers it overlapped.
+    let (written, partial) = (checkout.join("model.bin"), checkout.join(".model.bin.off-core.silt-tmp"));
+    let window = std::sync::Arc::new(std::sync::Mutex::new(None::<(Instant, Instant)>));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watching = {
+        let (window, done, partial) = (window.clone(), done.clone(), partial.clone());
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if partial.exists() {
+                    let now = Instant::now();
+                    let mut window = window.lock().expect("never poisoned");
+                    *window = Some(window.map_or((now, now), |(first, _)| (first, now)));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        })
+    };
+    let started = Instant::now();
+    let mut answers = Vec::new();
+    while fs::metadata(&written).map_or(true, |metadata| metadata.len() != large.len() as u64) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(120), "the file is written: {}", home.daemon_log());
+        let asked = Instant::now();
+        let waiting = home.web("GET", &format!("/api/threads/{thread}/waiting"), None);
+        answers.push((asked, Instant::now(), waiting));
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    watching.join().expect("watches");
+    let (first, last) = window.lock().expect("never poisoned").expect("the file was written through a temporary file");
+    let during: Vec<_> = answers.iter().filter(|(asked, answered, _)| *asked <= last && *answered >= first).collect();
+    let slowest = during.iter().map(|(asked, answered, _)| *answered - *asked).max().unwrap_or_default();
+    eprintln!(
+        "writing took about {:?}; asked {} times meanwhile, the slowest answer took {slowest:?}",
+        last - first,
+        during.len()
+    );
+    assert!(!during.is_empty(), "the daemon was asked while the file was written");
+    assert!(
+        slowest < std::time::Duration::from_secs(1),
+        "the daemon answers while the file is written, slowest {slowest:?}: {}",
+        home.daemon_log()
+    );
+    let arriving = |waiting: &serde_json::Value| waiting[0]["why"]["state"] == "arriving" && waiting[0]["path"] == "model.bin";
+    assert!(during.iter().any(|(_, _, waiting)| arriving(waiting)), "the file shows as arriving while it's written");
+    assert!(fs::read(&written).is_ok_and(|bytes| bytes == large), "the file is written whole");
+    assert!(eventually(|| home.web("GET", &format!("/api/threads/{thread}/waiting"), None) == serde_json::json!([])));
+    // Recorded as the thread's, not taken in as an edit: nothing to hand back.
+    let after = home.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    let only_here = after["only_on"].as_array().into_iter().flatten().filter(|only| only["here"] == true);
+    assert!(only_here.flat_map(|only| only["files"].as_array().cloned().unwrap_or_default()).next().is_none(), "{after}");
+}
+
+#[test]
+fn a_large_file_a_restart_stopped_writing_is_written_after_it() {
+    let world = world();
+    let home = &world.home;
+    let (thread, checkout, large) = large_file_handed_off_home(&world);
+    if cloned_into_checkouts(home, &checkout, &large) {
+        return;
+    }
+    let partial = checkout.join(".model.bin.off-core.silt-tmp");
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    while !partial.exists() {
+        assert!(Instant::now() < deadline, "the file is being written: {}", home.daemon_log());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let asked = Instant::now();
+    home.silt(&["daemon", "stop"]);
+    eprintln!("the daemon stopped in {:?}, mid-write", asked.elapsed());
+    home.silt(&["log"]);
+    assert!(
+        eventually(|| fs::read(checkout.join("model.bin")).is_ok_and(|bytes| bytes == large)),
+        "the restarted daemon writes it: {}",
+        home.daemon_log()
+    );
+    assert!(eventually(|| home.web("GET", &format!("/api/threads/{thread}/waiting"), None) == serde_json::json!([])));
+    assert!(!partial.exists(), "nothing is left of the write that stopped");
+}
+
+/// Whether `machine` clones blobs into `checkout`, its store sharing a
+/// volume that clones: then nothing is copied, so there's no copy to time
+/// or stop, only the file to see arrive whole.
+fn cloned_into_checkouts(machine: &Machine, checkout: &Path, large: &[u8]) -> bool {
+    if !silt_os::clones_between(checkout, &machine.silt_home) {
+        return false;
+    }
+    let written = checkout.join("model.bin");
+    assert!(eventually(|| fs::read(&written).is_ok_and(|bytes| bytes == large)), "{}", machine.daemon_log());
+    true
+}
+
+/// A 512 MiB file recorded on the laptop, and its thread resumed at home
+/// and handed off there. Large enough that copying it takes the core well
+/// past a request's time, and noise, so it's kept raw and copied rather
+/// than unpacked.
+fn large_file_handed_off_home(world: &World) -> (String, std::path::PathBuf, Vec<u8>) {
+    let (laptop, home) = (&world.laptop, &world.home);
+    laptop.stdout(&["workspace", "record-limit", "--set", "1024"]);
+    let large = noise_fast(512 << 20, 3);
+    fs::write(laptop.repo.join("model.bin"), &large).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    assert!(eventually(|| home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))));
+    let checkout = checkout_from(&home.silt(&["resume", &thread]).stderr);
+    laptop.silt(&["handoff", &thread]);
+    (thread, checkout, large)
+}
+
+/// [`noise`], a word at a time, for files of hundreds of MiB.
+fn noise_fast(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ seed;
+    let mut bytes = Vec::with_capacity(len + 8);
+    while bytes.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
 }
 
 /// Noise that zstd can't shrink, `seed` making each its own.

@@ -780,6 +780,10 @@ impl Core {
             let Some(checkout) = self.checkouts.get(&write.checkout) else {
                 continue;
             };
+            // Parked while it's written off the core, not waiting.
+            if self.writing.has(write.checkout, InodeId(write.inode)) {
+                continue;
+            }
             let parked = Parked { checkout: write.checkout, inode: InodeId(write.inode), force: write.force };
             self.park(checkout.family, write.blob, parked);
         }
@@ -865,6 +869,11 @@ impl Core {
                 };
                 files.push(WaitingFile { path: path.clone(), text, size, received, why });
             }
+        }
+        // Here, and being written into the checkout.
+        let here = |id| self.checkouts.get(&id).is_some_and(|checkout| checkout.record.thread == thread);
+        for (path, size, received) in self.writing.progress(here) {
+            files.push(WaitingFile { path, text: false, size: Some(size), received, why: Waiting::Arriving });
         }
         silt_proto::view::waiting_listing(files)
     }
