@@ -42,7 +42,7 @@ pub mod view;
 /// `silt:memory` and `silt:memory/<project>`, kept private and out of every
 /// org (ADR 0137). 28: the sizes of the large files a machine holds back
 /// until Hand off, told the server after the push naming them (ADR 0146).
-pub const PROTOCOL: u32 = 28;
+pub const PROTOCOL: u32 = 29;
 pub const PROTOCOL_HEADER: &str = "silt-protocol";
 pub const GENERATION_HEADER: &str = "silt-generation";
 

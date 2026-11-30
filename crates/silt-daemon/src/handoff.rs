@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use silt_log::FileView;
 use silt_proto::view::{HandoffFile, HandoffFileState, HandoffRun, HandoffState, HandoffView, HeldFile, OnlyOn};
-use silt_store::Store;
-use silt_types::{BlobHash, ThreadId};
+use silt_store::{NotKeptNote, Store};
+use silt_types::{BlobHash, FamilyId, ThreadId};
 
 use crate::core::{Core, CoreError, now_ms};
 use crate::remote::{Remote, RemoteError};
@@ -84,7 +84,10 @@ impl Core {
             let running = Running { run: Arc::new(Mutex::new(run)), stop: Arc::default() };
             self.handoffs.runs.insert(thread, running.clone());
             let store = self.store.clone();
-            tokio::spawn(async move { hand_off(&store, &remote, held, &running).await });
+            tokio::spawn(async move {
+                hand_off(&store, &remote, family, held, &running).await;
+                crate::sync::send_not_kept(&remote, &store, family).await;
+            });
         }
         Ok(self.handoff_view(thread))
     }
@@ -99,7 +102,7 @@ impl Core {
 }
 
 /// Uploads each held-back file in turn, noting how far each got.
-async fn hand_off(store: &Store, remote: &Remote, held: Vec<Held>, running: &Running) {
+async fn hand_off(store: &Store, remote: &Remote, family: FamilyId, held: Vec<Held>, running: &Running) {
     let change = |path: &str, change: &mut dyn FnMut(&mut HandoffFile)| {
         let mut run = running.run.lock().expect("never poisoned");
         if let Some(file) = run.files.iter_mut().find(|file| file.path == path) {
@@ -109,14 +112,21 @@ async fn hand_off(store: &Store, remote: &Remote, held: Vec<Held>, running: &Run
     // Gone from here before anything uploaded it, or an adopted file that
     // changed since (ADR 0146): no one has that version, and it's no longer
     // held back. Not an error to try again.
-    let not_kept = async |path: String, hash: BlobHash| {
-        let _ = store.blobs().uploaded(hash).await;
+    let not_kept = async |path: String, hash: BlobHash, size: u64| {
+        let blobs = store.blobs();
+        if blobs.not_kept(hash).is_none() {
+            let note = NotKeptNote { size: Some(size), here: true, family: Some(family.to_string()), ..NotKeptNote::default() };
+            if let Err(error) = blobs.note_not_kept(hash, &note) {
+                tracing::warn!(%hash, %error, "could not note a file as not kept");
+            }
+        }
+        let _ = blobs.uploaded(hash).await;
         let mut run = running.run.lock().expect("never poisoned");
         run.files.retain(|file| file.path != path);
         run.not_kept.push(path);
     };
     let mut ended = None;
-    for Held { path, hash, .. } in held {
+    for Held { path, hash, size } in held {
         if running.stop.load(Ordering::Acquire) {
             ended = Some(None);
             break;
@@ -124,7 +134,7 @@ async fn hand_off(store: &Store, remote: &Remote, held: Vec<Held>, running: &Run
         let blob = match store.blobs().open(hash) {
             Ok(blob) => blob,
             Err(error) if is_not_kept(&error) => {
-                not_kept(path, hash).await;
+                not_kept(path, hash, size).await;
                 continue;
             }
             Err(error) => {
@@ -152,7 +162,7 @@ async fn hand_off(store: &Store, remote: &Remote, held: Vec<Held>, running: &Run
                 ended = Some(None);
                 break;
             }
-            Err(RemoteError::Io(error)) if silt_store::not_kept(&error).is_some() => not_kept(path, hash).await,
+            Err(RemoteError::Io(error)) if silt_store::not_kept(&error).is_some() => not_kept(path, hash, size).await,
             Err(error) => {
                 tracing::warn!(%hash, %error, "Hand off stopped");
                 ended = Some(Some(error.to_string()));

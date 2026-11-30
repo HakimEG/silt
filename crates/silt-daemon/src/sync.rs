@@ -706,6 +706,7 @@ impl Core {
         let remote = self.remote_of(family).ok_or_else(|| CoreError::Invalid(format!("blob {hash} is missing")))?;
         let fetching = |source| CoreError::Server { doing: "fetch a file", source };
         let state = remote.blob_state(hash).await.map_err(fetching)?;
+        note_if_not_kept(&self.store, hash, &state);
         if state.stored && state.size.is_some_and(|size| size > silt_proto::BLOB_CHUNK) {
             fetch_blob(remote, &self.store, &self.data_dir.join(DOWNLOADS), hash, &self.fetches.told).await.map_err(fetching)?;
             return Ok(self.store.blobs().get(hash).await?);
@@ -733,6 +734,7 @@ impl Core {
             }
         };
         self.fetches.tell(hash, Ok(state.clone()));
+        note_if_not_kept(&self.store, hash, &state);
         if !state.stored || state.size.is_none_or(|size| size > silt_proto::BLOB_CHUNK) {
             return Ok(false);
         }
@@ -787,6 +789,8 @@ impl Core {
             .waiting
             .iter()
             .filter(|(hash, _)| !self.fetches.fetching.contains(*hash))
+            // No one has it, so asking again finds nothing (ADR 0146).
+            .filter(|(hash, _)| self.store.blobs().not_kept(**hash).is_none())
             .filter(|(hash, _)| self.fetches.next_try.get(*hash).is_none_or(|at| *at <= now))
             .map(|(hash, (family, _))| (*hash, *family))
             .collect();
@@ -830,7 +834,16 @@ impl Core {
                     continue;
                 };
                 let text = matches!(view.file(write.inode), Some(FileView::TextBlob(base)) if base == *hash);
+                let not_kept = self.store.blobs().not_kept(*hash).filter(|_| told.get(hash).is_none());
                 let (why, size, received) = match told.get(hash) {
+                    None if let Some(note) = not_kept => {
+                        let from = if note.here {
+                            self.remote_of(*family_id).map(|remote| remote.config.name.clone())
+                        } else {
+                            note.from
+                        };
+                        (Waiting::NotKept { from }, note.size, 0)
+                    }
                     None => (Waiting::Asking, None, 0),
                     Some(Err(error)) => (Waiting::Unreachable { error: error.clone() }, None, 0),
                     Some(Ok(state)) => {
@@ -939,6 +952,7 @@ async fn fetch_blob(
         return Ok(true);
     }
     let state = remote.blob_state(hash).await?;
+    note_if_not_kept(store, hash, &state);
     let stored = state.stored;
     told.lock().expect("never poisoned").insert(hash, Ok(state));
     if !stored {
@@ -954,6 +968,19 @@ async fn fetch_blob(
         return Err(RemoteError::Io(std::io::Error::other(format!("the server's copy of {hash} doesn't match its hash"))));
     }
     Ok(true)
+}
+
+/// Notes blob `hash` as not kept when its server says so, so this machine
+/// stops asking for it and says why (ADR 0146).
+fn note_if_not_kept(store: &Store, hash: BlobHash, state: &silt_proto::BlobState) {
+    let blobs = store.blobs();
+    if !state.not_kept || state.stored || blobs.not_kept(hash).is_some() {
+        return;
+    }
+    let note = silt_store::NotKeptNote { size: state.size, from: state.from.clone(), sent: true, ..Default::default() };
+    if let Err(error) = blobs.note_not_kept(hash, &note) {
+        warn!(%hash, %error, "could not note a file as not kept");
+    }
 }
 
 pub(crate) fn thread_info(thread: &ThreadRecord) -> ThreadInfo {
@@ -1065,6 +1092,9 @@ pub(crate) async fn send_push(
         };
     }
     let (generation, outcome, error) = remote.push(family, deltas).await;
+    if error.is_none() {
+        send_not_kept(remote, store, family).await;
+    }
     // Others can then say how large what they wait for is, and a server
     // that won't keep one says so now rather than at Hand off.
     if error.is_none()
@@ -1074,6 +1104,37 @@ pub(crate) async fn send_push(
         tracing::warn!(%error, "could not tell the server the sizes of the files held back");
     }
     PushAnswer { family, epoch, generation, outcome, error: error.map(|error| error.to_string()) }
+}
+
+/// Tells the family's server, once each, of the blobs this machine held back
+/// for it and lost before uploading them (ADR 0146). Those still held back
+/// are looked at first, by their stat, which notes any changed since.
+pub(crate) async fn send_not_kept(remote: &Remote, store: &Store, family: FamilyId) {
+    let (family, blobs) = (family.to_string(), store.blobs());
+    for (hash, held_for) in blobs.held_uploads().unwrap_or_default() {
+        if held_for == family {
+            blobs.contains(hash);
+        }
+    }
+    let unsent: Vec<BlobHash> = blobs
+        .not_kept_blobs()
+        .into_iter()
+        .filter(|(_, note)| note.here && !note.sent && note.family.as_deref() == Some(family.as_str()))
+        .map(|(hash, _)| hash)
+        .collect();
+    if unsent.is_empty() {
+        return;
+    }
+    match remote.note_not_kept(unsent.clone()).await {
+        Ok(()) => {
+            for hash in unsent {
+                if let Err(error) = blobs.sent_not_kept(hash) {
+                    warn!(%hash, %error, "could not note that the server heard a file wasn't kept");
+                }
+            }
+        }
+        Err(error) => warn!(%error, "could not tell the server which files weren't kept; trying again at the next push"),
+    }
 }
 
 /// The blobs a push's deltas name, by when each uploads.

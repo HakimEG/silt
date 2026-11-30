@@ -363,6 +363,7 @@ impl Server {
             .route("/v1/blobs/{hash}/chunks", put(put_blob_chunk).layer(DefaultBodyLimit::max(CHUNK_BODY)))
             .route("/v1/blobs/{hash}/state", get(blob_state))
             .route("/v1/blobs/held", post(note_held))
+            .route("/v1/blobs/not-kept", post(note_not_kept))
             .route("/v1/visibility", put(set_visibility))
             .route("/v1/search", get(search))
             .route("/v1/rooms", get(rooms::device_socket))
@@ -1258,6 +1259,17 @@ async fn note_held(
     Json(held): Json<Vec<silt_proto::HeldBlob>>,
 ) -> Result<StatusCode, ApiError> {
     server.note_held(caller, &held).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Blobs the caller's machine held back and lost before it uploaded them
+/// (ADR 0146).
+async fn note_not_kept(
+    State(server): State<Server>,
+    Extension(caller): Extension<Caller>,
+    Json(not_kept): Json<silt_proto::NotKept>,
+) -> Result<StatusCode, ApiError> {
+    server.note_not_kept(caller, &not_kept.blobs).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
