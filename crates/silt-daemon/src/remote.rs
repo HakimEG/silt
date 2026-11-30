@@ -620,7 +620,7 @@ impl Remote {
 
     /// Tells the server that no one has these blobs: this machine held them
     /// back and they changed before it uploaded them (ADR 0146).
-    pub async fn note_not_kept(&self, blobs: Vec<BlobHash>) -> Result<(), RemoteError> {
+    pub async fn note_not_kept(&self, blobs: Vec<silt_proto::NotKeptBlob>) -> Result<(), RemoteError> {
         let body = silt_proto::NotKept { blobs };
         let response = self.request(reqwest::Method::POST, "/v1/blobs/not-kept").json(&body).send().await?;
         checked(response).await?;

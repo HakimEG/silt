@@ -858,11 +858,14 @@ mod tests {
     }
 
     /// Files under `dir`, in its subfolders too.
+    /// The blobs' files under `dir`, past the notes of what's held back and
+    /// what wasn't kept.
     fn files_in(dir: &Path) -> usize {
         fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
+            .filter(|entry| ![".held", ".not-kept"].contains(&entry.file_name().to_string_lossy().as_ref()))
             .map(|entry| if entry.path().is_dir() { files_in(&entry.path()) } else { 1 })
             .sum()
     }

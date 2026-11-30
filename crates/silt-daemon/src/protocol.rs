@@ -3225,6 +3225,7 @@ mod tests {
             silt_proto::view::MarkSeen::decl(&config),
             silt_proto::view::FileAt::decl(&config),
             silt_proto::view::UnrecordedFile::decl(&config),
+            silt_proto::view::NotKeptFile::decl(&config),
             silt_proto::view::Unrestored::decl(&config),
             silt_proto::view::Unrestorable::decl(&config),
             silt_proto::view::Recording::decl(&config),

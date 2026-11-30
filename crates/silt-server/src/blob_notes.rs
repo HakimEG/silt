@@ -121,9 +121,9 @@ impl Server {
     /// uploaded them, for those the caller may read and the server doesn't
     /// have: every machine then says so, and stops asking for them (ADR
     /// 0146).
-    pub(crate) async fn note_not_kept(&self, caller: Caller, blobs: &[BlobHash]) -> Result<(), crate::ApiError> {
+    pub(crate) async fn note_not_kept(&self, caller: Caller, blobs: &[silt_proto::NotKeptBlob]) -> Result<(), crate::ApiError> {
         let mut name = None;
-        for hash in blobs {
+        for silt_proto::NotKeptBlob { hash, size } in blobs {
             if self.shared.blobs.contains(*hash) || !self.readable_blob(caller.user, *hash).await? {
                 continue;
             }
@@ -135,6 +135,9 @@ impl Server {
                 note.not_kept = true;
                 if note.from.is_none() {
                     note.from = from;
+                }
+                if note.size.is_none() {
+                    note.size = *size;
                 }
             })
             .await;

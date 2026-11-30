@@ -271,6 +271,79 @@ fn an_adopted_file_changed_before_its_handoff_never_reaches_the_server() {
     );
 }
 
+#[test]
+fn a_version_changed_before_its_handoff_is_named_not_kept_and_never_fetched() {
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    if silt_os::clones_between(&laptop.repo, &laptop.silt_home) {
+        // Cloned there, so the store's copy can't change (ADR 0146).
+        return;
+    }
+    let (first, second) = (noise(9 << 20, 3), noise(9 << 20, 4));
+    let file = laptop.repo.join("model.bin");
+    fs::write(&file, &first).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    laptop.next_turn();
+    fs::write(&file, &second).expect("write");
+    laptop.next_turn();
+
+    // The push after the change tells the server, with no Hand off.
+    let old = blake3::hash(&first).to_hex().to_string();
+    let note = || {
+        fs::read(world.server.data.join("blob-notes").join(format!("{old}.json")))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .unwrap_or_default()
+    };
+    let listing = |dir: &str| {
+        fs::read_dir(laptop.silt_home.join("blobs").join(dir))
+            .map(|entries| entries.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    assert!(
+        eventually(|| note()["not_kept"] == true),
+        "{}\nheld {:?}\nnot kept {:?}\nold {old}\n{}\n{}",
+        note(),
+        listing(".held"),
+        listing(".not-kept"),
+        laptop.stdout(&["diff", &thread]),
+        laptop.daemon_log()
+    );
+    assert_eq!(note()["from"], "laptop");
+    let diff = laptop.stdout(&["diff", &thread]);
+    assert!(diff.contains("Not kept file b/model.bin: 9.0 MB (changed on this machine before it was uploaded)"), "{diff}");
+
+    // Revert writes back the rest, names this one, and leaves it.
+    let reverted = laptop.stdout(&["revert", "--turn", "1"]);
+    assert!(reverted.contains("not kept, left as is:\n  model.bin (9.0 MB)"), "{reverted}");
+    assert!(!reverted.contains("not on this machine"), "{reverted}");
+    assert_eq!(fs::read(&file).expect("reads"), second, "left as it is");
+
+    // The other machine's fork from turn 1 names it, its page says so, and
+    // nothing keeps asking for it.
+    assert!(eventually(|| home.log_line(&thread).is_some()));
+    let forked = home.silt(&["fork", &thread, "--turn", "1"]);
+    let said = String::from_utf8_lossy(&forked.stdout);
+    assert!(said.contains("not kept, so not in the fork:\n  model.bin (9.0 MB)"), "{said}");
+    let checkout = checkout_from(&forked.stderr);
+    assert!(!checkout.join("model.bin").exists());
+    let fork = home
+        .stdout(&["log"])
+        .lines()
+        .find(|line| line.contains("fork of"))
+        .and_then(|line| line.split_whitespace().next())
+        .expect("the fork")
+        .to_owned();
+    let page = home.web("GET", &format!("/api/threads/{fork}/files/at?path=model.bin"), None);
+    assert_eq!(page["not_kept"], serde_json::json!({"size": 9 << 20, "from": "laptop", "here": false}), "{page}");
+    let waiting = || home.web("GET", &format!("/api/threads/{fork}/waiting"), None);
+    assert!(eventually(|| waiting()[0]["why"]["state"] == "not_kept"), "{}", waiting());
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!home.silt_home.join("downloads").join(&old).exists(), "never fetched");
+    assert_eq!(waiting()[0]["why"], serde_json::json!({"state": "not_kept", "from": "laptop"}));
+}
+
 /// Whether a file under `dir` is named with `name` in it.
 fn dir_has_name(dir: &Path, name: &str) -> bool {
     fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {

@@ -972,7 +972,7 @@ async fn fetch_blob(
 
 /// Notes blob `hash` as not kept when its server says so, so this machine
 /// stops asking for it and says why (ADR 0146).
-fn note_if_not_kept(store: &Store, hash: BlobHash, state: &silt_proto::BlobState) {
+pub(crate) fn note_if_not_kept(store: &Store, hash: BlobHash, state: &silt_proto::BlobState) {
     let blobs = store.blobs();
     if !state.not_kept || state.stored || blobs.not_kept(hash).is_some() {
         return;
@@ -1063,6 +1063,15 @@ pub(crate) async fn send_push(
     batch: PushBatch,
 ) -> PushAnswer {
     let PushBatch { family, epoch, deltas, blobs, deferred, held } = batch;
+    // Lost before this push named it: now it's known for which family.
+    for hash in blobs.iter().chain(&held) {
+        if let Some(note) = store.blobs().not_kept(*hash).filter(|note| note.here && note.family.is_none()) {
+            let note = silt_store::NotKeptNote { family: Some(family.to_string()), ..note };
+            if let Err(error) = store.blobs().note_not_kept(*hash, &note) {
+                warn!(%hash, %error, "could not note a file as not kept");
+            }
+        }
+    }
     // Small blobs go before their deltas, so others can fetch what the
     // deltas name; large attachments after, noted first so a restart still
     // sends them; large files of the tree wait for Hand off. A checkout
@@ -1112,22 +1121,22 @@ pub(crate) async fn send_push(
 pub(crate) async fn send_not_kept(remote: &Remote, store: &Store, family: FamilyId) {
     let (family, blobs) = (family.to_string(), store.blobs());
     for (hash, held_for) in blobs.held_uploads().unwrap_or_default() {
-        if held_for == family {
+        if held_for == family || held_for.is_empty() {
             blobs.contains(hash);
         }
     }
-    let unsent: Vec<BlobHash> = blobs
+    let unsent: Vec<silt_proto::NotKeptBlob> = blobs
         .not_kept_blobs()
         .into_iter()
         .filter(|(_, note)| note.here && !note.sent && note.family.as_deref() == Some(family.as_str()))
-        .map(|(hash, _)| hash)
+        .map(|(hash, note)| silt_proto::NotKeptBlob { hash, size: note.size })
         .collect();
     if unsent.is_empty() {
         return;
     }
     match remote.note_not_kept(unsent.clone()).await {
         Ok(()) => {
-            for hash in unsent {
+            for silt_proto::NotKeptBlob { hash, .. } in unsent {
                 if let Err(error) = blobs.sent_not_kept(hash) {
                     warn!(%hash, %error, "could not note that the server heard a file wasn't kept");
                 }

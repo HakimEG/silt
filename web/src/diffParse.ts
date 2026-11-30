@@ -1,4 +1,4 @@
-import type { DiffStat, UnrecordedSizes } from './api'
+import type { DiffStat, NotKeptFile, UnrecordedSizes } from './api'
 import { sizeOf } from './mediaInfo'
 
 /** A line of code in a hunk, without its `+`, `-` or space. */
@@ -26,6 +26,30 @@ export interface DiffFile {
   binary: boolean
   /** Its sizes, as `2.41 GB` or `1.20 GB → 1.31 GB`, when it's over the record limit and was never read (ADR 0146). */
   unrecorded: string | null
+  /** The version no one has: it changed on `machine` before it was uploaded (ADR 0146). */
+  notKept: NotKept | null
+}
+
+/** A diffed file's version no one has, as a diff says it. */
+export interface NotKept {
+  /** As `40.0 MB`, when known. */
+  size: string | null
+  /** `desktop`, `this machine` or `another machine`. */
+  machine: string
+}
+
+/** What a diff says of a version that wasn't kept, from what the daemon says of it. */
+export function notKeptOf(file: NotKeptFile): NotKept {
+  return {
+    size: file.size === null ? null : sizeOf(file.size),
+    machine: file.here ? 'this machine' : (file.from ?? 'another machine'),
+  }
+}
+
+/** A diff's `Not kept file b/x: 40.0 MB (changed on desktop before it was uploaded)`, after its `: `. */
+export function parseNotKept(said: string): NotKept {
+  const found = /^(?:(.+?) )?\(changed on (.+) before it was uploaded\)$/.exec(said)
+  return found ? { size: found[1] ?? null, machine: found[2] } : { size: null, machine: 'another machine' }
 }
 
 /** The most of a file's diff drawn unasked, in characters. A generated or
@@ -47,10 +71,19 @@ export function unrecordedSizes(sizes: UnrecordedSizes): string {
     .join(' → ')
 }
 
-/** What a file's counts say in place of lines: `unrecorded · 2.41 GB` over the record limit, else `binary` or its kind. */
-export function badgeOf(binary: boolean | string, unrecorded: string | UnrecordedSizes | null | undefined): boolean | string {
-  if (!unrecorded) return binary
-  return `unrecorded · ${typeof unrecorded === 'string' ? unrecorded : unrecordedSizes(unrecorded)}`
+/**
+ * What a file's counts say in place of lines: `unrecorded · 2.41 GB` over the record limit, `not kept · 40.0 MB` for a
+ * version no one has, else `binary` or its kind.
+ */
+export function badgeOf(
+  binary: boolean | string,
+  unrecorded: string | UnrecordedSizes | null | undefined,
+  notKept?: NotKept | NotKeptFile | null,
+): boolean | string {
+  if (unrecorded) return `unrecorded · ${typeof unrecorded === 'string' ? unrecorded : unrecordedSizes(unrecorded)}`
+  const lost = notKept && 'here' in notKept ? notKeptOf(notKept) : notKept
+  if (lost) return lost.size ? `not kept · ${lost.size}` : 'not kept'
+  return binary
 }
 
 /** Whether a diff of these files can be read whole. */
@@ -87,6 +120,7 @@ export function parseFiles(text: string): DiffFile[] {
         note: null,
         binary: false,
         unrecorded: null,
+        notKept: null,
       }
       files.push(file)
       hunk = null
@@ -100,6 +134,9 @@ export function parseFiles(text: string): DiffFile[] {
     else if (line.startsWith('Unrecorded file ')) {
       file.binary = true
       file.unrecorded = line.slice(line.indexOf(': ') + 2)
+    } else if (line.startsWith('Not kept file ')) {
+      file.binary = true
+      file.notKept = parseNotKept(line.slice(line.indexOf(': ') + 2))
     }
     const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
     if (header) {

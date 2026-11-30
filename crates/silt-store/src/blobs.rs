@@ -186,7 +186,16 @@ impl BlobStore {
             return Ok(false);
         }
         let adopted = Adopted { hash, path: path.to_owned(), size: stat.size, mtime_ns: stat.mtime_ns, inode: stat.ino };
+        let new = adoptions.get(hash)?.is_empty();
         adoptions.put(&adopted)?;
+        // Nothing has uploaded it, so it's held back from now on: a change
+        // to the file before its delta is even pushed loses it (ADR 0146).
+        // The push naming it says for which family.
+        let held = self.root.join(HELD).join(hash.to_string());
+        if new && !held.exists() && not_kept::read(&self.root, hash).is_none() {
+            std::fs::create_dir_all(self.root.join(HELD))?;
+            std::fs::write(held, "")?;
+        }
         Ok(true)
     }
 

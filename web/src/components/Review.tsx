@@ -364,6 +364,7 @@ function Review({ thread, summary }: { thread: string; summary: ThreadSummary })
                 removed: file.removed,
                 binary: file.binary,
                 unrecorded: file.unrecorded,
+                notKept: file.not_kept,
                 seen,
                 note,
               }

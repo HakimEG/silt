@@ -554,6 +554,50 @@ impl Core {
         Ok(FileAt { path: query.path.clone(), at: at.to_string(), text, media, unrecorded, not_kept })
     }
 
+    /// [`Self::file_for_link`] for a binary version this machine lacks,
+    /// asking its server whether anyone kept it (ADR 0146).
+    pub(crate) async fn file_asking(&self, thread: ThreadId, query: &silt_proto::view::FileQuery) -> Result<FileAt, CoreError> {
+        let mut file = self.file_for_link(thread, query)?;
+        if file.text.is_some() || file.unrecorded.is_some() || file.not_kept.is_some() {
+            return Ok(file);
+        }
+        let family_id = self.threads[&thread].family;
+        let at: Frontier = file.at.parse().map_err(|_| CoreError::Invalid(format!("{} is not a version", file.at)))?;
+        let Some(FileView::Blob(hash)) = self.families()[&family_id].file_in_thread_at(thread, &query.path, &at) else {
+            return Ok(file);
+        };
+        if self.ask_if_kept(family_id, hash).await {
+            file.not_kept = self.not_kept_file([Some(hash)]);
+            file.media = None;
+        }
+        Ok(file)
+    }
+
+    /// Whether no one has blob `hash`, which this machine lacks, asking the
+    /// family's server when this machine doesn't know yet (ADR 0146).
+    pub(crate) async fn ask_if_kept(&self, family: FamilyId, hash: BlobHash) -> bool {
+        let blobs = self.store.blobs();
+        if blobs.not_kept(hash).is_some() {
+            return true;
+        }
+        if blobs.contains(hash) {
+            return false;
+        }
+        let Some(remote) = self.remote_of(family) else {
+            return false;
+        };
+        match remote.blob_state(hash).await {
+            Ok(state) => {
+                crate::sync::note_if_not_kept(&self.store, hash, &state);
+                blobs.not_kept(hash).is_some()
+            }
+            Err(error) => {
+                tracing::debug!(%hash, %error, "could not ask the server whether a file was kept");
+                false
+            }
+        }
+    }
+
     /// What's known of the first of `blobs` no one has (ADR 0146).
     pub(crate) fn not_kept_file<const N: usize>(&self, blobs: [Option<BlobHash>; N]) -> Option<silt_proto::view::NotKeptFile> {
         let note = blobs.into_iter().flatten().find_map(|hash| self.store.blobs().not_kept(hash))?;

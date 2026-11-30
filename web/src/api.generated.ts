@@ -755,7 +755,11 @@ size: number,
  * Its sizes when it's over the record limit on either side, never read
  * (ADR 0146); `binary` too then.
  */
-unrecorded?: UnrecordedSizes | null, };
+unrecorded?: UnrecordedSizes | null, 
+/**
+ * The version no one has, on either side (ADR 0146); `binary` too then.
+ */
+not_kept?: NotKeptFile | null, };
 
 export type UnrecordedSizes = { old: number | null, new: number | null, };
 
@@ -787,7 +791,11 @@ media?: FileMedia | null,
 /**
  * A file over the record limit, never read (ADR 0146).
  */
-unrecorded?: UnrecordedFile | null, };
+unrecorded?: UnrecordedFile | null, 
+/**
+ * A binary file whose version no one has (ADR 0146).
+ */
+not_kept?: NotKeptFile | null, };
 
 export type UnrecordedFile = { size: number, 
 /**
@@ -796,13 +804,27 @@ export type UnrecordedFile = { size: number,
  */
 recordable: boolean, };
 
+export type NotKeptFile = { 
+/**
+ * Its size, when known.
+ */
+size: number | null, 
+/**
+ * The machine it changed on, by its name, when known.
+ */
+from: string | null, 
+/**
+ * It changed on the machine answering.
+ */
+here: boolean, };
+
 export type Unrestored = { path: string, 
 /**
  * Its size, when known.
  */
 size: number | null, why: Unrestorable, };
 
-export type Unrestorable = "unrecorded" | "missing";
+export type Unrestorable = "unrecorded" | "missing" | "not_kept";
 
 export type Recording = { path: string, read: number, size: number, };
 

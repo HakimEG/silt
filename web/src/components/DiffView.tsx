@@ -743,7 +743,7 @@ export function DiffView({
                 <Counts
                   added={file.added}
                   removed={file.removed}
-                  binary={badgeOf(file.binary && binaryKind(file.path), file.unrecorded)}
+                  binary={badgeOf(file.binary && binaryKind(file.path), file.unrecorded, file.notKept)}
                 />
                 {viewFiles && (
                   <a
@@ -802,6 +802,12 @@ export function DiffView({
                     </a>
                   )}
                 </span>
+              </p>
+            )}
+            {file.notKept && (
+              <p className="flex items-start gap-2 border-t border-line px-3 py-2 text-xs text-fg-2">
+                <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0">Not kept: it changed on {file.notKept.machine} before it was uploaded.</span>
               </p>
             )}
           </DiffBlock>

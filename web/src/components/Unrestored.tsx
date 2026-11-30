@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
-import { api, type Resumed, type Reverted, type Unrestored } from '../api'
+import { Fragment, useState } from 'react'
+import { api, type Resumed, type Reverted, type Unrestorable, type Unrestored } from '../api'
 import { sizeOf } from '../mediaInfo'
 import { Icon } from '../ui'
 
@@ -29,25 +29,32 @@ export function UnrestoredList({ files }: { files: Unrestored[] }) {
   )
 }
 
+/** The files left as they are, a group for each reason, each named by what follows it: `left as is`. */
+function ByWhy({ files, then }: { files: Unrestored[]; then: string }) {
+  const groups: [Unrestorable, string][] = [
+    ['unrecorded', `Not recorded, ${then}:`],
+    ['not_kept', `Not kept, ${then}:`],
+    ['missing', 'Not on this machine, left as is:'],
+  ]
+  return groups.map(([why, said]) => {
+    const these = files.filter((file) => file.why === why)
+    if (these.length === 0) return null
+    return (
+      <Fragment key={why}>
+        <span className="text-xs text-fg-2">{said}</span>
+        <UnrestoredList files={these} />
+      </Fragment>
+    )
+  })
+}
+
 /** What a toast says once a revert is done. */
 export function RevertedNote({ reverted }: { reverted: Reverted }) {
-  const unrecorded = reverted.unrestored.filter((file) => file.why === 'unrecorded')
-  const missing = reverted.unrestored.filter((file) => file.why === 'missing')
+  const count = reverted.files.length
   return (
     <span className="flex flex-col gap-1">
-      Reverted to turn {reverted.turn}: {reverted.files.length} files written back.
-      {unrecorded.length > 0 && (
-        <>
-          <span className="text-xs text-fg-2">Not recorded, left as is:</span>
-          <UnrestoredList files={unrecorded} />
-        </>
-      )}
-      {missing.length > 0 && (
-        <>
-          <span className="text-xs text-fg-2">Not on this machine, left as is:</span>
-          <UnrestoredList files={missing} />
-        </>
-      )}
+      Reverted to turn {reverted.turn}: {count} {count === 1 ? 'file' : 'files'} written back.
+      <ByWhy files={reverted.unrestored} then="left as is" />
     </span>
   )
 }
@@ -56,8 +63,8 @@ export function RevertedNote({ reverted }: { reverted: Reverted }) {
 export function ForkedNote({ made, turn }: { made: Resumed; turn: number }) {
   return (
     <span className="flex flex-col gap-1">
-      Forked from turn {turn}.<span className="text-xs text-fg-2">Not recorded, so not in the fork:</span>
-      <UnrestoredList files={made.unrestored} />
+      Forked from turn {turn}.
+      <ByWhy files={made.unrestored} then="so not in the fork" />
     </span>
   )
 }
@@ -69,13 +76,20 @@ export function UnrestorableNote({ thread, turn }: { thread: string; turn: numbe
     queryFn: () => api.unrestorable(thread, turn),
   })
   const files = unrestorable.data ?? []
-  if (files.length === 0) return null
-  return (
-    <span className="flex basis-full items-start gap-1.5 text-fg-2">
-      <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0" />
-      <span>
-        Not recorded, left as is: <span className="font-mono text-2xs">{files.map((file) => file.path).join(', ')}</span>
+  const groups: [Unrestorable, string][] = [
+    ['unrecorded', 'Not recorded, left as is:'],
+    ['not_kept', 'Not kept, left as is:'],
+  ]
+  return groups.map(([why, said]) => {
+    const these = files.filter((file) => file.why === why)
+    if (these.length === 0) return null
+    return (
+      <span key={why} className="flex basis-full items-start gap-1.5 text-fg-2">
+        <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0" />
+        <span>
+          {said} <span className="font-mono text-2xs">{these.map((file) => file.path).join(', ')}</span>
+        </span>
       </span>
-    </span>
-  )
+    )
+  })
 }

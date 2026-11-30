@@ -79,7 +79,7 @@ impl Core {
         self.take_lease(fork).await?;
         let mut resumed = self.check_out(fork, &repo, base, here, true, target).await?;
         resumed.unrestored = self.bring_unread(source, fork).await?;
-        resumed.unrestored.extend(self.not_kept_in(fork));
+        resumed.unrestored.extend(self.not_kept_in(fork).await);
         self.warn_of_others_work(source, fork).await;
         Ok(resumed)
     }
@@ -156,21 +156,26 @@ impl Core {
 
     /// The thread's files whose version no one has, which its checkout
     /// leaves as they are rather than wait for (ADR 0146).
-    fn not_kept_in(&self, thread: ThreadId) -> Vec<Unrestored> {
-        let family = &self.families[&self.threads[&thread].family];
-        let view = family.thread_view(thread);
-        let mut lost: Vec<Unrestored> = view
+    async fn not_kept_in(&self, thread: ThreadId) -> Vec<Unrestored> {
+        let family_id = self.threads[&thread].family;
+        let view = self.families[&family_id].thread_view(thread);
+        let mut binaries: Vec<(String, BlobHash)> = view
             .paths()
             .iter()
             .filter_map(|(path, inode)| match view.file(*inode)? {
-                FileView::Blob(hash) => {
-                    let file = self.not_kept_file([Some(hash)])?;
-                    Some(Unrestored { path: path.clone(), size: file.size, why: Unrestorable::NotKept })
-                }
+                FileView::Blob(hash) => Some((path.clone(), hash)),
                 _ => None,
             })
             .collect();
-        lost.sort_by(|a, b| a.path.cmp(&b.path));
+        binaries.sort();
+        let mut lost = Vec::new();
+        for (path, hash) in binaries {
+            if self.ask_if_kept(family_id, hash).await
+                && let Some(file) = self.not_kept_file([Some(hash)])
+            {
+                lost.push(Unrestored { path, size: file.size, why: Unrestorable::NotKept });
+            }
+        }
         lost
     }
 

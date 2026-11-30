@@ -615,7 +615,15 @@ pub struct BlobState {
 /// sent with its push so the server notes them as not kept (ADR 0146).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotKept {
-    pub blobs: Vec<silt_types::BlobHash>,
+    pub blobs: Vec<NotKeptBlob>,
+}
+
+/// A blob no one has, with its size when the machine that lost it knew it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotKeptBlob {
+    pub hash: silt_types::BlobHash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// Whether a project's commits get Silt's git notes (ADR 0042).

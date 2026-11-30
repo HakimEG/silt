@@ -60,7 +60,7 @@ export function FilesByStats({
                 </span>
               </button>
               <span className="whitespace-nowrap">{bytes(stat.size)}</span>
-              <Counts added={stat.added} removed={stat.removed} binary={badgeOf(stat.binary, stat.unrecorded)} />
+              <Counts added={stat.added} removed={stat.removed} binary={badgeOf(stat.binary, stat.unrecorded, stat.not_kept)} />
               <a
                 aria-label="view file"
                 className="font-sans text-accent-fg hover:text-fg-1"

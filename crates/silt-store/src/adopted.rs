@@ -214,11 +214,13 @@ mod tests {
         hash
     }
 
+    /// The blobs' files under `dir`, past the notes of which are held back.
     fn walk(dir: &Path) -> usize {
         std::fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
+            .filter(|entry| entry.file_name() != ".held")
             .map(|entry| if entry.path().is_dir() { walk(&entry.path()) } else { 1 })
             .sum()
     }
@@ -269,7 +271,7 @@ mod tests {
         assert_eq!(crate::not_kept(&error), Some(hash));
         assert!(blobs.adopted(hash).expect("rows").is_empty(), "dropped");
         assert!(!blobs.contains(hash));
-        assert_eq!(crate::not_kept(&blobs.open(hash).expect_err("gone")), None, "missing now, as any blob not here");
+        assert_eq!(crate::not_kept(&blobs.open(hash).expect_err("gone")), Some(hash), "nothing uploaded it, so no one has it");
     }
 
     #[tokio::test]
@@ -280,7 +282,7 @@ mod tests {
         let path = work.path().join("harbour.uasset");
         std::fs::write(&path, bytes(1 << 20, 3)).expect("writes");
         let hash = adopt(blobs, &path);
-        blobs.hold_upload(hash, "family-1").await.expect("held");
+        blobs.hold_upload(hash, "family-1").await.expect("its push names it");
         assert_eq!(blobs.not_kept(hash), None);
         std::fs::write(&path, bytes(2 << 20, 4)).expect("rebaked");
         assert!(!blobs.contains(hash));
@@ -304,6 +306,8 @@ mod tests {
         let path = work.path().join("harbour.uasset");
         std::fs::write(&path, bytes(1 << 20, 5)).expect("writes");
         let hash = adopt(blobs, &path);
+        assert!(blobs.is_held(hash), "held back from when it's adopted");
+        blobs.uploaded(hash).await.expect("uploaded");
         std::fs::write(&path, bytes(1 << 20, 6)).expect("changed");
         let error = blobs.get(hash).await.expect_err("not here");
         assert_eq!(crate::not_kept(&error), Some(hash));
