@@ -1,13 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams, useRouterState } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
-import { api, blobUrl, short, type FileMedia as Shown } from '../api'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { api, blobUrl, short, type FileMedia as Shown, type WaitingFile } from '../api'
 import { formatOf, isVideo, sizeOf, VIEWER_EDGE } from '../mediaInfo'
 import { filePath, type LineRange, linesHash, parseLines } from '../permalink'
 import { keys, message } from '../query'
 import { CopyLink } from './CopyLink'
 import { VideoPlayer, ZoomableImage } from './Media'
 import { Page } from './Page'
+import { Icon } from '../ui'
 
 /** A file of a thread at a version, with lines to link to (ADR 0031). */
 export function FilePage() {
@@ -15,6 +16,9 @@ export function FilePage() {
   const location = useRouterState({ select: (state) => state.location })
   const at = new URLSearchParams(location.searchStr).get('at') ?? undefined
   const file = useQuery({ queryKey: keys.fileAt(id, path, at), queryFn: () => api.fileAt(id, path, at), retry: false })
+  // A file held back on another machine, or arriving, says where it is rather than only that it's binary (ADR 0146).
+  const waitingFiles = useQuery({ queryKey: keys.waiting(id), queryFn: () => api.waiting(id), enabled: !at, retry: false })
+  const waiting = waitingFiles.data?.find((waiting) => waiting.path === path)
   const [lines, setLines] = useState<LineRange | null>(() => parseLines(location.hash))
   const anchor = useRef<number | null>(lines?.start ?? null)
   const scrolled = useRef(false)
@@ -58,7 +62,9 @@ export function FilePage() {
       </div>
       {file.error && <p className="text-danger">{message(file.error)}</p>}
       {file.data?.media && <FileMedia thread={id} path={path} media={file.data.media} />}
-      {file.data?.text === null && !file.data.media && <p className="text-sm text-fg-2">A binary file.</p>}
+      {file.data?.text === null &&
+        !file.data.media &&
+        (waiting ? <NotHere file={waiting} /> : <p className="text-sm text-fg-2">A binary file.</p>)}
       {file.data?.text != null && (
         <pre data-testid="file" className="overflow-x-auto rounded-md border border-line font-mono text-xs leading-5">
           {file.data.text
@@ -141,6 +147,57 @@ function FileMedia({ thread, path, media }: { thread: string; path: string; medi
           Download
         </a>
       </div>
+    </div>
+  )
+}
+
+/** Where a binary file whose content isn't here is: only on another machine, arriving, or refused by the server. */
+function NotHere({ file }: { file: WaitingFile }) {
+  const why = file.why
+  const machine = 'from' in why && why.from ? why.from : 'another machine'
+  const size = file.size === null ? null : sizeOf(file.size)
+  let title: string
+  let text: ReactNode
+  let bar: number | null = null
+  switch (why.state) {
+    case 'arriving':
+      title = `Coming from ${machine}`
+      text = size ? `${sizeOf(file.received)} of ${size} here` : `${sizeOf(file.received)} here`
+      bar = file.size ? file.received / file.size : null
+      break
+    case 'uploading':
+      title = `Coming from ${machine}`
+      text = size ? `${sizeOf(file.received)} of ${size} on the server` : `${sizeOf(file.received)} on the server`
+      bar = file.size ? file.received / file.size : null
+      break
+    case 'refused':
+      title = `Only on ${machine}`
+      text = `The server refused it: ${why.reason}.`
+      break
+    case 'not_kept':
+      title = 'Not kept'
+      text = `It changed on ${machine} before it was uploaded, so no one has this version.`
+      break
+    case 'not_uploaded':
+      title = `Only on ${machine}`
+      text = `${size ? `${size}. ` : ''}${machine} hasn't handed it off yet, so this machine's checkout leaves it as it is on disk.`
+      break
+    default:
+      title = 'Not here yet'
+      text = 'Asking the server where it is.'
+  }
+  return (
+    <div className="mt-3 flex justify-center rounded-md border border-line px-4 py-12" data-testid="file-waiting">
+      <span className="flex max-w-xs flex-col items-center gap-2 text-center text-xs text-fg-2">
+        <Icon name="laptop" className="h-4 w-4" />
+        <strong className="text-sm font-medium text-fg-1">{title}</strong>
+        {text}
+        {bar !== null && (
+          <span className="h-1 w-44 overflow-hidden rounded-full bg-surface-3">
+            <span className="block h-full bg-accent" style={{ width: `${Math.min(100, bar * 100)}%` }} />
+          </span>
+        )}
+      </span>
     </div>
   )
 }

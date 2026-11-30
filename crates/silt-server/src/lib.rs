@@ -362,6 +362,7 @@ impl Server {
             .route("/v1/blobs/{hash}", put(put_blob).get(get_blob).layer(DefaultBodyLimit::max(LARGE_BODY)))
             .route("/v1/blobs/{hash}/chunks", put(put_blob_chunk).layer(DefaultBodyLimit::max(CHUNK_BODY)))
             .route("/v1/blobs/{hash}/state", get(blob_state))
+            .route("/v1/blobs/held", post(note_held))
             .route("/v1/visibility", put(set_visibility))
             .route("/v1/search", get(search))
             .route("/v1/rooms", get(rooms::device_socket))
@@ -1248,6 +1249,16 @@ async fn put_blob_chunk(
         }
         Err(silt_store::ChunkError::Io(error)) => Err(ServerError::from(error).into()),
     }
+}
+
+/// The sizes of large files the caller's machine holds back (ADR 0146).
+async fn note_held(
+    State(server): State<Server>,
+    Extension(caller): Extension<Caller>,
+    Json(held): Json<Vec<silt_proto::HeldBlob>>,
+) -> Result<StatusCode, ApiError> {
+    server.note_held(caller, &held).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// How much of a blob this server has: whole, for someone who may read it,

@@ -23,6 +23,7 @@ impl Request {
                 | Request::Commits { .. }
                 | Request::Unwritten { .. }
                 | Request::Waiting { .. }
+                | Request::Handoff { .. }
                 | Request::Comments { .. }
                 | Request::Queue { .. }
                 | Request::Diff { .. }
@@ -395,6 +396,20 @@ pub enum Request {
     /// The thread's files its checkouts here leave as they are on disk until
     /// their content arrives, and why (ADR 0146).
     Waiting {
+        thread: String,
+    },
+    /// The thread's Handoff section: what's only on which machine, and this
+    /// machine's latest Hand off of it (ADR 0146).
+    Handoff {
+        thread: String,
+    },
+    /// Uploads the thread's large files held back on this machine, going on
+    /// from what the server has (ADR 0146).
+    HandOff {
+        thread: String,
+    },
+    /// Stops the thread's Hand off; Hand off again goes on from there.
+    StopHandoff {
         thread: String,
     },
     /// The commits the thread made, with their turns (ADR 0030).
@@ -3202,6 +3217,13 @@ mod tests {
             silt_proto::view::RecordLimitView::decl(&config),
             silt_proto::view::WaitingFile::decl(&config),
             silt_proto::view::Waiting::decl(&config),
+            silt_proto::view::HeldFile::decl(&config),
+            silt_proto::view::OnlyOn::decl(&config),
+            silt_proto::view::HandoffFileState::decl(&config),
+            silt_proto::view::HandoffFile::decl(&config),
+            silt_proto::view::HandoffState::decl(&config),
+            silt_proto::view::HandoffRun::decl(&config),
+            silt_proto::view::HandoffView::decl(&config),
             silt_proto::view::SetRecordLimit::decl(&config),
             silt_proto::artifact::ArtifactFile::decl(&config),
             silt_proto::view::ArtifactListed::decl(&config),
