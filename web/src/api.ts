@@ -566,11 +566,13 @@ export const api = {
   live: (id: string) => request<LiveState>('GET', `${thread(id)}/live`),
   agents: () => request<AgentChoices>('GET', '/api/agents'),
   /** How much of its plan `agent` has used, with the sign-in it runs with in `thread` (ADR 0095); a daemon's only. */
-  usage: (agent: string, thread?: string) =>
-    request<AgentUsage>(
-      'GET',
-      `/api/agents/${encodeURIComponent(agent)}/usage${thread ? `?thread=${encodeURIComponent(thread)}` : ''}`,
-    ),
+  usage: (agent: string, thread?: string, options?: { refresh?: boolean }) => {
+    const query = new URLSearchParams()
+    if (thread) query.set('thread', thread)
+    if (options?.refresh) query.set('refresh', 'true')
+    const suffix = query.size > 0 ? `?${query}` : ''
+    return request<AgentUsage>('GET', `/api/agents/${encodeURIComponent(agent)}/usage${suffix}`)
+  },
   /** Starts `agent` in a thread, a clone, or with neither a new chat (`options.chat`, ADR 0059). */
   startAgent: (
     agent: string,

@@ -1669,12 +1669,12 @@ impl Core {
                 return answer_later(reply, self.presence(&thread, file, line, draft, leaving));
             }
             Request::AcpAgents => Response::ok(self.acp_agents()),
-            Request::AgentUsage { agent, thread } => {
+            Request::AgentUsage { agent, thread, refresh } => {
                 // A thread's folder may be in a workspace whose agents sign in apart; a thread not here asks as this machine.
                 let cwd = thread.and_then(|thread| self.find_thread(&thread).and_then(|thread| self.clone_of(thread)).ok());
                 let usage = self.usage.clone();
                 let off = crate::network::allowed(&self.data_dir).no_plan_usage();
-                return answer_later(reply, Ok(async move { usage.of(&agent, cwd.as_deref(), off).await }));
+                return answer_later(reply, Ok(async move { usage.of(&agent, cwd.as_deref(), off, refresh).await }));
             }
             Request::AcpStart { thread, clone, agent, options } => {
                 to_response(self.acp_start(thread.as_deref(), clone.as_deref(), &agent, options).await)

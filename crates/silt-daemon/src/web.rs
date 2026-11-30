@@ -1842,10 +1842,12 @@ async fn agents(State(web): State<Web>) -> HttpResponse {
 struct UsageQuery {
     #[serde(default)]
     thread: Option<String>,
+    #[serde(default)]
+    refresh: bool,
 }
 
 async fn agent_usage(State(web): State<Web>, Path(agent): Path<String>, Query(query): Query<UsageQuery>) -> HttpResponse {
-    ask(&web, Request::AgentUsage { agent, thread: query.thread }).await
+    ask(&web, Request::AgentUsage { agent, thread: query.thread, refresh: query.refresh }).await
 }
 
 #[derive(Deserialize)]

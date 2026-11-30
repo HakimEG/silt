@@ -38,7 +38,15 @@ impl Usage {
 
     /// `agent`'s usage, with the sign-in it would run with in `cwd`; only
     /// what the agent recorded when `off` says why its provider isn't asked.
-    pub(crate) async fn of(&self, agent: &str, cwd: Option<&Path>, off: Option<&str>) -> Result<AgentUsage, CoreError> {
+    /// When `refresh` is set, asks the provider anew rather than returning a
+    /// kept answer.
+    pub(crate) async fn of(
+        &self,
+        agent: &str,
+        cwd: Option<&Path>,
+        off: Option<&str>,
+        refresh: bool,
+    ) -> Result<AgentUsage, CoreError> {
         let provider = Provider::for_agent(silt_workspace::agent_key(agent).as_str())
             .ok_or_else(|| CoreError::Invalid(format!("Silt doesn't know how to read {agent}'s plan usage")))?;
         let home = provider.home(cwd).ok_or_else(|| CoreError::Invalid("HOME is not set".to_owned()))?;
@@ -59,7 +67,8 @@ impl Usage {
             Provider::Antigravity => KEEP_ANTIGRAVITY,
             Provider::Claude | Provider::Codex | Provider::Copilot => KEEP,
         };
-        if let Some((at, usage)) = kept.get(&key)
+        if !refresh
+            && let Some((at, usage)) = kept.get(&key)
             && at.elapsed() < keep
         {
             return Ok(usage.clone());

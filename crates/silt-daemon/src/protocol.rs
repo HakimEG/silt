@@ -1128,11 +1128,14 @@ pub enum Request {
     /// in.
     AcpAgents,
     /// How much of its plan `agent` has used, with the sign-in it would run
-    /// with in `thread`'s folder, else this machine's (ADR 0095).
+    /// with in `thread`'s folder, else this machine's (ADR 0095). With
+    /// `refresh`, asks the provider anew rather than reusing the cached answer.
     AgentUsage {
         agent: String,
         #[serde(default)]
         thread: Option<String>,
+        #[serde(default)]
+        refresh: bool,
     },
     /// Starts an ACP agent in `thread`, or in a new thread of `clone`
     /// (ADR 0014). Answers with the thread.
