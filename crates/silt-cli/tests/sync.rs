@@ -6,6 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Instant;
 
 use common::{HostedBrowser, Machine, Server, checkout_from, eventually, git, origin, thread_of};
 
@@ -218,6 +219,87 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
     assert_eq!(waiting_here(), serde_json::json!([]), "nothing waits once it's written");
     let on_server = browser.call("GET", &format!("/threads/{thread}/waiting"), None);
     assert_eq!(on_server, serde_json::json!([]), "the server has it");
+}
+
+#[test]
+fn the_daemon_answers_while_a_large_file_is_written_into_its_checkout() {
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    laptop.stdout(&["workspace", "record-limit", "--set", "1024"]);
+    // Large enough that copying it takes the core well past a request's
+    // time, and noise, so it's kept raw and copied rather than unpacked.
+    let large = noise_fast(512 << 20, 3);
+    fs::write(laptop.repo.join("model.bin"), &large).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    assert!(eventually(|| home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))));
+    let checkout = checkout_from(&home.silt(&["resume", &thread]).stderr);
+    laptop.silt(&["handoff", &thread]);
+
+    // Asked again and again while it arrives and is written: each answer
+    // comes as quickly as when nothing is written. A thread notes when the
+    // write's temporary file is there, to tell which answers it overlapped.
+    let (written, partial) = (checkout.join("model.bin"), checkout.join(".model.bin.silt-tmp"));
+    let window = std::sync::Arc::new(std::sync::Mutex::new(None::<(Instant, Instant)>));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watching = {
+        let (window, done, partial) = (window.clone(), done.clone(), partial.clone());
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if partial.exists() {
+                    let now = Instant::now();
+                    let mut window = window.lock().expect("never poisoned");
+                    *window = Some(window.map_or((now, now), |(first, _)| (first, now)));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        })
+    };
+    let started = Instant::now();
+    let mut answers = Vec::new();
+    while fs::metadata(&written).map_or(true, |metadata| metadata.len() != large.len() as u64) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(120), "the file is written: {}", home.daemon_log());
+        let asked = Instant::now();
+        let waiting = home.web("GET", &format!("/api/threads/{thread}/waiting"), None);
+        answers.push((asked, Instant::now(), waiting));
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    watching.join().expect("watches");
+    let (first, last) = window.lock().expect("never poisoned").expect("the file was written through a temporary file");
+    let during: Vec<_> = answers.iter().filter(|(asked, answered, _)| *asked <= last && *answered >= first).collect();
+    let slowest = during.iter().map(|(asked, answered, _)| *answered - *asked).max().unwrap_or_default();
+    eprintln!(
+        "writing took about {:?}; asked {} times meanwhile, the slowest answer took {slowest:?}",
+        last - first,
+        during.len()
+    );
+    assert!(!during.is_empty(), "the daemon was asked while the file was written");
+    assert!(
+        slowest < std::time::Duration::from_secs(1),
+        "the daemon answers while the file is written, slowest {slowest:?}: {}",
+        home.daemon_log()
+    );
+    let arriving = |waiting: &serde_json::Value| waiting[0]["why"]["state"] == "arriving" && waiting[0]["path"] == "model.bin";
+    assert!(during.iter().any(|(_, _, waiting)| arriving(waiting)), "the file shows as arriving while it's written");
+    assert!(fs::read(&written).is_ok_and(|bytes| bytes == large), "the file is written whole");
+    assert!(eventually(|| home.web("GET", &format!("/api/threads/{thread}/waiting"), None) == serde_json::json!([])));
+    // Recorded as the thread's, not taken in as an edit: nothing to hand back.
+    let after = home.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    assert!(after["only_on"].as_array().is_none_or(|only| only.iter().all(|only| only["here"] != true)), "{after}");
+}
+
+/// [`noise`], a word at a time, for files of hundreds of MiB.
+fn noise_fast(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ seed;
+    let mut bytes = Vec::with_capacity(len + 8);
+    while bytes.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
 }
 
 /// Noise that zstd can't shrink, `seed` making each its own.
