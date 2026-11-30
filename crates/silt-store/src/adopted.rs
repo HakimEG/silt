@@ -273,6 +273,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_held_back_file_changed_before_upload_is_noted_not_kept_for_good() {
+        let (dir, work) = (tempfile::tempdir().expect("dir"), tempfile::tempdir().expect("work"));
+        let store = Store::open(dir.path()).await.expect("opens");
+        let blobs = store.blobs();
+        let path = work.path().join("harbour.uasset");
+        std::fs::write(&path, bytes(1 << 20, 3)).expect("writes");
+        let hash = adopt(blobs, &path);
+        blobs.hold_upload(hash, "family-1").await.expect("held");
+        assert_eq!(blobs.not_kept(hash), None);
+        std::fs::write(&path, bytes(2 << 20, 4)).expect("rebaked");
+        assert!(!blobs.contains(hash));
+        let note = blobs.not_kept(hash).expect("noted");
+        assert_eq!((note.size, note.here, note.family.as_deref(), note.sent), (Some(1 << 20), true, Some("family-1"), false));
+        assert!(!blobs.is_held(hash), "no longer only here: nowhere");
+        assert_eq!(crate::not_kept(&blobs.open(hash).expect_err("gone")), Some(hash), "still said, after the row went");
+        blobs.sent_not_kept(hash).expect("sent");
+        assert!(blobs.not_kept(hash).expect("kept").sent);
+        assert_eq!(blobs.not_kept_blobs().len(), 1);
+        assert_eq!(blobs.list().await.expect("lists"), Vec::new(), "no blob for a sweep to see");
+        blobs.forget_not_kept(hash).expect("forgets");
+        assert_eq!(blobs.not_kept(hash), None);
+    }
+
+    #[tokio::test]
+    async fn an_uploaded_file_changed_since_is_only_gone_from_here() {
+        let (dir, work) = (tempfile::tempdir().expect("dir"), tempfile::tempdir().expect("work"));
+        let store = Store::open(dir.path()).await.expect("opens");
+        let blobs = store.blobs();
+        let path = work.path().join("harbour.uasset");
+        std::fs::write(&path, bytes(1 << 20, 5)).expect("writes");
+        let hash = adopt(blobs, &path);
+        std::fs::write(&path, bytes(1 << 20, 6)).expect("changed");
+        let error = blobs.get(hash).await.expect_err("not here");
+        assert_eq!(crate::not_kept(&error), Some(hash));
+        assert_eq!(blobs.not_kept(hash), None, "the server has it");
+    }
+
+    #[tokio::test]
     async fn a_file_written_to_mid_read_gives_nothing_more() {
         let (dir, work) = (tempfile::tempdir().expect("dir"), tempfile::tempdir().expect("work"));
         let store = Store::open(dir.path()).await.expect("opens");
