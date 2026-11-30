@@ -648,8 +648,8 @@ impl Core {
             let old = old_path.as_ref().and_then(|_| file_at(inode, before));
             let new = new_path.as_ref().and_then(|_| file_at(inode, after));
             // Two versions never read are told apart by the deltas that set them (ADR 0146).
-            let unread_changed = matches!(old, Some(FileView::Unrecorded { .. }))
-                && source_at(inode, before) != source_at(inode, after);
+            let unread_changed =
+                matches!(old, Some(FileView::Unrecorded { .. })) && source_at(inode, before) != source_at(inode, after);
             if old == new && old_path == new_path && !unread_changed {
                 continue;
             }
