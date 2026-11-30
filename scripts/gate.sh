@@ -225,10 +225,17 @@ if in_part perf; then
 step "perf build"
 cargo build --profile perf -p silt-cli -p silt-bench
 step "performance budgets"
-if $enforce_budgets; then
-    target/perf/silt-bench check --tolerance "${SILT_BENCH_TOLERANCE:-0}"
+# On a runner, keep bench fixtures outside target/ so rust-cache doesn't
+# spend time stripping their files and archiving empty directories.
+if [ -n "${RUNNER_TEMP:-}" ]; then
+    set -- --fixtures "$RUNNER_TEMP/silt-bench"
 else
-    target/perf/silt-bench report
+    set --
+fi
+if $enforce_budgets; then
+    target/perf/silt-bench "$@" check --tolerance "${SILT_BENCH_TOLERANCE:-0}"
+else
+    target/perf/silt-bench "$@" report
 fi
 
 # The timed Playwright specs (`web.thread`, `web.scroll`, `web.change`) run
