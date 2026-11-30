@@ -9,6 +9,7 @@ function work(own: Policy, org: Policy | null): WorkspaceView {
     waiting_for_policy: false,
     effective: { ...own, ...org },
     projects: [],
+    agy_api_key: false,
   }
 }
 

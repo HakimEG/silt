@@ -2306,7 +2306,12 @@ waiting_for_policy: boolean,
 /**
  * Its own rules and its org's, together.
  */
-effective: Policy, projects: Array<WorkspaceProject>, };
+effective: Policy, projects: Array<WorkspaceProject>, 
+/**
+ * Whether Antigravity is configured for a Gemini API key in this
+ * workspace's environment (`"modelProvider": "gemini"`, ADR 0156).
+ */
+agy_api_key: boolean, };
 
 export type BackendView = { backend: Backend, 
 /**

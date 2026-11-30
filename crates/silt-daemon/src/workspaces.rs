@@ -233,6 +233,7 @@ impl Core {
                             .filter(|(_, placed, _)| placed.id == workspace.id)
                             .map(|(repo, _, why)| WorkspaceProject { repo: repo.clone(), why: why.clone() })
                             .collect(),
+                        agy_api_key: silt_agents::antigravity::api_key_configured(&workspace.env),
                     }
                 })
                 .collect(),

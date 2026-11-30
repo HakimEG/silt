@@ -18,6 +18,7 @@ function work(org: boolean): WorkspaceView {
     waiting_for_policy: false,
     effective: policy,
     projects: [],
+    agy_api_key: false,
   }
 }
 

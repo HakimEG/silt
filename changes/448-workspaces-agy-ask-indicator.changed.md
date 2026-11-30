@@ -1,0 +1,1 @@
+- Settings › Workspaces now highlights Antigravity in danger red under **Agents they may ask** when set to **Any agent** without a Gemini API key, with a hover/focus tooltip explaining why other agents can't ask it by default and how to enable it ([ADR 0156](docs/adr/0156-no-automated-antigravity-on-personal-sign-ins.md)).

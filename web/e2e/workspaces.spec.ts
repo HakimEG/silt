@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Page, expect, test } from '@playwright/test'
 import { pick, runFixture, stopAgent, teardown } from './fixture'
@@ -442,4 +442,41 @@ test('an agent asks for a folder on a card, and goes on with it once approved (A
   await folders.getByRole('button', { name: `unfolder ${shared}` }).click()
   await expect(folders).toHaveCount(0)
   await stopAgent(page)
+})
+
+test('Settings › Workspaces flags Antigravity under Agents they may ask until Gemini API key mode is configured (ADR 0156)', async ({
+  page,
+}) => {
+  const { origin, hash } = new URL(fixture.ada)
+  await page.goto(`${origin}/settings/workspaces${hash}`)
+  const settings = page.getByRole('region', { name: 'Workspaces' })
+  await settings.getByRole('tab', { name: /Personal/ }).click()
+  const askRow = settings.getByRole('region', { name: 'Rules' }).locator('tr', { hasText: 'Agents they may ask' })
+  const agy = askRow.getByRole('checkbox', { name: 'allows Antigravity' })
+
+  await expect(agy).toHaveAttribute('aria-disabled', 'true')
+  await agy.hover()
+  const tip = page.getByRole('tooltip')
+  await expect(tip).toBeVisible()
+  await expect(tip).toContainText("Other agents can't ask Antigravity")
+  await expect(tip).toContainText('"modelProvider": "gemini"')
+
+  // Work restricts agents to GitHub Copilot via acme's policy, so Antigravity isn't flagged there.
+  await settings.getByRole('tab', { name: /Work/ }).click()
+  await expect(agy).toBeDisabled()
+  await expect(tip).toHaveCount(0)
+
+  // Switching Antigravity to Gemini API key mode clears the flag in Personal.
+  const agyDir = join(fixture.dir, 'ada', 'home', '.gemini', 'antigravity-cli')
+  const agySettings = join(agyDir, 'settings.json')
+  mkdirSync(agyDir, { recursive: true })
+  writeFileSync(agySettings, JSON.stringify({ modelProvider: 'gemini' }))
+  try {
+    await page.reload()
+    await settings.getByRole('tab', { name: /Personal/ }).click()
+    await expect(agy).toBeDisabled()
+    await expect(tip).toHaveCount(0)
+  } finally {
+    rmSync(agySettings, { force: true })
+  }
 })

@@ -24,7 +24,7 @@ import { parseLimit } from '../recordLimit'
 import { WorkspaceRecordLimit } from './RecordLimit'
 import { ReachSettings, WorkspacePlugins } from './Sandbox'
 import { WorkspaceBadge } from './WorkspaceSwitcher'
-import { AgentMarks, AgentToggles, CapText, PresetSteps } from './PolicyControls'
+import { AgentMarks, type AgentNotice, AgentToggles, CapText, PresetSteps } from './PolicyControls'
 
 /** A workspace's id from its name, as `silt workspace new` makes it. */
 function slug(name: string): string {
@@ -101,6 +101,10 @@ export function WorkspacesSettings() {
   }
   const locked = Boolean(org?.policy.home_locked)
   const effective = shown?.effective ?? workspace.policy
+  const workspaceAllowsAgy =
+    !workspace.policy.local_only &&
+    (!workspace.policy.agents || workspace.policy.agents.includes('agy')) &&
+    (!org?.policy.agents || org.policy.agents.includes('agy'))
   return (
     <section aria-label="Workspaces" className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
@@ -436,6 +440,7 @@ export function WorkspacesSettings() {
                 effect={effective.asks ?? {}}
                 onChange={(asks) => changePolicy({ asks })}
                 orgName={org?.org}
+                agyExcludedByDefault={workspaceAllowsAgy && !shown?.agy_api_key}
               />
               <Rule
                 name="Agent's own sandbox"
@@ -676,6 +681,21 @@ function PresetSelect({
   )
 }
 
+const TIP_CODE = 'rounded-sm bg-surface-1 px-1 py-px font-mono text-2xs text-fg-1'
+
+/** Why Antigravity stays flagged under Any agent unless configured for a Gemini API key (ADR 0156). */
+const AGY_ASK_NOTICE: AgentNotice = {
+  title: "Other agents can't ask Antigravity",
+  body: (
+    <>
+      Excluded by default on a personal Google sign-in under Google&apos;s consumer Terms. Configure a Gemini API key (
+      <code className={TIP_CODE}>&quot;modelProvider&quot;: &quot;gemini&quot;</code> in{' '}
+      <code className={TIP_CODE}>antigravity-cli/settings.json</code> and <code className={TIP_CODE}>/logout</code>), or switch to{' '}
+      <strong className="font-medium text-fg-1">Only these</strong> and select Antigravity.
+    </>
+  ),
+}
+
 /** Agents asking other agents (ADR 0120): whether they may, whom, how far an asked agent goes, how many at once, and how deep. */
 function AskRules({
   mine,
@@ -683,15 +703,18 @@ function AskRules({
   effect,
   onChange,
   orgName,
+  agyExcludedByDefault,
 }: {
   mine: AskPolicy
   theirs: AskPolicy | undefined
   effect: AskPolicy
   onChange: (asks: AskPolicy) => void
   orgName: string | undefined
+  agyExcludedByDefault: boolean
 }) {
   const set = (next: Partial<AskPolicy>) => onChange({ ...mine, ...next })
   const allowed = mine.allowed !== false
+  const agyExcluded = agyExcludedByDefault && allowed && theirs?.allowed !== false && !mine.agents && !theirs?.agents
   const said = (on: boolean | null | undefined, yes: string, no: string) =>
     on === undefined || on === null ? '—' : on ? yes : no
   return (
@@ -737,6 +760,7 @@ function AskRules({
             refused={(key) =>
               theirs?.agents && !theirs.agents.includes(key) ? `${orgName ?? 'The org'} doesn't allow it` : undefined
             }
+            notice={(key) => (agyExcluded && key === 'agy' ? AGY_ASK_NOTICE : undefined)}
           />
         }
         theirs={theirs?.agents ? <AgentMarks agents={theirs.agents} /> : '—'}
@@ -838,10 +862,12 @@ function AgentsInput({
   value,
   onChange,
   refused,
+  notice,
 }: {
   value: string[] | null
   onChange: (agents: string[] | null) => void
   refused?: (key: string) => string | undefined
+  notice?: (key: string) => AgentNotice | undefined
 }) {
   return (
     <span className="flex flex-col gap-1.5">
@@ -871,7 +897,14 @@ function AgentsInput({
           </button>
         ))}
       </span>
-      <AgentToggles label="allows" value={value ?? []} onChange={onChange} refused={refused} disabled={value === null} />
+      <AgentToggles
+        label="allows"
+        value={value ?? []}
+        onChange={onChange}
+        refused={refused}
+        notice={notice}
+        disabled={value === null}
+      />
       {value !== null && value.length === 0 && (
         <span className="text-2xs text-warn-fg">No agent can start here until one is chosen</span>
       )}

@@ -237,11 +237,15 @@ fn antigravity_is_excluded_from_asks_by_default_until_using_an_api_key_or_opted_
         laptop.daemon_log()
     );
     assert!(asks(laptop).is_empty(), "no ask started for agy");
+    let before = laptop.web("GET", "/api/workspaces", None);
+    assert_eq!(before["workspaces"][0]["agy_api_key"], false, "personal sign-in reports agy_api_key=false: {before}");
 
     // Configured for a Gemini API key: agy can be asked by default.
     let agy_dir = laptop.agents.parent().expect("home").join(".gemini/antigravity-cli");
     fs::create_dir_all(&agy_dir).expect("mkdir");
     fs::write(agy_dir.join("settings.json"), r#"{"modelProvider":"gemini"}"#).expect("write settings");
+    let keyed_view = laptop.web("GET", "/api/workspaces", None);
+    assert_eq!(keyed_view["workspaces"][0]["agy_api_key"], true, "API key mode reports agy_api_key=true: {keyed_view}");
     let keyed = start(laptop, "Ask agent agy: Review src/main.rs.");
     assert!(
         eventually(|| {
@@ -258,6 +262,7 @@ fn antigravity_is_excluded_from_asks_by_default_until_using_an_api_key_or_opted_
     // Removing API key mode blocks agy again until explicitly listed in the workspace's ask rules.
     fs::remove_file(agy_dir.join("settings.json")).expect("remove settings");
     let mut workspaces = laptop.web("GET", "/api/workspaces", None);
+    assert_eq!(workspaces["workspaces"][0]["agy_api_key"], false, "removing API key flips agy_api_key back to false");
     let default_id = workspaces["default"].as_str().expect("default").to_owned();
     let list = workspaces["workspaces"].as_array_mut().expect("workspaces");
     for entry in list.iter_mut() {

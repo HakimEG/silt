@@ -2801,6 +2801,10 @@ pub struct WorkspaceView {
     /// Its own rules and its org's, together.
     pub effective: silt_workspace::Policy,
     pub projects: Vec<WorkspaceProject>,
+    /// Whether Antigravity is configured for a Gemini API key in this
+    /// workspace's environment (`"modelProvider": "gemini"`, ADR 0156).
+    #[serde(default)]
+    pub agy_api_key: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
