@@ -1,8 +1,9 @@
 //! Which blobs the stored deltas name, for sweeping those nothing does.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use silt_types::BlobHash;
+use silt_log::{Content, Op};
+use silt_types::{BlobHash, FamilyId};
 
 use crate::{Store, StoreError, StoredDeltas, chunks};
 
@@ -34,7 +35,76 @@ impl Store {
     }
 }
 
+/// How the stored deltas name a blob, for eviction (ADR 0155).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Naming {
+    /// The families whose deltas name it.
+    pub families: HashSet<FamilyId>,
+    /// Whether every delta naming it names it as a binary file's content
+    /// (`Content::Blob`), the bytes reads fetch again from the server when
+    /// they're gone. A text base, an attachment, or a hash written out in
+    /// any text is something else.
+    pub only_as_file: bool,
+}
+
+impl Store {
+    /// How the stored deltas of every family name each of `candidates` that
+    /// any names. A delta that can't be decoded fails it all, so eviction
+    /// keeps everything rather than guess.
+    pub async fn naming(&self, candidates: HashSet<BlobHash>) -> Result<HashMap<BlobHash, Naming>, StoreError> {
+        let candidates = std::sync::Arc::new(candidates);
+        let mut naming: HashMap<BlobHash, Naming> = HashMap::new();
+        for family in self.families().await? {
+            let stored = self.stored_deltas(family).await?;
+            let among = std::sync::Arc::clone(&candidates);
+            let found =
+                tokio::task::spawn_blocking(move || stored.naming(&among)).await.map_err(std::io::Error::other)??;
+            for (hash, only_as_file) in found {
+                let named = naming.entry(hash).or_insert_with(|| Naming { only_as_file: true, ..Naming::default() });
+                named.families.insert(family);
+                named.only_as_file &= only_as_file;
+            }
+        }
+        Ok(naming)
+    }
+}
+
 impl StoredDeltas {
+    /// Those of `candidates` these deltas name, each with whether only as a
+    /// binary file's content.
+    fn naming(&self, candidates: &HashSet<BlobHash>) -> Result<HashMap<BlobHash, bool>, StoreError> {
+        let mut found: HashMap<BlobHash, bool> = HashMap::new();
+        let mut look = |format: i64, data: &[u8]| -> Result<(), StoreError> {
+            let delta = silt_log::decode_stored(format, data)?;
+            if let Some(hash) = delta.blob()
+                && candidates.contains(&hash)
+            {
+                let as_file = matches!(
+                    delta.op,
+                    Op::Create { content: Content::Blob(_), .. } | Op::SetContent { content: Content::Blob(_), .. }
+                );
+                *found.entry(hash).or_insert(true) &= as_file;
+            }
+            let mut written = HashSet::new();
+            hex_hashes_among(data, candidates, &mut written);
+            for hash in written {
+                found.insert(hash, false);
+            }
+            Ok(())
+        };
+        for chunk in &self.chunks {
+            let packed = chunks::decode(chunk.codec, &chunk.data)?;
+            for (format, data) in chunks::unpack(&packed)? {
+                look(format, data)?;
+            }
+        }
+        for (format, data) in &self.rows {
+            look(*format, data)?;
+        }
+        Ok(found)
+    }
+
+
     /// Those of `candidates` these deltas name, the whole of each chunk read.
     fn named_among(&self, candidates: &HashSet<BlobHash>) -> Result<HashSet<BlobHash>, StoreError> {
         let mut found = HashSet::new();
