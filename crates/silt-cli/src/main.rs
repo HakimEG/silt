@@ -507,6 +507,10 @@ enum DaemonCommand {
     /// Give back the space a store from an older Silt holds: compress its
     /// old chunks and shrink the file. The daemon does it once by itself.
     Compact,
+    /// Evict the files the server has, least recently read first, until
+    /// they fit the budget in storage.json. The daemon does it every few
+    /// hours by itself.
+    Evict,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1242,6 +1246,7 @@ fn run() -> Result<(), Exn<CliError>> {
             DaemonCommand::Restart { if_replaced } => commands::daemon_restart(if_replaced),
             DaemonCommand::Status => commands::daemon_status(),
             DaemonCommand::Compact => commands::daemon_compact(),
+            DaemonCommand::Evict => commands::daemon_evict(),
         },
         Command::Mcp { thread, checkout, token, ui } => mcp::serve(&thread, checkout, token, ui),
         Command::SampleTools { file } => mcp::serve_page_tools(&file),

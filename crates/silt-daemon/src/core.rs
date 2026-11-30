@@ -1423,6 +1423,7 @@ impl Core {
             }
             Request::Ping => Response::ok("pong"),
             Request::Compact => to_response(self.compact().await),
+            Request::Evict => to_response(self.evict().await),
             Request::DaemonBuild => Response::ok(self.daemon_build()),
             Request::RestartWhenIdle { exe } => {
                 self.restart_when_idle = Some(exe);

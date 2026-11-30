@@ -271,6 +271,76 @@ fn an_adopted_file_changed_before_its_handoff_never_reaches_the_server() {
     );
 }
 
+/// Whether `machine`'s store keeps blob `bytes` as a file, raw or not.
+fn kept_as_file(machine: &Machine, bytes: &[u8]) -> bool {
+    let hex = blake3::hash(bytes).to_hex().to_string();
+    let dir = machine.silt_home.join("blobs").join(&hex[..2]);
+    dir.join(&hex[2..]).is_file() || dir.join(format!("{}.zst", &hex[2..])).is_file()
+}
+
+/// Makes every blob file of `machine`'s as though last read hours ago.
+fn age_blobs(machine: &Machine) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 60 * 60);
+    for dir in fs::read_dir(machine.silt_home.join("blobs")).expect("blobs").flatten() {
+        if dir.file_name().len() != 2 {
+            continue;
+        }
+        for file in fs::read_dir(dir.path()).expect("dir").flatten() {
+            let _ = fs::File::options().write(true).open(file.path()).and_then(|file| file.set_modified(then));
+        }
+    }
+}
+
+#[test]
+fn files_the_server_has_are_evicted_over_budget_and_come_back_when_read() {
+    let world = world();
+    let laptop = &world.laptop;
+    let (first, second) = (noise(64 << 10, 3), noise(64 << 10, 4));
+    let file = laptop.repo.join("texture.png");
+    fs::write(&file, &first).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    laptop.next_turn();
+    fs::write(&file, &second).expect("write");
+    laptop.next_turn();
+    assert!(kept_as_file(laptop, &first) && kept_as_file(laptop, &second), "both versions are copies here");
+
+    // Nothing goes while the budget holds them.
+    age_blobs(laptop);
+    let kept = laptop.stdout(&["daemon", "evict"]);
+    assert!(kept.starts_with("evicted 0 files"), "{kept}");
+    assert!(kept_as_file(laptop, &first) && kept_as_file(laptop, &second));
+
+    // Over the budget, both go once the server has acknowledged them.
+    fs::write(laptop.silt_home.join("storage.json"), r#"{"blob_budget_gib": 0}"#).expect("write");
+    assert!(
+        eventually(|| {
+            age_blobs(laptop);
+            laptop.silt(&["daemon", "evict"]);
+            !kept_as_file(laptop, &first) && !kept_as_file(laptop, &second)
+        }),
+        "{}",
+        laptop.daemon_log()
+    );
+    assert_eq!(fs::read(&file).expect("reads"), second, "the working file is never touched");
+
+    // A file page shows it by its name, and its blob comes from the server.
+    let page = laptop.web("GET", &format!("/api/threads/{thread}/files/at?path=texture.png"), None);
+    let hex = blake3::hash(&second).to_hex().to_string();
+    assert_eq!(page["media"]["blob"], hex, "{page}");
+    let (status, _) = laptop.web_answer("GET", &format!("/api/threads/{thread}/blobs/{hex}"), None);
+    assert_eq!(status, "200", "{}", laptop.daemon_log());
+    // A fork's checkout fetches what it writes again.
+    let forked = laptop.silt(&["fork", &thread]);
+    let checkout = checkout_from(&forked.stderr);
+    assert!(eventually(|| fs::read(checkout.join("texture.png")).is_ok_and(|bytes| bytes == second)), "{}", laptop.daemon_log());
+    assert!(kept_as_file(laptop, &second), "kept again once fetched");
+    // As is a revert's.
+    let reverted = laptop.stdout(&["revert", &thread, "--turn", "1"]);
+    assert_eq!(fs::read(&file).expect("reads"), first, "{reverted}");
+    assert!(kept_as_file(laptop, &first));
+}
+
 /// Whether a file under `dir` is named with `name` in it.
 fn dir_has_name(dir: &Path, name: &str) -> bool {
     fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {

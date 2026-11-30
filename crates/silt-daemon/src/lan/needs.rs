@@ -290,6 +290,7 @@ impl Request {
             | Self::ProjectHome { .. }
             | Self::SetRecordLimit(_)
             | Self::Compact { .. }
+            | Self::Evict { .. }
             | Self::Shutdown { .. }
             | Self::LanStatus { .. }
             | Self::LanTurn { .. }

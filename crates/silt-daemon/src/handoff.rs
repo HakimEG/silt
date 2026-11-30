@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use silt_log::FileView;
 use silt_proto::view::{HandoffFile, HandoffFileState, HandoffRun, HandoffState, HandoffView, HeldFile, OnlyOn};
 use silt_store::Store;
-use silt_types::{BlobHash, ThreadId};
+use silt_types::{BlobHash, FamilyId, ThreadId};
 
 use crate::core::{Core, CoreError, now_ms};
 use crate::remote::{Remote, RemoteError};
@@ -84,7 +84,7 @@ impl Core {
             let running = Running { run: Arc::new(Mutex::new(run)), stop: Arc::default() };
             self.handoffs.runs.insert(thread, running.clone());
             let store = self.store.clone();
-            tokio::spawn(async move { hand_off(&store, &remote, held, &running).await });
+            tokio::spawn(async move { hand_off(&store, (family, &remote), held, &running).await });
         }
         Ok(self.handoff_view(thread))
     }
@@ -99,7 +99,7 @@ impl Core {
 }
 
 /// Uploads each held-back file in turn, noting how far each got.
-async fn hand_off(store: &Store, remote: &Remote, held: Vec<Held>, running: &Running) {
+async fn hand_off(store: &Store, (family, remote): (FamilyId, &Remote), held: Vec<Held>, running: &Running) {
     let change = |path: &str, change: &mut dyn FnMut(&mut HandoffFile)| {
         let mut run = running.run.lock().expect("never poisoned");
         if let Some(file) = run.files.iter_mut().find(|file| file.path == path) {
@@ -141,6 +141,7 @@ async fn hand_off(store: &Store, remote: &Remote, held: Vec<Held>, running: &Run
         match remote.upload_blob_watched(hash, blob, watch).await {
             Ok(()) => {
                 let _ = store.blobs().uploaded(hash).await;
+                crate::sync::acknowledge(store, family, hash).await;
                 change(&path, &mut |file| (file.sent, file.state) = (file.size, HandoffFileState::Done));
             }
             // It stays held back here, and Hand off tries it again.

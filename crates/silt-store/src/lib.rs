@@ -1,3 +1,4 @@
+mod acknowledged;
 mod adopted;
 mod blobs;
 mod chunks;
@@ -20,9 +21,10 @@ use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
 
 pub use adopted::{Adopted, NotKept, not_kept};
-pub use blobs::{Blob, BlobStore, ChunkError, Chunked, hash_file};
+pub use blobs::{Blob, BlobStore, ChunkError, Chunked, KeptFile, READ_TOUCH, hash_file};
 pub use file_states::FileStates;
 pub use folder_files::FolderFile;
+pub use named::Naming;
 pub use plugin_calls::{GrantRecord, PluginCallRecord};
 pub use queue::{QueuedFile, QueuedPrompt};
 pub use rows::ROW_MAX;
