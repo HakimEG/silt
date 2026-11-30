@@ -4,18 +4,20 @@
 # It runs on every pull request before a merge (.github/workflows/claude.yml);
 # running it locally is optional (ADR 0131).
 #
-# Usage: scripts/gate.sh [--quick | --part checks|tests|perf]
+# Usage: scripts/gate.sh [--quick | --part checks|tests|perf|e2e]
 #   --quick  formatting, lints and the workspace's tests only: for iterating.
-#   --part   one third of the gate, for running the thirds on separate
-#            machines at once (.github/workflows/claude.yml): checks is
-#            formatting, licences, lints, clippy and the wasm, web, desktop
-#            and speech checks; tests is the build and the tests; perf is the
-#            perf build, the budgets and the end-to-end tests.
+#   --part   one part of the gate, for running the parts on separate
+#            machines at once (.github/workflows/ci.yml, claude.yml): checks
+#            is formatting, licences, lints, clippy and the wasm, web,
+#            desktop and speech checks; tests is the build and the tests;
+#            perf is the perf build, the budgets and the timed end-to-end
+#            tests; e2e is the debug build (when run alone) and the rest of
+#            the end-to-end tests.
 set -eu
 cd "$(dirname "$0")/.."
 
 usage() {
-    echo "usage: scripts/gate.sh [--quick | --part checks|tests|perf]" >&2
+    echo "usage: scripts/gate.sh [--quick | --part checks|tests|perf|e2e]" >&2
     exit 2
 }
 quick=false
@@ -25,7 +27,7 @@ case "${1:-}" in
     --quick) quick=true ;;
     --part)
         case "${2:-}" in
-            checks | tests | perf) part=$2 ;;
+            checks | tests | perf | e2e) part=$2 ;;
             *) usage ;;
         esac
         ;;
@@ -229,17 +231,24 @@ else
     target/perf/silt-bench report
 fi
 
-# Playwright drives the built UI against a real daemon, the optimized one,
-# as `web.thread` is timed there.
+# The timed Playwright specs (`web.thread`, `web.scroll`, `web.change`) run
+# alone against the optimized build so they don't compete with other workers.
+if $has_web; then
+    step "end-to-end performance budgets"
+    SILT="$PWD/target/perf/silt" pnpm -C web exec playwright test --project=perf --no-deps
+fi
+fi
+
+if in_part e2e; then
 if $has_web; then
     # The fixtures run the debug build and the fake agents, which the tests
-    # part builds; on its own runner, the perf part builds them itself.
-    if [ "$part" = perf ]; then
+    # part builds; on its own runner, the e2e part builds them itself.
+    if [ "$part" = e2e ]; then
         step "debug build for the end-to-end fixtures"
         cargo build -p silt-cli -p silt-fake-agent
     fi
     step "end-to-end tests"
-    SILT="$PWD/target/perf/silt" pnpm -C web e2e
+    pnpm -C web exec playwright test --project=e2e
 fi
 fi
 
