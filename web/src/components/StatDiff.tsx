@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { type DiffSpec, type DiffStat, api } from '../api'
-import { bytes } from '../diffParse'
+import { badgeOf, bytes } from '../diffParse'
 import { appHref, filePath } from '../permalink'
 import { keys, message } from '../query'
 import { Button, Counts, Icon, Skeleton, cx } from '../ui'
@@ -60,7 +60,7 @@ export function FilesByStats({
                 </span>
               </button>
               <span className="whitespace-nowrap">{bytes(stat.size)}</span>
-              <Counts added={stat.added} removed={stat.removed} binary={stat.binary} />
+              <Counts added={stat.added} removed={stat.removed} binary={badgeOf(stat.binary, stat.unrecorded)} />
               <a
                 aria-label="view file"
                 className="font-sans text-accent-fg hover:text-fg-1"

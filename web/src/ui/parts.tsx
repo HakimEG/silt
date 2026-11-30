@@ -162,7 +162,10 @@ export function Counts({
 }) {
   if (binary)
     return (
-      <span className={cx('font-mono text-2xs whitespace-nowrap text-fg-2', className)}>
+      <span
+        className={cx('font-mono text-2xs whitespace-nowrap text-fg-2', className)}
+        title={typeof binary === 'string' && binary.startsWith('unrecorded') ? 'Over the record limit' : undefined}
+      >
         {typeof binary === 'string' ? binary : 'binary'}
       </span>
     )

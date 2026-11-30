@@ -1,10 +1,12 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams, useRouterState } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
-import { api, blobUrl, short, type FileMedia as Shown } from '../api'
+import { api, blobUrl, short, type FileMedia as Shown, type UnrecordedFile } from '../api'
 import { formatOf, isVideo, sizeOf, VIEWER_EDGE } from '../mediaInfo'
-import { filePath, type LineRange, linesHash, parseLines } from '../permalink'
+import { appHref, filePath, type LineRange, linesHash, parseLines } from '../permalink'
 import { keys, message } from '../query'
+import { hosted } from '../served'
+import { Button, Icon, toast } from '../ui'
 import { CopyLink } from './CopyLink'
 import { VideoPlayer, ZoomableImage } from './Media'
 import { Page } from './Page'
@@ -58,7 +60,10 @@ export function FilePage() {
       </div>
       {file.error && <p className="text-danger">{message(file.error)}</p>}
       {file.data?.media && <FileMedia thread={id} path={path} media={file.data.media} />}
-      {file.data?.text === null && !file.data.media && <p className="text-sm text-fg-2">A binary file.</p>}
+      {file.data?.unrecorded && <Unrecorded thread={id} path={path} file={file.data.unrecorded} pinned={at !== undefined} />}
+      {file.data?.text === null && !file.data.media && !file.data.unrecorded && (
+        <p className="text-sm text-fg-2">A binary file.</p>
+      )}
       {file.data?.text != null && (
         <pre data-testid="file" className="overflow-x-auto rounded-md border border-line font-mono text-xs leading-5">
           {file.data.text
@@ -141,6 +146,104 @@ function FileMedia({ thread, path, media }: { thread: string; path: string; medi
           Download
         </a>
       </div>
+    </div>
+  )
+}
+
+/** A file over the record limit: Silt has its path and size only, until it's recorded (ADR 0146). */
+function Unrecorded({ thread, path, file, pinned }: { thread: string; path: string; file: UnrecordedFile; pinned: boolean }) {
+  const queries = useQueryClient()
+  const threads = useQuery({ queryKey: keys.threads, queryFn: api.threads })
+  const machine = threads.data?.find((summary) => summary.id === thread)?.machine ?? null
+  const record = useMutation({
+    mutationFn: () => api.record(thread, path),
+    onSuccess: (recorded) => {
+      toast(
+        <>
+          Recorded <span className="font-mono text-2xs">{recorded.path}</span>
+        </>,
+      )
+      void queries.invalidateQueries()
+    },
+  })
+  const progress = useQuery({
+    queryKey: [...keys.fileAt(thread, path, undefined), 'recording'],
+    queryFn: () => api.recording(thread, path),
+    enabled: record.isPending,
+    refetchInterval: 500,
+  })
+  const read = progress.data ?? null
+  const canRecord = file.recordable && !pinned && !hosted()
+  let foot = null
+  if (pinned) {
+    foot = (
+      <a className="text-accent-fg hover:text-fg-1" href={appHref(filePath(thread, path))}>
+        Current version
+      </a>
+    )
+  } else if (record.isPending) {
+    const percent = read && read.size > 0 ? Math.min(100, Math.round((read.read / read.size) * 100)) : 0
+    foot = (
+      <div className="flex w-full flex-col gap-1.5">
+        <div
+          role="progressbar"
+          aria-label={`${path} read`}
+          aria-valuenow={percent}
+          className="h-1 w-full overflow-hidden rounded-full bg-surface-2"
+        >
+          <div className="h-1 bg-accent" style={{ width: `${percent}%` }} />
+        </div>
+        <span className="flex items-center gap-2">
+          <span aria-hidden="true" className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+          Recording · {sizeOf(read?.read ?? 0)} of {sizeOf(file.size)}
+          <span className="ml-auto">
+            <Button variant="ghost" size="sm" onClick={() => void api.stopRecording(thread, path)}>
+              Stop
+            </Button>
+          </span>
+        </span>
+      </div>
+    )
+  } else if (canRecord) {
+    foot = (
+      <>
+        {record.error && (
+          <span role="alert" className="flex items-start gap-2 text-danger">
+            <Icon name="alert" className="mt-px h-3.5 w-3.5 shrink-0" />
+            Couldn’t record it: {message(record.error)}
+          </span>
+        )}
+        <span className={record.error ? 'ml-auto' : ''}>
+          <Button onClick={() => record.mutate()}>{record.error ? 'Try again' : 'Record this file'}</Button>
+        </span>
+        {!record.error && <span className="ml-auto font-mono text-2xs">silt record {path}</span>}
+      </>
+    )
+  }
+  const sub = pinned ? (
+    'This version can’t be shown or restored.'
+  ) : file.recordable && !hosted() ? (
+    'Silt has its path and size only.'
+  ) : (
+    <>
+      Only {machine ? <b className="font-medium text-fg-1">{machine}</b> : 'the machine with its checkout'} has it. Record it
+      there.
+    </>
+  )
+  return (
+    <div data-testid="unrecorded" className="mt-3 max-w-2xl overflow-hidden rounded-md border border-line">
+      <div className="flex items-start gap-3 bg-elevated px-4 py-3">
+        <Icon name="file" className="mt-0.5 h-4 w-4 shrink-0 text-fg-2" />
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-sm font-medium text-fg-1">Not recorded: {sizeOf(file.size)}, over the record limit</span>
+          <span className="text-xs leading-normal text-fg-2">{sub}</span>
+        </div>
+      </div>
+      {foot && (
+        <div className="flex flex-wrap items-center gap-3 border-t border-line bg-surface-1 px-4 py-2 text-xs text-fg-2">
+          {foot}
+        </div>
+      )}
     </div>
   )
 }

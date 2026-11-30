@@ -125,6 +125,13 @@ Take a thread's files back to how a turn left them; later turns stay in its hist
 - `<THREAD>`: The thread; defaults to the one checked out here
 - `--turn <TURN>`: The turn to go back to, as the thread's page numbers them
 
+## `silt record`
+
+Record a file over the record limit as it is now; its earlier versions stay unrecorded
+
+- `<PATH>`: The file, relative to here
+- `--thread <THREAD>`: The thread; defaults to the one checked out here
+
 ## `silt mr`
 
 Merge requests from forks back to their source threads

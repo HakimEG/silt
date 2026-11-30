@@ -77,8 +77,11 @@ import type {
   PromptAttachment,
   Queued,
   ReplicaDeltas,
+  Recorded,
+  Recording,
   Resumed,
   Reverted,
+  Unrestored,
   SearchResult,
   StartOptions,
   StateChange,
@@ -755,6 +758,13 @@ export const api = {
   setNotification: (setting: KindSetting) =>
     request<KindSetting[]>('PUT', `/api/me/notifications${onServer(askedServer())}`, setting),
   revert: (id: string, turn: number) => request<Reverted>('POST', `${thread(id)}/revert`, { turn }),
+  /** What reverting to `turn` would leave as it is, never having been read then (ADR 0146). */
+  unrestorable: (id: string, turn: number) => request<Unrestored[]>('GET', `${thread(id)}/turns/${turn}/unrestorable`),
+  /** Records a file over the record limit as it is now (ADR 0146). */
+  record: (id: string, path: string) => request<Recorded>('POST', `${thread(id)}/record`, { path }),
+  recording: (id: string, path: string) =>
+    request<Recording | null>('GET', `${thread(id)}/recording?${new URLSearchParams({ path })}`),
+  stopRecording: (id: string, path: string) => request<null>('POST', `${thread(id)}/record/stop`, { path }),
   fork: (id: string, turn?: number) => request<Resumed>('POST', `${thread(id)}/fork`, turn === undefined ? {} : { turn }),
   setVisibility: (id: string, visibility: string) => request<string>('POST', `${thread(id)}/visibility`, { visibility }),
   share: (id: string, user: string, remove: boolean) => request<string>('POST', `${thread(id)}/share`, { user, remove }),

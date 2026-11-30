@@ -137,6 +137,15 @@ enum Command {
         #[arg(long)]
         turn: usize,
     },
+    /// Record a file over the record limit as it is now; its earlier
+    /// versions stay unrecorded
+    Record {
+        /// The file, relative to here
+        path: String,
+        /// The thread; defaults to the one checked out here
+        #[arg(long)]
+        thread: Option<String>,
+    },
     /// Merge requests from forks back to their source threads
     Mr {
         #[command(subcommand)]
@@ -1027,6 +1036,7 @@ fn run() -> Result<(), Exn<CliError>> {
         }
         Command::Pull { thread } => commands::pull(thread),
         Command::Revert { thread, turn } => commands::revert(thread, turn),
+        Command::Record { path, thread } => commands::record(thread, path),
         Command::Mr { command } => match command {
             MrCommand::Create { thread, title, summary } => commands::mr_create(thread, title, summary),
             MrCommand::List { thread } => commands::mr_list(thread),

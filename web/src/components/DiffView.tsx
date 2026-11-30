@@ -1,9 +1,10 @@
 import { type ReactNode, createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { CommentView } from '../api'
-import { type CodeLine, type DiffFile, type Hunk, LARGE_DIFF, diffSize, parseFiles, splitRows } from '../diffParse'
+import { type CodeLine, type DiffFile, type Hunk, LARGE_DIFF, badgeOf, diffSize, parseFiles, splitRows } from '../diffParse'
 import { type Token, languageOf, useHighlighted } from '../highlight'
 import { appHref, filePath } from '../permalink'
 import { message } from '../query'
+import { hosted } from '../served'
 import { type Draft, type Lines, type ReviewState, type Side, linesOf, quoteOf, sideOf } from '../review'
 import { useTextSettings } from '../text'
 import { Button, Counts, DiffBlock, Icon, Textarea, cx } from '../ui'
@@ -739,7 +740,11 @@ export function DiffView({
             }
             actions={
               <>
-                <Counts added={file.added} removed={file.removed} binary={file.binary && binaryKind(file.path)} />
+                <Counts
+                  added={file.added}
+                  removed={file.removed}
+                  binary={badgeOf(file.binary && binaryKind(file.path), file.unrecorded)}
+                />
                 {viewFiles && (
                   <a
                     aria-label="view file"
@@ -786,6 +791,19 @@ export function DiffView({
                 )}
               </div>
             </div>
+            {file.unrecorded && (
+              <p className="flex items-start gap-2 border-t border-line px-3 py-2 text-xs text-fg-2">
+                <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0">
+                  Over the record limit.{' '}
+                  {viewFiles && !hosted() && file.note !== 'deleted' && (
+                    <a className="text-accent-fg hover:text-fg-1" href={appHref(filePath(viewFiles, file.path))}>
+                      Record this file
+                    </a>
+                  )}
+                </span>
+              </p>
+            )}
           </DiffBlock>
         ))}
       </div>

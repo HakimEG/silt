@@ -358,7 +358,15 @@ function Review({ thread, summary }: { thread: string; summary: ThreadSummary })
                     {count > 0 ? `${count} ${count === 1 ? 'line' : 'lines'} new since you saw it` : 'changed since you saw it'}
                   </span>
                 ) : undefined
-              return { path: file.path, added: file.added, removed: file.removed, binary: file.binary, seen, note }
+              return {
+                path: file.path,
+                added: file.added,
+                removed: file.removed,
+                binary: file.binary,
+                unrecorded: file.unrecorded,
+                seen,
+                note,
+              }
             })}
             onSeen={head ? markSeen : undefined}
             hint="A file you marked seen comes back, half-ticked, when the agent changes it again."

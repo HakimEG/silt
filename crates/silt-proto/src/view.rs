@@ -378,6 +378,9 @@ pub struct BinaryConflict {
     /// The side the merge kept, once the request is merged.
     #[serde(default)]
     pub kept: Option<MrSide>,
+    /// Neither side was read, being over the record limit (ADR 0146).
+    #[serde(default)]
+    pub unrecorded: bool,
 }
 
 /// Which side of a merge request a conflicting file keeps.
@@ -1261,6 +1264,47 @@ pub struct DiffStat {
     /// How long its part of the diff is, in bytes.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub size: u64,
+    /// Its sizes when it's over the record limit on either side, never read
+    /// (ADR 0146); `binary` too then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrecorded: Option<UnrecordedSizes>,
+}
+
+/// A diffed file's sizes, on the sides where it's unrecorded: over the
+/// record limit, kept by path and size (ADR 0146).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UnrecordedSizes {
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub old: Option<u64>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub new: Option<u64>,
+}
+
+impl UnrecordedSizes {
+    /// As a diff and the web UI say it: `2.41 GB`, or `1.20 GB → 1.31 GB`.
+    pub fn shown(self) -> String {
+        match (self.old, self.new) {
+            (Some(old), Some(new)) => format!("{} → {}", size_of(old), size_of(new)),
+            (Some(size), None) | (None, Some(size)) => size_of(size),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+/// A size as the web UI's `sizeOf` writes it.
+pub fn size_of(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * 1024;
+    const GB: u64 = MB * 1024;
+    #[expect(clippy::cast_precision_loss, reason = "shown to two decimals")]
+    let scaled = |unit: u64| bytes as f64 / unit as f64;
+    match bytes {
+        _ if bytes < KB => format!("{bytes} B"),
+        _ if bytes < MB => format!("{} KB", scaled(KB).round()),
+        _ if bytes < GB => format!("{:.1} MB", scaled(MB)),
+        _ => format!("{:.2} GB", scaled(GB)),
+    }
 }
 
 /// The turns that last wrote a file's lines, as a diff's new side numbers
@@ -1334,6 +1378,67 @@ pub struct FileAt {
     /// A binary file that's an image or a video, read by its blob (ADR 0121).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<FileMedia>,
+    /// A file over the record limit, never read (ADR 0146).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrecorded: Option<UnrecordedFile>,
+}
+
+/// A permalink's file that's over the record limit: Silt has its path and
+/// size only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UnrecordedFile {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size: u64,
+    /// The machine answering can record it: it has the thread's checkout,
+    /// and the version shown is the thread's current one.
+    pub recordable: bool,
+}
+
+/// A file revert or a fork couldn't write as the turn left it, left as it
+/// is on disk: the rest are written all the same (ADR 0146).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Unrestored {
+    pub path: String,
+    /// Its size, when known.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub size: Option<u64>,
+    pub why: Unrestorable,
+}
+
+/// Why a file's content as a turn left it can't be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Unrestorable {
+    /// Over the record limit then: never read.
+    Unrecorded,
+    /// Its content isn't on this machine, and couldn't be fetched.
+    Missing,
+}
+
+/// How far recording a file over the record limit has read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Recording {
+    pub path: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub read: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size: u64,
+}
+
+/// A file recorded on request, over the record limit (ADR 0146).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Recorded {
+    pub thread: String,
+    pub path: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size: u64,
+    /// Recorded as text, rather than whole.
+    pub text: bool,
 }
 
 /// A file page's image or video (ADR 0121).
@@ -1665,5 +1770,20 @@ mod waiting_tests {
             }),
             Waiting::Refused { reason: "over 2 GiB".into() }
         );
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_said_as_the_web_ui_says_them() {
+        assert_eq!(size_of(512), "512 B");
+        assert_eq!(size_of(18_000), "18 KB");
+        assert_eq!(size_of(3 << 20), "3.0 MB");
+        assert_eq!(size_of(2_587_885_568), "2.41 GB");
+        let changed = UnrecordedSizes { old: Some(1_288_490_189), new: Some(1_406_669_210) };
+        assert_eq!(changed.shown(), "1.20 GB → 1.31 GB");
     }
 }

@@ -10,7 +10,7 @@ use silt_types::{DeltaId, FamilyId, Frontier, GitOid, ThreadId};
 use similar::TextDiff;
 
 use crate::core::{Core, CoreError, RepoBases, based_chars, touched_inode};
-use silt_proto::view::{DiffStat, FileAt, SharedEdits};
+use silt_proto::view::{DiffStat, FileAt, SharedEdits, UnrecordedFile};
 
 use crate::homes::Home;
 
@@ -501,6 +501,10 @@ impl Core {
                 binary,
                 old_blob: None,
                 new_blob: blob_of(view.as_ref()),
+                old_unrecorded: None,
+                new_unrecorded: unread(view.as_ref(), || {
+                    inode.and_then(|inode| family.content_source_where(inode, |id| head.contains(id)))
+                }),
             });
         }
         Ok(page_of(changes, only.files))
@@ -518,7 +522,7 @@ impl Core {
             None => family.thread_head(thread),
         };
         let missing = || CoreError::Invalid(format!("the thread had no {} at that version", query.path));
-        let mut media = None;
+        let (mut media, mut unrecorded) = (None, None);
         let text = match family.file_in_thread_at(thread, &query.path, &at).ok_or_else(missing)? {
             FileView::Text(text) => Some(text),
             view @ (FileView::GitText(_) | FileView::TextBlob(_)) => {
@@ -532,7 +536,10 @@ impl Core {
                 Some(found.ok_or_else(|| CoreError::Invalid(format!("this machine lacks the {base}")))?)
             }
             // Never read, so there's nothing to show (ADR 0146).
-            FileView::Unrecorded { .. } => None,
+            FileView::Unrecorded { size } => {
+                unrecorded = Some(UnrecordedFile { size, recordable: self.recordable(thread, &query.path, &at) });
+                None
+            }
             FileView::Blob(hash) => {
                 // An image or a video plays on the page, by its blob (ADR 0121).
                 media = self.file_media(hash, &query.path);
@@ -542,7 +549,21 @@ impl Core {
                 None
             }
         };
-        Ok(FileAt { path: query.path.clone(), at: at.to_string(), text, media })
+        Ok(FileAt { path: query.path.clone(), at: at.to_string(), text, media, unrecorded })
+    }
+
+    /// Whether this machine can record the unrecorded file at `path` as `at`
+    /// has it: it holds the thread's checkout, and the file hasn't changed
+    /// since `at` (ADR 0146).
+    fn recordable(&self, thread: ThreadId, path: &str, at: &Frontier) -> bool {
+        let family = &self.families()[&self.threads[&thread].family];
+        let has_checkout = self.checkouts.values().any(|checkout| checkout.record.thread == thread);
+        let (then, now) = (family.graph().version_vector(at), family.graph().version_vector(&family.thread_head(thread)));
+        let source = |vv: &VersionVector| {
+            let inode = *family.tree().at(|id| vv.contains(id)).paths().get(path)?;
+            Some((inode, family.content_source_where(inode, |id| vv.contains(id))?))
+        };
+        has_checkout && source(&then).is_some_and(|then| Some(then) == source(&now))
     }
 
     /// What a binary file is when it's an image or a video: by its first
@@ -599,6 +620,7 @@ impl Core {
             Some(_) => family.file_where(inode, |id| seen(vv, id)),
             None => family.file_at(inode, vv),
         };
+        let source_at = |inode: InodeId, vv: &VersionVector| family.content_source_where(inode, |id| seen(vv, id));
         let files_at = |vv: &VersionVector| -> BTreeMap<InodeId, String> {
             let tree = family.tree().at(|id| seen(vv, id));
             tree.paths()
@@ -625,7 +647,10 @@ impl Core {
             let (old_path, new_path) = (before_files.get(&inode).cloned(), after_files.get(&inode).cloned());
             let old = old_path.as_ref().and_then(|_| file_at(inode, before));
             let new = new_path.as_ref().and_then(|_| file_at(inode, after));
-            if old == new && old_path == new_path {
+            // Two versions never read are told apart by the deltas that set them (ADR 0146).
+            let unread_changed = matches!(old, Some(FileView::Unrecorded { .. }))
+                && source_at(inode, before) != source_at(inode, after);
+            if old == new && old_path == new_path && !unread_changed {
                 continue;
             }
             if !(old_path.as_deref().is_some_and(|path| only.has(path)) || new_path.as_deref().is_some_and(|path| only.has(path)))
@@ -646,6 +671,8 @@ impl Core {
                 binary: [&old, &new].iter().any(|view| matches!(view, Some(FileView::Blob(_) | FileView::Unrecorded { .. }))),
                 old_blob: blob_of(old.as_ref()),
                 new_blob: blob_of(new.as_ref()),
+                old_unrecorded: unread(old.as_ref(), || source_at(inode, before)),
+                new_unrecorded: unread(new.as_ref(), || source_at(inode, after)),
                 old_text: text_of(&old),
                 new_text: text_of(&new),
                 old_path,
@@ -997,6 +1024,34 @@ pub(crate) struct FileChange {
     /// The blob each side's content is, when it's stored whole.
     pub(crate) old_blob: Option<silt_types::BlobHash>,
     pub(crate) new_blob: Option<silt_types::BlobHash>,
+    /// Each side, when it's over the record limit and never read (ADR 0146).
+    pub(crate) old_unrecorded: Option<Unread>,
+    pub(crate) new_unrecorded: Option<Unread>,
+}
+
+/// A side of a change that's over the record limit: its size, and the delta
+/// that set it, which tells two such contents apart (ADR 0146).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unread {
+    pub(crate) size: u64,
+    pub(crate) source: Option<DeltaId>,
+}
+
+impl FileChange {
+    /// Its sizes on the sides where it's unrecorded.
+    pub(crate) fn unrecorded(&self) -> Option<silt_proto::view::UnrecordedSizes> {
+        (self.old_unrecorded.is_some() || self.new_unrecorded.is_some()).then(|| silt_proto::view::UnrecordedSizes {
+            old: self.old_unrecorded.map(|side| side.size),
+            new: self.new_unrecorded.map(|side| side.size),
+        })
+    }
+}
+
+fn unread(view: Option<&FileView>, source: impl FnOnce() -> Option<DeltaId>) -> Option<Unread> {
+    match view {
+        Some(FileView::Unrecorded { size }) => Some(Unread { size: *size, source: source() }),
+        _ => None,
+    }
 }
 
 fn blob_of(view: Option<&FileView>) -> Option<silt_types::BlobHash> {
@@ -1048,6 +1103,7 @@ fn diff_stat(change: &FileChange) -> DiffStat {
         removed,
         binary: change.binary,
         size: rendered.len() as u64,
+        unrecorded: change.unrecorded(),
     }
 }
 
@@ -1073,7 +1129,10 @@ pub(crate) fn render_diff(changes: &[FileChange]) -> String {
         }
         let old_name = change.old_path.as_ref().map_or_else(|| "/dev/null".to_owned(), |path| format!("a/{path}"));
         let new_name = change.new_path.as_ref().map_or_else(|| "/dev/null".to_owned(), |path| format!("b/{path}"));
-        if change.binary {
+        if let Some(sizes) = change.unrecorded() {
+            let named = if change.new_path.is_some() { new_name } else { old_name };
+            out.push_str(&format!("Unrecorded file {named}: {}\n", sizes.shown()));
+        } else if change.binary {
             out.push_str(&format!("Binary files {old_name} and {new_name} differ\n"));
         } else if change.old_text != change.new_text {
             let diff = TextDiff::from_lines(&change.old_text, &change.new_text);
@@ -1284,6 +1343,8 @@ mod tests {
             binary: true,
             old_blob: Some(silt_types::BlobHash([1; 32])),
             new_blob: Some(silt_types::BlobHash([2; 32])),
+            old_unrecorded: None,
+            new_unrecorded: None,
         };
         assert_eq!(render_diff(&[change]), "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n");
     }
@@ -1327,10 +1388,20 @@ mod tests {
         let shown: Vec<(&str, &str, bool)> =
             changes.iter().map(|change| (change.path(), change.new_text.as_str(), change.binary)).collect();
         assert_eq!(shown, [("game.pak", "", true), ("notes.txt", "one\ntwo\n", false)]);
+        let sizes = silt_proto::view::UnrecordedSizes { old: None, new: Some(1 << 40) };
+        assert_eq!(changes[0].unrecorded(), Some(sizes));
+        assert_eq!(diff_stat(&changes[0]).unrecorded, Some(sizes));
+        assert!(
+            render_diff(&changes[..1]).ends_with("Unrecorded file b/game.pak: 1024.00 GB\n"),
+            "{}",
+            render_diff(&changes[..1])
+        );
 
         let link = |path: &str| silt_proto::view::FileQuery { path: path.into(), at: Some(head.to_string()) };
         assert_eq!(core.file_for_link(thread, &link("notes.txt")).expect("a file").text.as_deref(), Some("one\ntwo\n"));
         let unrecorded = core.file_for_link(thread, &link("game.pak")).expect("a file");
         assert_eq!((unrecorded.text, unrecorded.media), (None, None));
+        // No checkout of the thread here, so it can't be recorded here.
+        assert_eq!(unrecorded.unrecorded, Some(UnrecordedFile { size: 1 << 40, recordable: false }));
     }
 }

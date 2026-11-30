@@ -359,6 +359,10 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/resume", post(resume))
         .route("/api/threads/{id}/pull", post(pull))
         .route("/api/threads/{id}/revert", post(revert))
+        .route("/api/threads/{id}/turns/{turn}/unrestorable", get(unrestorable))
+        .route("/api/threads/{id}/record", post(record))
+        .route("/api/threads/{id}/recording", get(recording))
+        .route("/api/threads/{id}/record/stop", post(stop_recording))
         .route("/api/threads/{id}/mrs", post(mr_create))
         .route("/api/threads/{id}/visibility", post(visibility))
         .route("/api/threads/{id}/share", post(share))
@@ -2732,6 +2736,22 @@ struct RevertBody {
 
 async fn revert(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<RevertBody>) -> HttpResponse {
     ask(&web, Request::Revert { thread: Some(thread), cwd: PathBuf::new(), turn: body.turn }).await
+}
+
+async fn unrestorable(State(web): State<Web>, Path((thread, turn)): Path<(String, usize)>) -> HttpResponse {
+    ask(&web, Request::Unrestorable { thread: Some(thread), cwd: PathBuf::new(), turn }).await
+}
+
+async fn record(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<PathQuery>) -> HttpResponse {
+    ask(&web, Request::Record { thread: Some(thread), cwd: PathBuf::new(), path: body.path }).await
+}
+
+async fn recording(State(web): State<Web>, Path(thread): Path<String>, Query(query): Query<PathQuery>) -> HttpResponse {
+    ask(&web, Request::Recording { thread, path: query.path }).await
+}
+
+async fn stop_recording(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<PathQuery>) -> HttpResponse {
+    ask(&web, Request::StopRecording { thread, path: body.path }).await
 }
 
 #[derive(Deserialize, Default)]

@@ -192,3 +192,49 @@ fn walkdir(dir: &std::path::Path) -> u64 {
         })
         .sum()
 }
+
+/// `len` bytes that aren't text, different for each `seed`.
+fn binary(len: usize, seed: u8) -> Vec<u8> {
+    (0..len).map(|at| (at as u8).wrapping_mul(31).wrapping_add(seed) | 0x80).collect()
+}
+
+#[test]
+fn reverts_and_forks_go_on_past_an_unrecorded_file_a_fork_copies_one_unchanged_and_it_records_on_request() {
+    let world = world();
+    let laptop = &world.laptop;
+    laptop.stdout(&["workspace", "record-limit", "--set", "1"]);
+    let size = 2 << 20;
+    let file = laptop.repo.join("levels.pak");
+    fs::write(&file, binary(size, 1)).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    assert_eq!(content_of(laptop, &thread, "levels.pak"), Some(Content::Unrecorded { size: size as u64 }));
+
+    // A change is taken in at the next prompt, so the one after turn 2's
+    // starts belongs to turn 2.
+    laptop.next_turn();
+    fs::write(&file, binary(size, 2)).expect("write");
+    laptop.next_turn();
+    assert!(eventually(|| content_changes(laptop, &thread, "levels.pak") == 1), "{}", laptop.daemon_log());
+
+    // A fork as the thread is now has it as it is on disk.
+    let forked = laptop.silt(&["fork", &thread]);
+    let checkout = checkout_from(&forked.stderr);
+    assert_eq!(fs::read(checkout.join("levels.pak")).expect("copied"), binary(size, 2));
+    assert!(!String::from_utf8_lossy(&forked.stdout).contains("not recorded"));
+
+    // As turn 1 left it, it was never read: forks and reverts name it and go on.
+    let forked = laptop.silt(&["fork", &thread, "--turn", "1"]);
+    let said = String::from_utf8_lossy(&forked.stdout);
+    assert!(said.contains("not recorded, so not in the fork:\n  levels.pak (2.0 MB)"), "{said}");
+    assert!(!checkout_from(&forked.stderr).join("levels.pak").exists());
+    let reverted = laptop.stdout(&["revert", "--turn", "1"]);
+    assert!(reverted.contains("not recorded, left as is:\n  levels.pak (2.0 MB)"), "{reverted}");
+    assert_eq!(fs::read(&file).expect("reads"), binary(size, 2), "left as it is");
+
+    let recorded = laptop.stdout(&["record", "levels.pak"]);
+    assert!(recorded.contains("recorded levels.pak (2.0 MB)"), "{recorded}");
+    assert!(matches!(content_of(laptop, &thread, "levels.pak"), Some(Content::Blob(_))));
+    let again = laptop.run(&["record", "levels.pak"]);
+    assert!(String::from_utf8_lossy(&again.stderr).contains("recorded already"));
+}

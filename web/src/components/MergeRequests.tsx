@@ -15,7 +15,7 @@ import {
 } from '../api'
 import { useTopic } from '../bus'
 import { useHideGit, useHideOthers } from '../hideGit'
-import { bytes, parseFiles } from '../diffParse'
+import { badgeOf, bytes, parseFiles } from '../diffParse'
 import { WIDE, useMedia } from '../media'
 import { useNow } from '../now'
 import { keys, message } from '../query'
@@ -343,7 +343,7 @@ function BinaryConflicts({
           <span className="min-w-0 truncate font-mono text-2xs" title={file.path}>
             {file.path}
           </span>
-          <span className="text-fg-2">binary, changed on both sides</span>
+          <span className="text-fg-2">{file.unrecorded ? 'not recorded' : 'binary'}, changed on both sides</span>
           {file.kept ? (
             <span className="ml-auto text-fg-2">
               kept the {SIDE[file.kept]},{' '}
@@ -633,7 +633,7 @@ function PhoneFiles({
             />
           </span>
         </span>
-        {stats && <Counts added={stats.added} removed={stats.removed} binary={stats.binary} />}
+        {stats && <Counts added={stats.added} removed={stats.removed} binary={badgeOf(stats.binary, stats.unrecorded)} />}
         {onSeen && (
           <label className="flex min-h-11 items-center gap-1.5 text-xs">
             <input
