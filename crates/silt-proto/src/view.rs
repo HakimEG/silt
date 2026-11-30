@@ -1639,6 +1639,149 @@ pub fn waiting_listing(mut files: Vec<WaitingFile>) -> Vec<WaitingFile> {
     files
 }
 
+/// A file of the thread held back on a machine until Hand off (ADR 0146).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HeldFile {
+    pub path: String,
+    /// Its size, once known.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub size: Option<u64>,
+}
+
+/// The thread's files that only one machine has: "3 files, 76 GB, only on
+/// desktop".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct OnlyOn {
+    /// The machine, by its name, when known.
+    pub device: Option<String>,
+    /// It's the machine answering.
+    pub here: bool,
+    pub files: Vec<HeldFile>,
+    /// What the files whose size is known come to.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size: u64,
+    /// The machine is uploading some of them now.
+    pub handing_off: bool,
+}
+
+impl OnlyOn {
+    pub fn new(device: Option<String>, here: bool, mut files: Vec<HeldFile>) -> Self {
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files.dedup_by(|a, b| a.path == b.path);
+        let size = files.iter().filter_map(|file| file.size).sum();
+        Self { device, here, files, size, handing_off: false }
+    }
+}
+
+/// Where one file of a Hand off is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HandoffFileState {
+    /// Waits its turn.
+    Next,
+    /// Uploading now.
+    Moving,
+    /// The server has it.
+    Done,
+    /// The server won't keep it.
+    Refused { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HandoffFile {
+    pub path: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size: u64,
+    /// How much of it the server has.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub sent: u64,
+    pub state: HandoffFileState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffState {
+    Uploading,
+    /// Stopped by the person, or by an error; Hand off again goes on from
+    /// what the server has.
+    Stopped,
+    Done,
+}
+
+/// This machine's latest Hand off of the thread: what it sends, how far it
+/// got, and what wasn't kept (ADR 0146). Only a daemon has one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HandoffRun {
+    pub state: HandoffState,
+    /// Why it stopped, when an error stopped it.
+    pub error: Option<String>,
+    pub files: Vec<HandoffFile>,
+    /// Files whose held-back version changed or went before it was
+    /// uploaded, so no one has that version.
+    pub not_kept: Vec<String>,
+    /// When it finished or stopped, in ms since the epoch.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub ended_ms: Option<i64>,
+}
+
+impl HandoffRun {
+    /// How much the server has, of how much in all.
+    pub fn progress(&self) -> (u64, u64) {
+        self.files.iter().fold((0, 0), |(sent, size), file| (sent + file.sent, size + file.size))
+    }
+}
+
+/// The thread's Handoff section: what's only on which machine, and this
+/// machine's Hand off. Both serving modes answer with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HandoffView {
+    /// The answering machine's own held-back files first, then each other
+    /// machine's.
+    pub only_on: Vec<OnlyOn>,
+    pub run: Option<HandoffRun>,
+}
+
+/// The Handoff section from the machine's own held-back files, when it's a
+/// machine, and the files waiting for content that another machine holds.
+pub fn handoff_view(here: Option<OnlyOn>, waiting: &[WaitingFile], run: Option<HandoffRun>) -> HandoffView {
+    let mut elsewhere: Vec<(Option<String>, Vec<HeldFile>, bool)> = Vec::new();
+    for file in waiting {
+        let (from, moving) = match &file.why {
+            Waiting::NotUploaded { from } => (from.clone(), false),
+            Waiting::Uploading { from } => (from.clone(), true),
+            Waiting::Refused { .. } => (None, false),
+            _ => continue,
+        };
+        // A refused file is still on the machine that named it, which the
+        // reason doesn't carry; it counts with that machine's when there's one.
+        let held = HeldFile { path: file.path.clone(), size: file.size };
+        match elsewhere.iter_mut().find(|(device, ..)| *device == from) {
+            Some((_, files, handing_off)) => {
+                files.push(held);
+                *handing_off |= moving;
+            }
+            None => elsewhere.push((from, vec![held], moving)),
+        }
+    }
+    if elsewhere.len() > 1
+        && let Some(at) = elsewhere.iter().position(|(device, ..)| device.is_none())
+    {
+        let (_, refused, _) = elsewhere.remove(at);
+        elsewhere[0].1.extend(refused);
+    }
+    elsewhere.sort_by(|a, b| a.0.cmp(&b.0));
+    let others =
+        elsewhere.into_iter().map(|(device, files, handing_off)| OnlyOn { handing_off, ..OnlyOn::new(device, false, files) });
+    HandoffView { only_on: here.into_iter().chain(others).collect(), run }
+}
+
 #[cfg(test)]
 mod waiting_tests {
     use super::*;
@@ -1665,5 +1808,29 @@ mod waiting_tests {
             }),
             Waiting::Refused { reason: "over 2 GiB".into() }
         );
+    }
+
+    #[test]
+    fn the_handoff_view_groups_what_other_machines_hold() {
+        let file = |path: &str, size, why| WaitingFile { path: path.into(), text: false, size, received: 0, why };
+        let desktop = Some("desktop".to_owned());
+        let waiting = [
+            file("b.mov", Some(30), Waiting::NotUploaded { from: desktop.clone() }),
+            file("a.uasset", Some(50), Waiting::Uploading { from: desktop.clone() }),
+            file("c.psd", None, Waiting::Refused { reason: "over 32 GB".into() }),
+            file("d.bin", Some(9), Waiting::Arriving),
+            file("e.bin", Some(9), Waiting::NotKept { from: desktop.clone() }),
+        ];
+        let view = handoff_view(None, &waiting, None);
+        let paths: Vec<&str> = view.only_on[0].files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(view.only_on.len(), 1, "{view:?}");
+        assert_eq!(view.only_on[0].device, desktop);
+        assert_eq!(paths, ["a.uasset", "b.mov", "c.psd"], "what has arrived or is gone isn't only on desktop");
+        assert_eq!(view.only_on[0].size, 80, "a size not known yet adds nothing");
+        assert!(view.only_on[0].handing_off, "a.uasset is uploading");
+
+        let here = OnlyOn::new(Some("laptop".into()), true, vec![HeldFile { path: "x.bin".into(), size: Some(10) }]);
+        let view = handoff_view(Some(here), &[], None);
+        assert!(view.only_on[0].here, "this machine's own come first");
     }
 }

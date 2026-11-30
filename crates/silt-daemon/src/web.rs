@@ -188,6 +188,8 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/unwritten", get(unwritten))
         .route("/api/threads/{id}/commits", get(commits))
         .route("/api/threads/{id}/waiting", get(waiting))
+        .route("/api/threads/{id}/handoff", get(handoff).post(hand_off))
+        .route("/api/threads/{id}/handoff/stop", post(stop_handoff))
         .route("/api/graph", get(graph))
         .route("/api/threads/{id}/diff", get(diff))
         .route("/api/threads/{id}/diff/stats", get(diff_stats))
@@ -829,6 +831,18 @@ async fn unwritten(State(web): State<Web>, Path(thread): Path<String>) -> HttpRe
 
 async fn waiting(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
     ask(&web, Request::Waiting { thread }).await
+}
+
+async fn handoff(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::Handoff { thread }).await
+}
+
+async fn hand_off(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::HandOff { thread }).await
+}
+
+async fn stop_handoff(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::StopHandoff { thread }).await
 }
 
 async fn commits(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {

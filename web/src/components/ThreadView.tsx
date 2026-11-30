@@ -92,6 +92,8 @@ import { CopyLink } from './CopyLink'
 import { DiffPanel } from './DiffPanel'
 import { DiffView } from './DiffView'
 import { FilesByStats } from './StatDiff'
+import { HandoffBody, OnlyHereNote } from './Handoff'
+import { useHandoffRows } from '../handoff'
 import { Markdown } from './Markdown'
 import { Mock } from './Mock'
 import { mocksOn } from '../mocks'
@@ -1655,6 +1657,7 @@ function Details({
   const now = useNow()
   const status = useQuery({ queryKey: keys.status, queryFn: api.status, enabled: !hosted() })
   const device = status.data?.servers?.[0]?.name ?? 'this machine'
+  const handoffRows = useHandoffRows(thread)
   const related = summary && (summary.forked_from || threads.some((other) => other.forked_from === summary.id))
   const liveOn =
     summary?.location === 'moved'
@@ -1670,6 +1673,7 @@ function Details({
         <KeyValue
           rows={[
             ['Live on', liveOn],
+            ...handoffRows,
             // Rows with nothing to say yet are left out rather than shown blank.
             ...(mocksOn
               ? ([
@@ -1699,6 +1703,7 @@ function Details({
               : []),
           ]}
         />
+        <HandoffBody thread={thread} />
         <p className="text-xs leading-normal text-fg-2">
           Picking it up on another machine moves the agent session there. This one stops writing.
         </p>
@@ -2448,6 +2453,7 @@ function ThreadBody({
                                   <div className="px-4 py-4">
                                     <Unwritten thread={thread} />
                                     <WaitingNote thread={thread} onShow={() => setTab('details')} />
+                                    <OnlyHereNote thread={thread} onShow={() => setTab('details')} />
                                     <DiffPanel
                                       thread={thread}
                                       onCommented={reloadComments}

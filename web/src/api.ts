@@ -103,6 +103,7 @@ import type {
   LanView,
   BlobState,
   WaitingFile,
+  HandoffView,
 } from './api.generated'
 
 /** Who views a thread's pages: their id in page data, their level, and the names of the people the thread knows. */
@@ -502,6 +503,9 @@ export const api = {
   /** The thread's files this machine's checkouts don't write (ADR 0045); a daemon's only. */
   unwritten: (id: string) => request<string[]>('GET', `${thread(id)}/unwritten`),
   waiting: (id: string) => request<WaitingFile[]>('GET', `${thread(id)}/waiting`),
+  handoff: (id: string) => request<HandoffView>('GET', `${thread(id)}/handoff`),
+  handOff: (id: string) => request<HandoffView>('POST', `${thread(id)}/handoff`),
+  stopHandoff: (id: string) => request<HandoffView>('POST', `${thread(id)}/handoff/stop`),
   fileAt: (id: string, path: string, at?: string) =>
     request<FileAt>('GET', `${thread(id)}/files/at?path=${encodeURIComponent(path)}${at ? `&at=${encodeURIComponent(at)}` : ''}`),
   graph: (query: GraphQuery) => {
