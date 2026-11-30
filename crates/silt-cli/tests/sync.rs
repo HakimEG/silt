@@ -333,11 +333,7 @@ fn files_the_server_has_are_evicted_over_budget_and_come_back_when_read() {
     // A fork's checkout fetches what it writes again.
     let forked = laptop.silt(&["fork", &thread]);
     let checkout = checkout_from(&forked.stderr);
-    assert!(
-        eventually(|| fs::read(checkout.join("texture.png")).is_ok_and(|bytes| bytes == second)),
-        "{}",
-        laptop.daemon_log()
-    );
+    assert!(eventually(|| fs::read(checkout.join("texture.png")).is_ok_and(|bytes| bytes == second)), "{}", laptop.daemon_log());
     assert!(kept_as_file(laptop, &second), "kept again once fetched");
     // As is a revert's.
     let reverted = laptop.stdout(&["revert", &thread, "--turn", "1"]);

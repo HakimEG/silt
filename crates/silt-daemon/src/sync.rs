@@ -1180,7 +1180,9 @@ async fn upload_blobs(
     let mut on_server = Vec::new();
     for hash in blobs {
         if uploaded.lock().expect("lock").contains(&hash) {
-            on_server.push(hash);
+            if store.blobs().refused(hash).is_none() {
+                on_server.push(hash);
+            }
             continue;
         }
         let Ok(blob) = store.blobs().open(hash) else {

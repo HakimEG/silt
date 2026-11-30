@@ -459,11 +459,8 @@ pub(crate) async fn evict_blobs(store: &silt_store::Store, evicting: Evicting) -
     keep.extend(blobs.refused_blobs()?);
     keep.extend(blobs.held_uploads()?.into_iter().map(|(hash, _)| hash).filter(|hash| !droppable.contains_key(hash)));
     keep.extend(store.parked_writes().await?.into_iter().map(|write| write.blob));
-    let candidates: HashSet<BlobHash> = files
-        .iter()
-        .filter(|file| file.used < unused_since && !keep.contains(&file.hash))
-        .map(|file| file.hash)
-        .collect();
+    let candidates: HashSet<BlobHash> =
+        files.iter().filter(|file| file.used < unused_since && !keep.contains(&file.hash)).map(|file| file.hash).collect();
     if candidates.is_empty() {
         return Ok(Evicted::default());
     }
@@ -890,7 +887,10 @@ mod tests {
         blobs.hold_upload(hashes[4], &FAMILY.to_string()).await.expect("holds");
         blobs.note_refused(hashes[5], "too large").await.expect("notes");
         let checkout = store.add_checkout(THREAD, data.path(), ActorId(2), true, 1).await.expect("checkout");
-        store.park_write(checkout.id, silt_types::DeltaId { actor: ActorId(2), lamport: silt_types::Lamport(1) }, hashes[7], false).await.expect("parks");
+        store
+            .park_write(checkout.id, silt_types::DeltaId { actor: ActorId(2), lamport: silt_types::Lamport(1) }, hashes[7], false)
+            .await
+            .expect("parks");
         // Named by a family elsewhere whose server never had it.
         let other = silt_types::FamilyId(0x77);
         let record = ThreadRecord { id: ThreadId(0x77), family: other, ..store.threads().await.expect("threads")[0].clone() };

@@ -57,8 +57,7 @@ impl Store {
         for family in self.families().await? {
             let stored = self.stored_deltas(family).await?;
             let among = std::sync::Arc::clone(&candidates);
-            let found =
-                tokio::task::spawn_blocking(move || stored.naming(&among)).await.map_err(std::io::Error::other)??;
+            let found = tokio::task::spawn_blocking(move || stored.naming(&among)).await.map_err(std::io::Error::other)??;
             for (hash, only_as_file) in found {
                 let named = naming.entry(hash).or_insert_with(|| Naming { only_as_file: true, ..Naming::default() });
                 named.families.insert(family);
@@ -103,7 +102,6 @@ impl StoredDeltas {
         }
         Ok(found)
     }
-
 
     /// Those of `candidates` these deltas name, the whole of each chunk read.
     fn named_among(&self, candidates: &HashSet<BlobHash>) -> Result<HashSet<BlobHash>, StoreError> {

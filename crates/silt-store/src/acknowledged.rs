@@ -47,8 +47,8 @@ impl Acknowledgements {
         self.writer.with(|connection| {
             let transaction = connection.transaction()?;
             {
-                let mut insert = transaction
-                    .prepare_cached("INSERT OR IGNORE INTO acknowledged_blobs (hash, family_id) VALUES (?1, ?2)")?;
+                let mut insert =
+                    transaction.prepare_cached("INSERT OR IGNORE INTO acknowledged_blobs (hash, family_id) VALUES (?1, ?2)")?;
                 for hash in hashes {
                     insert.execute(rusqlite::params![hash.0.as_slice(), family.as_slice()])?;
                 }
