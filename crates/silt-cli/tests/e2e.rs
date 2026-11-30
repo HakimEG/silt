@@ -276,6 +276,52 @@ fn hooks_capturing_in_their_own_process_record_what_the_daemon_would() {
     assert!(env.stdout(&["diff", &thread, "--turn", "1"]).contains("+fn farewell() {}"));
 }
 
+/// The largest file under `dir`, in its subfolders too.
+fn largest_file(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let meta = entry.metadata().expect("stat");
+            if meta.is_dir() { largest_file(&entry.path()) } else { meta.len() }
+        })
+        .max()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_large_binary_captured_without_a_daemon_is_adopted_not_copied() {
+    let env = Env::new();
+    // Over 8 MiB, and noise, as media is.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let bytes: Vec<u8> = (0..(9 << 20) / 8)
+        .flat_map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()
+        })
+        .collect();
+    fs::write(env.repo.join("model.bin"), &bytes).expect("writes");
+    let ran = env.run_with(&["claude"], &[("SILT_DAEMONLESS_CAPTURE", "1")]);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let thread = env.thread();
+    assert!(eventually(|| env.stdout(&["show", &thread]).contains("Done: farewell added.")));
+    if silt_os::clones_between(&env.repo, &env.silt_home) {
+        // Cloned instead, which costs no blocks either (ADR 0146).
+        return;
+    }
+    assert!(largest_file(&env.silt_home.join("blobs")) < 1 << 20, "no copy in blobs/");
+    let database = rusqlite::Connection::open(env.silt_home.join("silt.sqlite")).expect("opens");
+    let adopted: Vec<(String, i64)> = database
+        .prepare("SELECT path, size FROM adopted_blobs")
+        .and_then(|mut rows| rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+        .expect("reads");
+    assert_eq!(adopted.len(), 1, "{adopted:?}");
+    assert!(adopted[0].0.ends_with("model.bin") && adopted[0].1 == bytes.len() as i64, "{adopted:?}");
+}
+
 #[test]
 fn the_web_ui_reads_a_diff_a_page_of_files_at_a_time() {
     let env = Env::with_claude("tools");
