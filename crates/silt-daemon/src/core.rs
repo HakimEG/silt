@@ -1633,9 +1633,10 @@ impl Core {
             Request::FileHistory { thread, path } => {
                 to_response(self.find_thread(&thread).and_then(|thread| self.file_history(thread, &path)))
             }
-            Request::FileAt { thread, query } => {
-                to_response(self.find_thread(&thread).and_then(|thread| self.file_for_link(thread, &query)))
-            }
+            Request::FileAt { thread, query } => match self.find_thread(&thread) {
+                Ok(thread) => to_response(self.file_asking(thread, &query).await),
+                Err(error) => Response::error(error),
+            },
             Request::InFlight { cwd, path, thread } => match self.scope_allows_clone(&cwd) {
                 true => {
                     let caller = thread.as_deref().map(|thread| self.find_thread(thread)).transpose();

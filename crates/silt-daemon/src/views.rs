@@ -6,7 +6,7 @@ use silt_log::{
     Author, Base, BaseText, ConvOp, Delta, Family, FileView, GitOp, Hidden, Hide, HistoryItem, HistorySource, Op, TurnMark,
 };
 use silt_store::ThreadRecord;
-use silt_types::{DeltaId, FamilyId, Frontier, GitOid, ThreadId};
+use silt_types::{BlobHash, DeltaId, FamilyId, Frontier, GitOid, ThreadId};
 use similar::TextDiff;
 
 use crate::core::{Core, CoreError, RepoBases, based_chars, touched_inode};
@@ -505,6 +505,7 @@ impl Core {
                 new_unrecorded: unread(view.as_ref(), || {
                     inode.and_then(|inode| family.content_source_where(inode, |id| head.contains(id)))
                 }),
+                not_kept: self.not_kept_file([blob_of(view.as_ref())]),
             });
         }
         Ok(page_of(changes, only.files))
@@ -522,7 +523,7 @@ impl Core {
             None => family.thread_head(thread),
         };
         let missing = || CoreError::Invalid(format!("the thread had no {} at that version", query.path));
-        let (mut media, mut unrecorded) = (None, None);
+        let (mut media, mut unrecorded, mut not_kept) = (None, None, None);
         let text = match family.file_in_thread_at(thread, &query.path, &at).ok_or_else(missing)? {
             FileView::Text(text) => Some(text),
             view @ (FileView::GitText(_) | FileView::TextBlob(_)) => {
@@ -541,15 +542,66 @@ impl Core {
                 None
             }
             FileView::Blob(hash) => {
+                not_kept = self.not_kept_file([Some(hash)]);
                 // An image or a video plays on the page, by its blob (ADR 0121).
-                media = self.file_media(hash, &query.path);
+                media = not_kept.is_none().then(|| self.file_media(hash, &query.path)).flatten();
                 if media.is_some() {
                     self.shows_file(thread, hash);
                 }
                 None
             }
         };
-        Ok(FileAt { path: query.path.clone(), at: at.to_string(), text, media, unrecorded })
+        Ok(FileAt { path: query.path.clone(), at: at.to_string(), text, media, unrecorded, not_kept })
+    }
+
+    /// [`Self::file_for_link`] for a binary version this machine lacks,
+    /// asking its server whether anyone kept it (ADR 0146).
+    pub(crate) async fn file_asking(&self, thread: ThreadId, query: &silt_proto::view::FileQuery) -> Result<FileAt, CoreError> {
+        let mut file = self.file_for_link(thread, query)?;
+        if file.text.is_some() || file.unrecorded.is_some() || file.not_kept.is_some() {
+            return Ok(file);
+        }
+        let family_id = self.threads[&thread].family;
+        let at: Frontier = file.at.parse().map_err(|_| CoreError::Invalid(format!("{} is not a version", file.at)))?;
+        let Some(FileView::Blob(hash)) = self.families()[&family_id].file_in_thread_at(thread, &query.path, &at) else {
+            return Ok(file);
+        };
+        if self.ask_if_kept(family_id, hash).await {
+            file.not_kept = self.not_kept_file([Some(hash)]);
+            file.media = None;
+        }
+        Ok(file)
+    }
+
+    /// Whether no one has blob `hash`, which this machine lacks, asking the
+    /// family's server when this machine doesn't know yet (ADR 0146).
+    pub(crate) async fn ask_if_kept(&self, family: FamilyId, hash: BlobHash) -> bool {
+        let blobs = self.store.blobs();
+        if blobs.not_kept(hash).is_some() {
+            return true;
+        }
+        if blobs.contains(hash) {
+            return false;
+        }
+        let Some(remote) = self.remote_of(family) else {
+            return false;
+        };
+        match remote.blob_state(hash).await {
+            Ok(state) => {
+                crate::sync::note_if_not_kept(&self.store, hash, &state);
+                blobs.not_kept(hash).is_some()
+            }
+            Err(error) => {
+                tracing::debug!(%hash, %error, "could not ask the server whether a file was kept");
+                false
+            }
+        }
+    }
+
+    /// What's known of the first of `blobs` no one has (ADR 0146).
+    pub(crate) fn not_kept_file<const N: usize>(&self, blobs: [Option<BlobHash>; N]) -> Option<silt_proto::view::NotKeptFile> {
+        let note = blobs.into_iter().flatten().find_map(|hash| self.store.blobs().not_kept(hash))?;
+        Some(silt_proto::view::NotKeptFile { size: note.size, from: note.from, here: note.here })
     }
 
     /// Whether this machine can record the unrecorded file at `path` as `at`
@@ -673,6 +725,7 @@ impl Core {
                 new_blob: blob_of(new.as_ref()),
                 old_unrecorded: unread(old.as_ref(), || source_at(inode, before)),
                 new_unrecorded: unread(new.as_ref(), || source_at(inode, after)),
+                not_kept: self.not_kept_file([blob_of(new.as_ref()), blob_of(old.as_ref())]),
                 old_text: text_of(&old),
                 new_text: text_of(&new),
                 old_path,
@@ -1027,6 +1080,8 @@ pub(crate) struct FileChange {
     /// Each side, when it's over the record limit and never read (ADR 0146).
     pub(crate) old_unrecorded: Option<Unread>,
     pub(crate) new_unrecorded: Option<Unread>,
+    /// The version no one has, the newer side's first (ADR 0146).
+    pub(crate) not_kept: Option<silt_proto::view::NotKeptFile>,
 }
 
 /// A side of a change that's over the record limit: its size, and the delta
@@ -1104,6 +1159,7 @@ fn diff_stat(change: &FileChange) -> DiffStat {
         binary: change.binary,
         size: rendered.len() as u64,
         unrecorded: change.unrecorded(),
+        not_kept: change.not_kept.clone(),
     }
 }
 
@@ -1129,9 +1185,11 @@ pub(crate) fn render_diff(changes: &[FileChange]) -> String {
         }
         let old_name = change.old_path.as_ref().map_or_else(|| "/dev/null".to_owned(), |path| format!("a/{path}"));
         let new_name = change.new_path.as_ref().map_or_else(|| "/dev/null".to_owned(), |path| format!("b/{path}"));
+        let named = if change.new_path.is_some() { &new_name } else { &old_name };
         if let Some(sizes) = change.unrecorded() {
-            let named = if change.new_path.is_some() { new_name } else { old_name };
             out.push_str(&format!("Unrecorded file {named}: {}\n", sizes.shown()));
+        } else if let Some(lost) = &change.not_kept {
+            out.push_str(&format!("Not kept file {named}: {}\n", lost.shown()));
         } else if change.binary {
             out.push_str(&format!("Binary files {old_name} and {new_name} differ\n"));
         } else if change.old_text != change.new_text {
@@ -1345,8 +1403,36 @@ mod tests {
             new_blob: Some(silt_types::BlobHash([2; 32])),
             old_unrecorded: None,
             new_unrecorded: None,
+            not_kept: None,
         };
         assert_eq!(render_diff(&[change]), "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n");
+    }
+
+    #[test]
+    fn a_version_no_one_kept_is_marked_with_its_size_and_machine() {
+        let lost = silt_proto::view::NotKeptFile { size: Some(40 << 20), from: Some("desktop".into()), here: false };
+        let change = FileChange {
+            inode: None,
+            old_path: None,
+            new_path: Some("harbour.uasset".into()),
+            old_text: String::new(),
+            new_text: String::new(),
+            binary: true,
+            old_blob: None,
+            new_blob: Some(silt_types::BlobHash([2; 32])),
+            old_unrecorded: None,
+            new_unrecorded: None,
+            not_kept: Some(lost.clone()),
+        };
+        assert!(
+            render_diff(std::slice::from_ref(&change))
+                .ends_with("Not kept file b/harbour.uasset: 40.0 MB (changed on desktop before it was uploaded)\n"),
+            "{}",
+            render_diff(std::slice::from_ref(&change))
+        );
+        assert_eq!(diff_stat(&change).not_kept, Some(lost));
+        let here = silt_proto::view::NotKeptFile { size: None, from: None, here: true };
+        assert_eq!(here.shown(), "(changed on this machine before it was uploaded)");
     }
 
     #[tokio::test]

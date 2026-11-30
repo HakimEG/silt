@@ -253,6 +253,7 @@ impl Core {
         let blobs = self.store.blobs();
         for blob in erasure.blobs.iter().filter(|blob| !needed.contains(blob)) {
             blobs.remove(*blob).await?;
+            blobs.forget_not_kept(*blob)?;
         }
         self.models.unload().await;
         self.store.compact_erased().await?;

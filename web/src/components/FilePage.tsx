@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams, useRouterState } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { api, blobUrl, short, type FileMedia as Shown, type UnrecordedFile, type WaitingFile } from '../api'
+import { api, blobUrl, short, type FileMedia as Shown, type NotKeptFile, type UnrecordedFile, type WaitingFile } from '../api'
 import { formatOf, isVideo, sizeOf, VIEWER_EDGE } from '../mediaInfo'
 import { appHref, filePath, type LineRange, linesHash, parseLines } from '../permalink'
 import { keys, message } from '../query'
@@ -64,9 +64,11 @@ export function FilePage() {
       {file.error && <p className="text-danger">{message(file.error)}</p>}
       {file.data?.media && <FileMedia thread={id} path={path} media={file.data.media} />}
       {file.data?.unrecorded && <Unrecorded thread={id} path={path} file={file.data.unrecorded} pinned={at !== undefined} />}
+      {file.data?.not_kept && <NotKept thread={id} path={path} file={file.data.not_kept} pinned={at !== undefined} />}
       {file.data?.text === null &&
         !file.data.media &&
         !file.data.unrecorded &&
+        !file.data.not_kept &&
         (waiting ? <NotHere file={waiting} /> : <p className="text-sm text-fg-2">A binary file.</p>)}
       {file.data?.text != null && (
         <pre data-testid="file" className="overflow-x-auto rounded-md border border-line font-mono text-xs leading-5">
@@ -288,16 +290,40 @@ function NotHere({ file }: { file: WaitingFile }) {
       text = 'Asking the server where it is.'
   }
   return (
-    <div className="mt-3 flex justify-center rounded-md border border-line px-4 py-12" data-testid="file-waiting">
+    <Away title={title}>
+      {text}
+      {bar !== null && (
+        <span className="h-1 w-44 overflow-hidden rounded-full bg-surface-3">
+          <span className="block h-full bg-accent" style={{ width: `${Math.min(100, bar * 100)}%` }} />
+        </span>
+      )}
+    </Away>
+  )
+}
+
+/** A binary file's version no one has: it changed where it was held back before it was uploaded (ADR 0146). */
+function NotKept({ thread, path, file, pinned }: { thread: string; path: string; file: NotKeptFile; pinned: boolean }) {
+  const machine = file.here ? 'this machine' : (file.from ?? 'another machine')
+  return (
+    <Away title="Not kept" testId="file-not-kept">
+      It changed on {machine} before it was uploaded, so no one has this version.
+      {pinned && (
+        <a className="text-accent-fg hover:text-fg-1" href={appHref(filePath(thread, path))}>
+          Current version
+        </a>
+      )}
+    </Away>
+  )
+}
+
+/** The card a binary file's page shows when its content isn't here. */
+function Away({ title, testId = 'file-waiting', children }: { title: string; testId?: string; children: ReactNode }) {
+  return (
+    <div className="mt-3 flex justify-center rounded-md border border-line px-4 py-12" data-testid={testId}>
       <span className="flex max-w-xs flex-col items-center gap-2 text-center text-xs text-fg-2">
         <Icon name="laptop" className="h-4 w-4" />
         <strong className="text-sm font-medium text-fg-1">{title}</strong>
-        {text}
-        {bar !== null && (
-          <span className="h-1 w-44 overflow-hidden rounded-full bg-surface-3">
-            <span className="block h-full bg-accent" style={{ width: `${Math.min(100, bar * 100)}%` }} />
-          </span>
-        )}
+        {children}
       </span>
     </div>
   )

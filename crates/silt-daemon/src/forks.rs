@@ -865,6 +865,7 @@ mod tests {
             new_blob: None,
             old_unrecorded: None,
             new_unrecorded: None,
+            not_kept: None,
         };
         let ours = [change(1, "x.rs", "a\nB\nc\n"), change(2, "y.rs", "a\nB\nc\n")];
         let theirs = [change(1, "x.rs", "a\nb2\nc\n"), change(3, "z.rs", "a\nb2\nc\n")];
@@ -884,6 +885,7 @@ mod tests {
             new_blob: None,
             old_unrecorded: None,
             new_unrecorded: None,
+            not_kept: None,
         };
         let edited = file_hashes(&[change(Some("x.rs"), "new\n")]);
         let edited_again = file_hashes(&[change(Some("x.rs"), "newer\n")]);
@@ -905,6 +907,7 @@ mod tests {
             new_blob: blob.map(|byte| BlobHash([byte; 32])),
             old_unrecorded: None,
             new_unrecorded: None,
+            not_kept: None,
         }
     }
 
@@ -937,6 +940,7 @@ mod tests {
             new_blob: None,
             old_unrecorded: Some(side(1)),
             new_unrecorded: Some(side(size)),
+            not_kept: None,
             ..blob_change(1, path, Some(0))
         }
     }

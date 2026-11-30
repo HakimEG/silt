@@ -5,6 +5,7 @@ mod chunks;
 mod file_states;
 mod folder_files;
 mod named;
+mod not_kept;
 mod packed;
 mod plugin_calls;
 mod queue;
@@ -25,6 +26,7 @@ pub use blobs::{Blob, BlobStore, ChunkError, Chunked, KeptFile, READ_TOUCH, hash
 pub use file_states::FileStates;
 pub use folder_files::FolderFile;
 pub use named::Naming;
+pub use not_kept::NotKeptNote;
 pub use plugin_calls::{GrantRecord, PluginCallRecord};
 pub use queue::{QueuedFile, QueuedPrompt};
 pub use rows::ROW_MAX;

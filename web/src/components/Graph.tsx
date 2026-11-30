@@ -154,7 +154,7 @@ function Details({ row, thread, described }: { row: GraphRow; thread: ThreadSumm
             {files?.slice(0, LISTED_FILES).map((file) => (
               <li key={file.path} className="flex gap-2">
                 <span className="min-w-0 flex-1 truncate">{file.path}</span>
-                <Counts added={file.added} removed={file.removed} binary={badgeOf(file.binary, file.unrecorded)} />
+                <Counts added={file.added} removed={file.removed} binary={badgeOf(file.binary, file.unrecorded, file.not_kept)} />
               </li>
             ))}
           </ul>

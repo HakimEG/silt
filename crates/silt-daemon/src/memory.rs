@@ -480,9 +480,16 @@ pub(crate) async fn evict_blobs(store: &silt_store::Store, evicting: Evicting) -
         if evicted.bytes >= over {
             break;
         }
+        let size = droppable.contains_key(&hash).then(|| blobs.file_size(hash)).flatten();
         if let Some(bytes) = blobs.evict(hash, unused_since).await? {
             evicted.blobs += 1;
             evicted.bytes += bytes;
+            // Held back, so no server has it: that version is gone for good
+            // (ADR 0146), and the server hears so at the next push.
+            if let Some(family) = droppable.get(&hash) {
+                let note = silt_store::NotKeptNote { size, here: true, family: Some(family.to_string()), ..Default::default() };
+                blobs.note_not_kept(hash, &note)?;
+            }
         }
     }
     Ok(evicted)
@@ -919,6 +926,38 @@ mod tests {
         evicting.droppable.insert(hashes[0], FAMILY);
         assert_eq!(evict_blobs(&store, evicting).await.expect("evicts").blobs, 1);
         assert!(!blobs.contains(hashes[0]) && !blobs.is_held(hashes[0]));
+        let note = blobs.not_kept(hashes[0]).expect("no server has it, so that version is not kept");
+        assert_eq!((note.size, note.here, note.family, note.sent), (Some(SIZE as u64), true, Some(FAMILY.to_string()), false));
+    }
+
+    #[tokio::test]
+    async fn a_not_kept_note_outlasts_sweeps_and_eviction() {
+        let (_data, store, hashes) = store_of(|hashes| vec![file_of(hashes[0], "model.bin")], &[4]).await;
+        let blobs = store.blobs();
+        let lost = silt_store::BlobStore::hash(b"changed before it was uploaded");
+        let note = silt_store::NotKeptNote { size: Some(9), here: true, family: Some(FAMILY.to_string()), ..Default::default() };
+        blobs.note_not_kept(lost, &note).expect("notes");
+        blobs.acknowledge(FAMILY, hashes.clone()).await.expect("acknowledged");
+        sweep_blobs(&store, HashSet::new(), SystemTime::now()).await.expect("sweeps");
+        assert_eq!(evict_blobs(&store, evicting(0)).await.expect("evicts").blobs, 1);
+        sweep_blobs(&store, HashSet::new(), SystemTime::now()).await.expect("sweeps");
+        assert_eq!(blobs.not_kept(lost), Some(note), "kept for good");
+    }
+
+    #[tokio::test]
+    async fn a_file_adopted_before_any_push_is_neither_evicted_nor_swept() {
+        let (data, store, _) = store_of(|_| Vec::new(), &[]).await;
+        let blobs = store.blobs();
+        let path = data.path().join("bake.uasset");
+        std::fs::write(&path, vec![7u8; 1 << 20]).expect("writes");
+        let hash = silt_store::BlobStore::hash(&std::fs::read(&path).expect("reads"));
+        let stat = silt_os::FileStat::of(&std::fs::metadata(&path).expect("stat"));
+        assert!(blobs.adopt(hash, &path, &stat).expect("adopts"));
+        assert_eq!(blobs.held_uploads().expect("held"), vec![(hash, String::new())], "held, for no family yet");
+        assert_eq!(evict_blobs(&store, evicting(0)).await.expect("evicts"), Evicted::default());
+        sweep_blobs(&store, HashSet::new(), SystemTime::now() - BLOB_GRACE).await.expect("sweeps");
+        assert!(blobs.is_held(hash) && blobs.is_adopted(hash), "the only copy stays held, by its working file");
+        assert_eq!(blobs.adopted(hash).expect("rows").len(), 1);
     }
 
     #[tokio::test]

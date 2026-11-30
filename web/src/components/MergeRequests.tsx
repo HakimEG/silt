@@ -15,7 +15,7 @@ import {
 } from '../api'
 import { useTopic } from '../bus'
 import { useHideGit, useHideOthers } from '../hideGit'
-import { badgeOf, bytes, parseFiles } from '../diffParse'
+import { type NotKept, badgeOf, bytes, parseFiles } from '../diffParse'
 import { WIDE, useMedia } from '../media'
 import { useNow } from '../now'
 import { keys, message } from '../query'
@@ -599,7 +599,7 @@ function PhoneFiles({
   /** Unset once it is decided, when there's nothing left to tick off. */
   onSeen: ((path: string, seen: boolean) => void) | undefined
   diff: string
-  counts: Map<string, { added: number; removed: number; binary: boolean; unrecorded: string | null }>
+  counts: Map<string, { added: number; removed: number; binary: boolean; unrecorded: string | null; notKept: NotKept | null }>
   commenting: Commenting
   target: string
 }) {
@@ -633,7 +633,9 @@ function PhoneFiles({
             />
           </span>
         </span>
-        {stats && <Counts added={stats.added} removed={stats.removed} binary={badgeOf(stats.binary, stats.unrecorded)} />}
+        {stats && (
+          <Counts added={stats.added} removed={stats.removed} binary={badgeOf(stats.binary, stats.unrecorded, stats.notKept)} />
+        )}
         {onSeen && (
           <label className="flex min-h-11 items-center gap-1.5 text-xs">
             <input
