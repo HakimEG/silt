@@ -319,6 +319,8 @@ fn store_found(
     progress: &Progress,
 ) -> io::Result<(BlobHash, u64)> {
     if let Some(cloned) = blobs.put_clone(&file, full, None)? {
+        // Cloned whole, without reading it here.
+        progress.read.store(cloned.1, std::sync::atomic::Ordering::Relaxed);
         return Ok(cloned);
     }
     blobs.put_reader(io::Read::chain(head, Progressing { file: &mut file, progress }))
