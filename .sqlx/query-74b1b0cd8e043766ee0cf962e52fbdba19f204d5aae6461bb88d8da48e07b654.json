@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM parked_writes WHERE blob = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "74b1b0cd8e043766ee0cf962e52fbdba19f204d5aae6461bb88d8da48e07b654"
+}

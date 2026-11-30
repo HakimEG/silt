@@ -197,6 +197,37 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
 }
 
 #[test]
+fn a_file_waiting_for_its_content_is_written_after_the_daemon_restarts() {
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    let hold = laptop.silt_home.join("hold-uploads");
+    fs::write(&hold, "").expect("hold");
+    let large: Vec<u8> = (0..9 * 1024 * 1024 + 7u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    fs::write(laptop.repo.join("assets.bin"), &large).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    assert!(eventually(|| home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))), "{}", home.stdout(&["log"]));
+    let checkout = checkout_from(&home.silt(&["resume", &thread]).stderr);
+    let waiting = || home.web("GET", &format!("/api/threads/{thread}/waiting"), None);
+    let waits =
+        |files: &serde_json::Value| files.as_array().is_some_and(|files| files.len() == 1 && files[0]["path"] == "assets.bin");
+    assert!(eventually(|| waits(&waiting())), "the file waits: {}", waiting());
+
+    home.silt(&["daemon", "stop"]);
+    home.silt(&["log"]);
+    assert!(eventually(|| waits(&waiting())), "a restarted daemon still knows the file waits: {}", waiting());
+    assert!(!checkout.join("assets.bin").exists());
+
+    fs::remove_file(&hold).expect("release");
+    assert!(
+        eventually(|| fs::read(checkout.join("assets.bin")).is_ok_and(|bytes| bytes == large)),
+        "the file is written once it arrives, though the daemon restarted meanwhile: {}",
+        home.daemon_log()
+    );
+    assert_eq!(waiting(), serde_json::json!([]), "nothing waits once it's written");
+}
+
+#[test]
 fn sync_recovers_from_server_restarts_and_rollbacks() {
     let mut world = world();
     let backup = world.root.path().join("server-backup");
