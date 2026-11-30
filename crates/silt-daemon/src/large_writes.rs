@@ -65,6 +65,18 @@ impl Writing {
         self.files.iter().any(|((at, _), file)| *at == checkout && file.inode == inode)
     }
 
+    /// Whether `path` is being written in the checkout; if so, it's noted
+    /// to be taken in once its write is done.
+    pub(crate) fn holds_back(&mut self, checkout: CheckoutId, path: &str) -> bool {
+        match self.files.get_mut(&(checkout, path.to_owned())) {
+            Some(file) => {
+                file.touched = true;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Takes out of `paths` those being written in the checkout, noting
     /// that each is to be taken in once its write is done.
     pub(crate) fn hold_back(&mut self, checkout: CheckoutId, paths: &mut Vec<String>) {

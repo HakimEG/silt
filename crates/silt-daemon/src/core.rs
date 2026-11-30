@@ -2164,6 +2164,11 @@ impl Core {
                 continue;
             };
             let relative = relative.to_string_lossy().replace('\\', "/");
+            // Before any look at it: Windows holds a look at a file being
+            // written up while it scans it.
+            if !relative.is_empty() && (disk::is_internal(&relative) || self.writing.holds_back(checkout_id, &relative)) {
+                continue;
+            }
             probes.push(if path.is_dir() {
                 let files = self.files_under(checkout_id, &relative).await?;
                 if relative.is_empty() { Probe::Root(files) } else { Probe::Dir(files) }
