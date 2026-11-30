@@ -536,7 +536,7 @@ impl WriteSource {
         root: &Path,
         path: &str,
         executable: bool,
-        temporary: disk::Temporary,
+        temporary: disk::Temporary<'_>,
         unchanged: impl FnOnce(Option<BlobHash>) -> bool,
     ) -> std::io::Result<Option<disk::Hashed>> {
         match self {
@@ -555,7 +555,8 @@ pub(crate) struct Checked {
     pub(crate) force: bool,
     /// Whether the checkout's file system keeps the executable bit.
     pub(crate) modes_count: bool,
-    pub(crate) temporary: disk::Temporary,
+    /// For a write off the core, what it has copied, and whether to stop.
+    pub(crate) off_core: Option<Arc<disk::Progress>>,
 }
 
 /// Writes `source` at `path`, unless the file there changed since `checked`
@@ -579,7 +580,10 @@ pub(crate) fn write_checked(
         Some(current) if current.hash == source.hash() && (current.executable == checked.executable || !checked.modes_count) => {
             Ok(Some(current))
         }
-        _ => source.write(blobs, root, path, checked.executable, checked.temporary, unchanged),
+        _ => {
+            let temporary = checked.off_core.as_deref().map_or(disk::Temporary::Core, disk::Temporary::OffCore);
+            source.write(blobs, root, path, checked.executable, temporary, unchanged)
+        }
     }
 }
 
@@ -2944,7 +2948,7 @@ impl Core {
                     executable,
                     force,
                     modes_count: checkout.repo.tracks_file_mode(),
-                    temporary: disk::Temporary::Core,
+                    off_core: None,
                 };
                 let Some(written) = write_checked(&source, self.store.blobs(), &root, &path, &checked)? else {
                     return Ok(Some(path));

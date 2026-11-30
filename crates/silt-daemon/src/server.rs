@@ -151,6 +151,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
         };
         match event {
             Event::Request(Request::Shutdown, reply) => {
+                core.writing.stop_all();
                 core.end_agents().await;
                 core.tick().await;
                 core.keep_digests().await;

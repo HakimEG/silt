@@ -207,12 +207,12 @@ impl Progress {
 
 /// A file read with its reads counted into a [`Progress`], failing once
 /// it's told to stop.
-struct Progressing<'a> {
-    file: &'a mut fs::File,
+struct Progressing<'a, R = fs::File> {
+    file: &'a mut R,
     progress: &'a Progress,
 }
 
-impl io::Read for Progressing<'_> {
+impl<R: io::Read> io::Read for Progressing<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.progress.stopped() {
             return Err(io::Error::other("stopped"));
@@ -500,7 +500,7 @@ pub fn replace_from_blob(
     blobs: &BlobStore,
     hash: BlobHash,
     executable: bool,
-    temporary: Temporary,
+    writing: Temporary<'_>,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
 ) -> io::Result<Option<Hashed>> {
     let fill = |temporary: &Path| {
@@ -514,11 +514,18 @@ pub fn replace_from_blob(
             // hash without reading it all back.
             let file = fs::File::options().write(true).open(temporary)?;
             let size = file.metadata()?.len();
+            if let Temporary::OffCore(progress) = writing {
+                progress.read.store(size, std::sync::atomic::Ordering::Relaxed);
+            }
             return Ok((file, hash, size));
         }
-        copy_into(temporary, &mut blobs.open(hash)?)
+        let mut blob = blobs.open(hash)?;
+        match writing {
+            Temporary::Core => copy_into(temporary, &mut blob),
+            Temporary::OffCore(progress) => copy_into(temporary, &mut Progressing { file: &mut blob, progress }),
+        }
     };
-    replace_with(root, path, temporary, fill, executable, unchanged)
+    replace_with(root, path, writing, fill, executable, unchanged)
 }
 
 /// Copies `source` into a new file at `temporary`, hashing it as it goes.
@@ -534,7 +541,7 @@ fn copy_into(temporary: &Path, source: &mut dyn io::Read) -> io::Result<(fs::Fil
 fn replace_with(
     root: &Path,
     path: &str,
-    temporary: Temporary,
+    temporary: Temporary<'_>,
     fill: impl FnOnce(&Path) -> io::Result<(fs::File, BlobHash, u64)>,
     executable: bool,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
@@ -584,19 +591,20 @@ fn replace_with(
 
 /// Which temporary file a write fills: the core's writes take turns, while
 /// one off the core needs its own, as the core may write the same file
-/// meanwhile, as a revert does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Temporary {
+/// meanwhile, as a revert does. One off the core counts what it copies
+/// into its [`Progress`], which can stop it.
+#[derive(Debug, Clone, Copy)]
+pub enum Temporary<'a> {
     Core,
-    OffCore,
+    OffCore(&'a Progress),
 }
 
-impl Temporary {
+impl Temporary<'_> {
     pub fn of(self, full: &Path) -> PathBuf {
         let file_name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         match self {
             Self::Core => full.with_file_name(format!(".{file_name}{TEMPORARY}")),
-            Self::OffCore => full.with_file_name(format!(".{file_name}.off-core{TEMPORARY}")),
+            Self::OffCore(_) => full.with_file_name(format!(".{file_name}.off-core{TEMPORARY}")),
         }
     }
 }
@@ -1011,7 +1019,7 @@ mod tests {
         assert!(is_internal(".git/HEAD") && is_internal(".silt/checkouts/x/a") && !is_internal("src/.gitignore"));
         assert!(is_internal("vendor/.GIT/config"));
         assert!(is_internal("assets/.model.bin.silt-tmp") && !is_internal("assets/model.bin.silt-tmp"));
-        assert!(is_internal(&Temporary::OffCore.of(Path::new("assets/model.bin")).to_string_lossy()));
+        assert!(is_internal(&Temporary::OffCore(&Progress::default()).of(Path::new("assets/model.bin")).to_string_lossy()));
     }
 
     #[test]

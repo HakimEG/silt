@@ -7,6 +7,8 @@
 //! short is written again.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use silt_checkout::DiskAction;
 use silt_crdt::InodeId;
@@ -45,6 +47,7 @@ struct InFlight {
     inode: InodeId,
     hash: BlobHash,
     size: u64,
+    progress: Arc<disk::Progress>,
     version: Frontier,
     moved_from: Option<String>,
     force: bool,
@@ -77,18 +80,24 @@ impl Writing {
         });
     }
 
-    /// The files being written into the checkouts `root` gives the folders
-    /// of: each one's path, size and how much of it is written so far.
-    pub(crate) fn progress(&self, root: impl Fn(CheckoutId) -> Option<std::path::PathBuf>) -> Vec<(String, u64, u64)> {
-        let mut files = Vec::new();
-        for ((checkout, path), file) in &self.files {
-            let Some(root) = root(*checkout) else {
-                continue;
-            };
-            let written = std::fs::metadata(disk::Temporary::OffCore.of(&root.join(path))).map_or(0, |partial| partial.len());
-            files.push((path.clone(), file.size, written.min(file.size)));
+    /// The files being written into the checkouts `here` holds for: each
+    /// one's path, size and how much of it is written so far. The files
+    /// themselves aren't looked at: Windows can hold that up while it
+    /// scans a file being written.
+    pub(crate) fn progress(&self, here: impl Fn(CheckoutId) -> bool) -> Vec<(String, u64, u64)> {
+        self.files
+            .iter()
+            .filter(|((checkout, _), _)| here(*checkout))
+            .map(|((_, path), file)| (path.clone(), file.size, file.progress.read.load(Ordering::Relaxed).min(file.size)))
+            .collect()
+    }
+
+    /// Stops every write, as the daemon stops: each stays parked, so the
+    /// next daemon writes it again.
+    pub(crate) fn stop_all(&self) {
+        for file in self.files.values() {
+            file.progress.stop.store(true, Ordering::Relaxed);
         }
-        files
     }
 }
 
@@ -126,19 +135,20 @@ impl Core {
         self.store.park_write(checkout_id, inode.0, hash, force).await?;
         let checkout = self.checkout(checkout_id)?;
         let root = checkout.record.path.clone();
+        let progress = Arc::new(disk::Progress::default());
         let checked = Checked {
             entry: checkout.bridge.entries().get(&path).cloned(),
             executable,
             force,
             modes_count: checkout.repo.tracks_file_mode(),
-            temporary: disk::Temporary::OffCore,
+            off_core: Some(progress.clone()),
         };
         let size = self.store.blobs().size(hash).unwrap_or(0);
         let blobs = self.store.blobs().clone();
         let job_path = path.clone();
         self.writing.files.insert(
             (checkout_id, path.clone()),
-            InFlight { inode, hash, size, version, moved_from, force, again: Vec::new(), touched: false },
+            InFlight { inode, hash, size, progress, version, moved_from, force, again: Vec::new(), touched: false },
         );
         tracing::info!(path, size, "writing a large file into its checkout");
         self.off_core(
@@ -167,7 +177,11 @@ impl Core {
         file: InFlight,
         outcome: Option<std::io::Result<Option<disk::Hashed>>>,
     ) -> Result<(), CoreError> {
-        let InFlight { inode, hash, version, moved_from, force, again, touched, .. } = file;
+        let InFlight { inode, hash, progress, version, moved_from, force, again, touched, .. } = file;
+        // Stopped as the daemon stops: left parked for the next one.
+        if progress.stopped() {
+            return Ok(());
+        }
         let Ok(root) = self.checkout(checkout_id).map(|checkout| checkout.record.path.clone()) else {
             return Ok(());
         };

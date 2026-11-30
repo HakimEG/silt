@@ -851,13 +851,8 @@ impl Core {
             }
         }
         // Here, and being written into the checkout.
-        let root = |id| {
-            self.checkouts
-                .get(&id)
-                .filter(|checkout| checkout.record.thread == thread)
-                .map(|checkout| checkout.record.path.clone())
-        };
-        for (path, size, received) in self.writing.progress(root) {
+        let here = |id| self.checkouts.get(&id).is_some_and(|checkout| checkout.record.thread == thread);
+        for (path, size, received) in self.writing.progress(here) {
             files.push(WaitingFile { path, text: false, size: Some(size), received, why: Waiting::Arriving });
         }
         silt_proto::view::waiting_listing(files)
