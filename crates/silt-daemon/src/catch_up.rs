@@ -45,6 +45,7 @@ impl Core {
                 self.start_checkout(record, entries)?;
             }
         }
+        self.take_parked_writes().await?;
         let known: HashSet<(String, String)> =
             self.sessions.iter().map(|session| (session.record.agent.clone(), session.record.session_id.clone())).collect();
         let new: Vec<_> = self

@@ -161,7 +161,10 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
         "the conversation doesn't wait for the file: {}",
         home.stdout(&["log"])
     );
-    assert_eq!(kept_compressed(laptop, large), compressed, "kept compressed only when that saves space");
+    // Where the volume doesn't clone, the laptop adopts it: no copy at all,
+    // which no compressed copy beats (ADR 0154).
+    let stored_here = silt_os::clones_between(&laptop.repo, &laptop.silt_home);
+    assert_eq!(kept_compressed(laptop, large), compressed && stored_here, "kept compressed only when that saves space");
     let resumed = home.silt(&["resume", &thread]);
     let checkout = checkout_from(&resumed.stderr);
     assert_eq!(
@@ -194,6 +197,91 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
     assert_eq!(waiting_here(), serde_json::json!([]), "nothing waits once it's written");
     let on_server = browser.call("GET", &format!("/threads/{thread}/waiting"), None);
     assert_eq!(on_server, serde_json::json!([]), "the server has it");
+}
+
+/// Noise that zstd can't shrink, `seed` making each its own.
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ seed;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn an_adopted_file_changed_before_its_upload_never_reaches_the_server() {
+    let world = world();
+    let laptop = &world.laptop;
+    if silt_os::clones_between(&laptop.repo, &laptop.silt_home) {
+        // Cloned there, so the store's copy can't change (ADR 0146).
+        return;
+    }
+    let hold = laptop.silt_home.join("hold-uploads");
+    fs::write(&hold, "").expect("hold");
+    let (first, second) = (noise(9 << 20, 1), noise(9 << 20, 2));
+    fs::write(laptop.repo.join("model.bin"), &first).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    assert!(eventually(|| world.home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))));
+    let deferred = laptop.silt_home.join("blobs/.deferred");
+    let waiting = || fs::read_dir(&deferred).map_or(0, |entries| entries.count());
+    assert!(waiting() > 0, "the adopted file waits to upload");
+
+    // Changed in place by the person before it was uploaded.
+    let mut file = fs::OpenOptions::new().write(true).open(laptop.repo.join("model.bin")).expect("opens");
+    std::io::Write::write_all(&mut file, &second).expect("writes");
+    drop(file);
+    fs::remove_file(&hold).expect("release");
+    assert!(eventually(|| waiting() == 0), "the uploads are done with: {}", laptop.daemon_log());
+    let old = blake3::hash(&first).to_hex().to_string();
+    let server_blobs = world.server.data.join("blobs");
+    assert!(!dir_has_name(&server_blobs, &old[2..]), "the server holds no part of the version that changed");
+    assert!(
+        !server_blobs.exists() || !dir_contains(&server_blobs, &first[1 << 20..(1 << 20) + 64]),
+        "none of its bytes were sent"
+    );
+}
+
+/// Whether a file under `dir` is named with `name` in it.
+fn dir_has_name(dir: &Path, name: &str) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {
+        entry.file_name().to_string_lossy().contains(name) || (entry.path().is_dir() && dir_has_name(&entry.path(), name))
+    })
+}
+
+#[test]
+fn a_file_waiting_for_its_content_is_written_after_the_daemon_restarts() {
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    let hold = laptop.silt_home.join("hold-uploads");
+    fs::write(&hold, "").expect("hold");
+    let large: Vec<u8> = (0..9 * 1024 * 1024 + 7u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    fs::write(laptop.repo.join("assets.bin"), &large).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    assert!(eventually(|| home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))), "{}", home.stdout(&["log"]));
+    let checkout = checkout_from(&home.silt(&["resume", &thread]).stderr);
+    let waiting = || home.web("GET", &format!("/api/threads/{thread}/waiting"), None);
+    let waits =
+        |files: &serde_json::Value| files.as_array().is_some_and(|files| files.len() == 1 && files[0]["path"] == "assets.bin");
+    assert!(eventually(|| waits(&waiting())), "the file waits: {}", waiting());
+
+    home.silt(&["daemon", "stop"]);
+    home.silt(&["log"]);
+    assert!(eventually(|| waits(&waiting())), "a restarted daemon still knows the file waits: {}", waiting());
+    assert!(!checkout.join("assets.bin").exists());
+
+    fs::remove_file(&hold).expect("release");
+    assert!(
+        eventually(|| fs::read(checkout.join("assets.bin")).is_ok_and(|bytes| bytes == large)),
+        "the file is written once it arrives, though the daemon restarted meanwhile: {}",
+        home.daemon_log()
+    );
+    assert_eq!(waiting(), serde_json::json!([]), "nothing waits once it's written");
 }
 
 #[test]

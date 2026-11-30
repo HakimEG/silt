@@ -12,7 +12,7 @@ Under ADR 0034 a pending budget isn't measured by the gate at all, only by `silt
 
 ## Decision
 **Two fixtures**, generated with no randomness:
-- **A large repository out of sync with git:** 20,000 tracked text files and 20 tracked binaries in one commit, then one tracked file in twenty modified and 2,000 untracked files, of them 10 binaries of 1 MiB and 2 text files of 6 MiB (over the 5 MiB text limit). The commit is cached in `target/silt-bench`; each run clones it into `/tmp` and changes the clone.
+- **A large repository out of sync with git:** 20,000 tracked text files and 20 tracked binaries in one commit, then one tracked file in twenty modified and 2,000 untracked files, of them 10 binaries of 1 MiB, 4 binaries of 32 MiB, over the 8 MiB that ADR 0146 adopts above (added with #359), and 2 text files of 6 MiB (over the 5 MiB text limit). The commit is cached in `target/silt-bench`; each run clones it into `/tmp` and changes the clone.
 - **A folder of large files in a repository with no commits**, what a folder without git costs today: 1,000 notes and four 256 MiB files made of a few bytes at each end around a hole, each file its own bytes. They take next to no disk, while reading them takes the time their size does. It's written for each run, as that takes no time, so nothing is cached.
 
 `--trees large` makes them 1,000,000 files with 10,000 untracked, and 100,000 notes with sixteen 4 GiB files, for runs by hand. A run refuses to start without the folder's size free, plus 1 GiB, as today's capture copies what it reads.

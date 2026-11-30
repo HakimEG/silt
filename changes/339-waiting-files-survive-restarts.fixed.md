@@ -1,0 +1,1 @@
+- A checkout's file waiting for its content, a large file or a text base not on this machine yet, is still written once it arrives when the daemon restarted meanwhile. The writes that wait are kept in the store rather than only in the daemon's memory, and the thread goes on listing the file as waiting after the restart (ADR 0146).

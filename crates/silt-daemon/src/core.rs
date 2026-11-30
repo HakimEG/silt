@@ -601,6 +601,7 @@ impl Core {
             let entries = stored_entries(&core.store, record.id).await?;
             core.start_checkout(record, entries)?;
         }
+        core.take_parked_writes().await?;
         core.load_sessions().await?;
         core.load_agent_runs().await?;
         core.load_thread_states().await?;
@@ -2865,7 +2866,7 @@ impl Core {
                         let family = self.checkout(checkout_id)?.family;
                         if !self.local_blob(family, hash).await? {
                             // Left as it is on disk until the blob arrives.
-                            self.wait_for_blob(family, hash, checkout_id, inode, force);
+                            self.wait_for_blob(family, hash, checkout_id, inode, force).await?;
                             return Ok(None);
                         }
                         WriteSource::Stored(hash)
@@ -2916,7 +2917,7 @@ impl Core {
                 let checkout = self.checkout(checkout_id)?;
                 let (family, thread) = (checkout.family, checkout.record.thread);
                 tracing::info!(path, %base, %thread, "a file waits for its text base before it's written; it's left as it is on disk meanwhile");
-                self.wait_for_blob(family, base, checkout_id, inode, force);
+                self.wait_for_blob(family, base, checkout_id, inode, force).await?;
             }
         }
         Ok(None)
