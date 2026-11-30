@@ -35,7 +35,7 @@ import { useHideGit, useHideOthers, useShared } from '../hideGit'
 import { useHistory } from '../historyLoad'
 import { appHref, filePath } from '../permalink'
 import { keys, message } from '../query'
-import { ForkedNote, RevertedNote } from './Unrestored'
+import { ForkedNote, RevertedNote, UnrestorableNote } from './Unrestored'
 import { useNow } from '../now'
 import { useMedia } from '../media'
 import { MainScroll } from '../scroll'
@@ -1029,11 +1029,6 @@ function TurnBar({
       },
       (failure: unknown) => toast(message(failure), 'danger'),
     )
-  const unrestorable = useQuery({
-    queryKey: ['thread', thread, 'unrestorable', turn.number],
-    queryFn: () => api.unrestorable(thread, turn.number),
-    enabled: reverting,
-  })
   const ghost = cx(buttonClass('ghost', 'sm'), 'font-normal')
   return (
     <div className="flex flex-col gap-2">
@@ -1077,15 +1072,7 @@ function TurnBar({
             (reverting ? (
               <span className="flex flex-wrap items-center gap-2">
                 Files go back to how turn {turn.number} left them; later turns stay, marked rewound.
-                {(unrestorable.data?.length ?? 0) > 0 && (
-                  <span className="flex basis-full items-start gap-1.5 text-fg-2">
-                    <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0" />
-                    <span>
-                      Not recorded, left as is:{' '}
-                      <span className="font-mono text-2xs">{unrestorable.data!.map((file) => file.path).join(', ')}</span>
-                    </span>
-                  </span>
-                )}
+                <UnrestorableNote thread={thread} turn={turn.number} />
                 <Button variant="danger" size="sm" onClick={() => void revertHere()}>
                   Revert
                 </Button>

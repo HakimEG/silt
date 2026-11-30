@@ -1,6 +1,8 @@
+import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import type { Resumed, Reverted, Unrestored } from '../api'
+import { api, type Resumed, type Reverted, type Unrestored } from '../api'
 import { sizeOf } from '../mediaInfo'
+import { Icon } from '../ui'
 
 /** How many of the files left as they are a toast names before "N more". */
 const LISTED = 3
@@ -56,6 +58,24 @@ export function ForkedNote({ made, turn }: { made: Resumed; turn: number }) {
     <span className="flex flex-col gap-1">
       Forked from turn {turn}.<span className="text-xs text-fg-2">Not recorded, so not in the fork:</span>
       <UnrestoredList files={made.unrestored} />
+    </span>
+  )
+}
+
+/** Revert's confirm: the files it would leave as they are, asked for only while the confirm is open. */
+export function UnrestorableNote({ thread, turn }: { thread: string; turn: number }) {
+  const unrestorable = useQuery({
+    queryKey: ['thread', thread, 'unrestorable', turn],
+    queryFn: () => api.unrestorable(thread, turn),
+  })
+  const files = unrestorable.data ?? []
+  if (files.length === 0) return null
+  return (
+    <span className="flex basis-full items-start gap-1.5 text-fg-2">
+      <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0" />
+      <span>
+        Not recorded, left as is: <span className="font-mono text-2xs">{files.map((file) => file.path).join(', ')}</span>
+      </span>
     </span>
   )
 }
