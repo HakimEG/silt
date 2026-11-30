@@ -78,7 +78,15 @@ pub enum Body {
 /// or a path Silt never writes.
 pub fn is_internal(path: &str) -> bool {
     let first = path.split('/').next().unwrap_or(path);
-    first == ".silt" || !silt_checkout::is_writable(path)
+    first == ".silt" || is_temporary(path) || !silt_checkout::is_writable(path)
+}
+
+/// Whether `path` is a write's new content before it takes its file's
+/// place ([`temporary`]): a large one is there while the core goes on, and
+/// must not be taken for a file of the thread.
+fn is_temporary(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.starts_with('.') && name.ends_with(TEMPORARY)
 }
 
 /// The full path of `path` in the checkout at `root`, refusing paths Silt
@@ -413,8 +421,7 @@ pub fn copy_unread(from_root: &Path, from: &str, expect: (u64, i64), to_root: &P
     }
     let full = inside(to_root, to, true)?;
     let dir = full.parent().unwrap_or(to_root);
-    let file_name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let temporary = dir.join(format!(".{file_name}.silt-tmp"));
+    let temporary = Temporary::Core.of(&full);
     let _ = fs::remove_file(&temporary);
     let mut file = fs::File::open(&source)?;
     let copied = (|| {
@@ -481,7 +488,7 @@ pub fn replace(
     executable: bool,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
 ) -> io::Result<Option<Hashed>> {
-    replace_with(root, path, |temporary| copy_into(temporary, source), executable, unchanged)
+    replace_with(root, path, Temporary::Core, |temporary| copy_into(temporary, source), executable, unchanged)
 }
 
 /// [`replace`] with blob `hash`: a copy-on-write clone of it where the
@@ -493,6 +500,7 @@ pub fn replace_from_blob(
     blobs: &BlobStore,
     hash: BlobHash,
     executable: bool,
+    temporary: Temporary,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
 ) -> io::Result<Option<Hashed>> {
     let fill = |temporary: &Path| {
@@ -510,7 +518,7 @@ pub fn replace_from_blob(
         }
         copy_into(temporary, &mut blobs.open(hash)?)
     };
-    replace_with(root, path, fill, executable, unchanged)
+    replace_with(root, path, temporary, fill, executable, unchanged)
 }
 
 /// Copies `source` into a new file at `temporary`, hashing it as it goes.
@@ -526,14 +534,14 @@ fn copy_into(temporary: &Path, source: &mut dyn io::Read) -> io::Result<(fs::Fil
 fn replace_with(
     root: &Path,
     path: &str,
+    temporary: Temporary,
     fill: impl FnOnce(&Path) -> io::Result<(fs::File, BlobHash, u64)>,
     executable: bool,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
 ) -> io::Result<Option<Hashed>> {
     let full = inside(root, path, true)?;
     let dir = full.parent().unwrap_or(root);
-    let file_name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let temporary = dir.join(format!(".{file_name}.silt-tmp"));
+    let temporary = temporary.of(&full);
     let (file, written, size) = match fill(&temporary) {
         Ok(filled) => filled,
         Err(error) => {
@@ -573,6 +581,27 @@ fn replace_with(
     let metadata = fs::metadata(&full)?;
     Ok(Some(Hashed { hash: written, size, mtime_ns: mtime_ns(&metadata), executable }))
 }
+
+/// Which temporary file a write fills: the core's writes take turns, while
+/// one off the core needs its own, as the core may write the same file
+/// meanwhile, as a revert does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Temporary {
+    Core,
+    OffCore,
+}
+
+impl Temporary {
+    pub fn of(self, full: &Path) -> PathBuf {
+        let file_name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        match self {
+            Self::Core => full.with_file_name(format!(".{file_name}{TEMPORARY}")),
+            Self::OffCore => full.with_file_name(format!(".{file_name}.off-core{TEMPORARY}")),
+        }
+    }
+}
+
+const TEMPORARY: &str = ".silt-tmp";
 
 /// Writes to a file and hashes what it wrote.
 struct Tee<'a> {
@@ -846,7 +875,7 @@ mod tests {
             };
             assert_eq!((found.hash, found.body), (BlobStore::hash(&bytes), Body::Stored));
             assert_eq!(blobs.read(found.hash).expect("stored"), bytes);
-            let written = replace_from_blob(folder.path(), "copy.bin", &blobs, found.hash, false, |_| true)
+            let written = replace_from_blob(folder.path(), "copy.bin", &blobs, found.hash, false, Temporary::Core, |_| true)
                 .expect("writes")
                 .expect("an unconditional write happens");
             assert_eq!((written.hash, written.size), (found.hash, bytes.len() as u64));
@@ -891,7 +920,7 @@ mod tests {
             }
             let hash = BlobStore::hash(&bytes);
             assert_eq!(blobs.read(hash).expect("read from the working file"), bytes);
-            let written = replace_from_blob(folder.path(), "copy.pak", &blobs, hash, false, |_| true)
+            let written = replace_from_blob(folder.path(), "copy.pak", &blobs, hash, false, Temporary::Core, |_| true)
                 .expect("writes")
                 .expect("an unconditional write happens");
             assert_eq!(written.hash, hash);
@@ -960,7 +989,7 @@ mod tests {
             panic!("found")
         };
         assert_eq!((found.hash, found.size), (BlobStore::hash(&bytes), SIZE as u64));
-        let written = replace_from_blob(&checkout, "model.bin", &blobs, found.hash, false, |_| true)
+        let written = replace_from_blob(&checkout, "model.bin", &blobs, found.hash, false, Temporary::Core, |_| true)
             .expect("writes")
             .expect("an unconditional write happens");
         assert_eq!(written.hash, found.hash);
@@ -981,6 +1010,8 @@ mod tests {
         assert!(!is_text(&read(dir.path(), "img.bin").expect("reads").expect("exists").bytes));
         assert!(is_internal(".git/HEAD") && is_internal(".silt/checkouts/x/a") && !is_internal("src/.gitignore"));
         assert!(is_internal("vendor/.GIT/config"));
+        assert!(is_internal("assets/.model.bin.silt-tmp") && !is_internal("assets/model.bin.silt-tmp"));
+        assert!(is_internal(&Temporary::OffCore.of(Path::new("assets/model.bin")).to_string_lossy()));
     }
 
     #[test]

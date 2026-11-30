@@ -224,22 +224,13 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
 #[test]
 fn the_daemon_answers_while_a_large_file_is_written_into_its_checkout() {
     let world = world();
-    let (laptop, home) = (&world.laptop, &world.home);
-    laptop.stdout(&["workspace", "record-limit", "--set", "1024"]);
-    // Large enough that copying it takes the core well past a request's
-    // time, and noise, so it's kept raw and copied rather than unpacked.
-    let large = noise_fast(512 << 20, 3);
-    fs::write(laptop.repo.join("model.bin"), &large).expect("write");
-    laptop.silt(&["claude"]);
-    let thread = thread_of(laptop);
-    assert!(eventually(|| home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))));
-    let checkout = checkout_from(&home.silt(&["resume", &thread]).stderr);
-    laptop.silt(&["handoff", &thread]);
+    let home = &world.home;
+    let (thread, checkout, large) = large_file_handed_off_home(&world);
 
     // Asked again and again while it arrives and is written: each answer
     // comes as quickly as when nothing is written. A thread notes when the
     // write's temporary file is there, to tell which answers it overlapped.
-    let (written, partial) = (checkout.join("model.bin"), checkout.join(".model.bin.silt-tmp"));
+    let (written, partial) = (checkout.join("model.bin"), checkout.join(".model.bin.off-core.silt-tmp"));
     let window = std::sync::Arc::new(std::sync::Mutex::new(None::<(Instant, Instant)>));
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let watching = {
@@ -285,7 +276,49 @@ fn the_daemon_answers_while_a_large_file_is_written_into_its_checkout() {
     assert!(eventually(|| home.web("GET", &format!("/api/threads/{thread}/waiting"), None) == serde_json::json!([])));
     // Recorded as the thread's, not taken in as an edit: nothing to hand back.
     let after = home.web("GET", &format!("/api/threads/{thread}/handoff"), None);
-    assert!(after["only_on"].as_array().is_none_or(|only| only.iter().all(|only| only["here"] != true)), "{after}");
+    let only_here = after["only_on"].as_array().into_iter().flatten().filter(|only| only["here"] == true);
+    assert!(only_here.flat_map(|only| only["files"].as_array().cloned().unwrap_or_default()).next().is_none(), "{after}");
+}
+
+#[test]
+fn a_large_file_a_restart_stopped_writing_is_written_after_it() {
+    let world = world();
+    let home = &world.home;
+    let (thread, checkout, large) = large_file_handed_off_home(&world);
+    let partial = checkout.join(".model.bin.off-core.silt-tmp");
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    while !partial.exists() {
+        assert!(Instant::now() < deadline, "the file is being written: {}", home.daemon_log());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let asked = Instant::now();
+    home.silt(&["daemon", "stop"]);
+    eprintln!("the daemon stopped in {:?}, mid-write", asked.elapsed());
+    home.silt(&["log"]);
+    assert!(
+        eventually(|| fs::read(checkout.join("model.bin")).is_ok_and(|bytes| bytes == large)),
+        "the restarted daemon writes it: {}",
+        home.daemon_log()
+    );
+    assert!(eventually(|| home.web("GET", &format!("/api/threads/{thread}/waiting"), None) == serde_json::json!([])));
+    assert!(!partial.exists(), "nothing is left of the write that stopped");
+}
+
+/// A 512 MiB file recorded on the laptop, and its thread resumed at home
+/// and handed off there. Large enough that copying it takes the core well
+/// past a request's time, and noise, so it's kept raw and copied rather
+/// than unpacked.
+fn large_file_handed_off_home(world: &World) -> (String, std::path::PathBuf, Vec<u8>) {
+    let (laptop, home) = (&world.laptop, &world.home);
+    laptop.stdout(&["workspace", "record-limit", "--set", "1024"]);
+    let large = noise_fast(512 << 20, 3);
+    fs::write(laptop.repo.join("model.bin"), &large).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    assert!(eventually(|| home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))));
+    let checkout = checkout_from(&home.silt(&["resume", &thread]).stderr);
+    laptop.silt(&["handoff", &thread]);
+    (thread, checkout, large)
 }
 
 /// [`noise`], a word at a time, for files of hundreds of MiB.
