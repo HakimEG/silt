@@ -1408,6 +1408,33 @@ mod tests {
         assert_eq!(render_diff(&[change]), "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n");
     }
 
+    #[test]
+    fn a_version_no_one_kept_is_marked_with_its_size_and_machine() {
+        let lost = silt_proto::view::NotKeptFile { size: Some(40 << 20), from: Some("desktop".into()), here: false };
+        let change = FileChange {
+            inode: None,
+            old_path: None,
+            new_path: Some("harbour.uasset".into()),
+            old_text: String::new(),
+            new_text: String::new(),
+            binary: true,
+            old_blob: None,
+            new_blob: Some(silt_types::BlobHash([2; 32])),
+            old_unrecorded: None,
+            new_unrecorded: None,
+            not_kept: Some(lost.clone()),
+        };
+        assert!(
+            render_diff(std::slice::from_ref(&change))
+                .ends_with("Not kept file b/harbour.uasset: 40.0 MB (changed on desktop before it was uploaded)\n"),
+            "{}",
+            render_diff(std::slice::from_ref(&change))
+        );
+        assert_eq!(diff_stat(&change).not_kept, Some(lost));
+        let here = silt_proto::view::NotKeptFile { size: None, from: None, here: true };
+        assert_eq!(here.shown(), "(changed on this machine before it was uploaded)");
+    }
+
     #[tokio::test]
     async fn a_text_base_reads_as_text_and_an_unrecorded_file_as_a_whole_change() {
         let data = tempfile::tempdir().expect("temp dir");
