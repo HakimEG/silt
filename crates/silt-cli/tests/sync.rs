@@ -234,30 +234,34 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
 }
 
 #[test]
-fn an_adopted_file_changed_before_its_upload_never_reaches_the_server() {
+fn an_adopted_file_changed_before_its_handoff_never_reaches_the_server() {
     let world = world();
     let laptop = &world.laptop;
     if silt_os::clones_between(&laptop.repo, &laptop.silt_home) {
         // Cloned there, so the store's copy can't change (ADR 0146).
         return;
     }
-    let hold = laptop.silt_home.join("hold-uploads");
-    fs::write(&hold, "").expect("hold");
     let (first, second) = (noise(9 << 20, 1), noise(9 << 20, 2));
     fs::write(laptop.repo.join("model.bin"), &first).expect("write");
     laptop.silt(&["claude"]);
     let thread = thread_of(laptop);
     assert!(eventually(|| world.home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))));
-    let deferred = laptop.silt_home.join("blobs/.deferred");
-    let waiting = || fs::read_dir(&deferred).map_or(0, |entries| entries.count());
-    assert!(waiting() > 0, "the adopted file waits to upload");
+    let held = laptop.silt_home.join("blobs/.held");
+    let waiting = || fs::read_dir(&held).map_or(0, |entries| entries.count());
+    assert!(waiting() > 0, "the adopted file waits for Hand off");
 
-    // Changed in place by the person before it was uploaded.
+    // Changed in place by the person before it was handed off: Hand off says
+    // that version wasn't kept, rather than fail and try it again.
     let mut file = fs::OpenOptions::new().write(true).open(laptop.repo.join("model.bin")).expect("opens");
     std::io::Write::write_all(&mut file, &second).expect("writes");
     drop(file);
-    fs::remove_file(&hold).expect("release");
-    assert!(eventually(|| waiting() == 0), "the uploads are done with: {}", laptop.daemon_log());
+    let handed = laptop.silt(&["handoff", &thread]);
+    let said = String::from_utf8_lossy(&handed.stderr);
+    assert!(said.contains("not kept: model.bin"), "{said}");
+    let view = laptop.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    assert_eq!(view["run"]["state"], "done", "{view}");
+    assert_eq!(view["run"]["not_kept"], serde_json::json!(["model.bin"]), "{view}");
+    assert_eq!(waiting(), 0, "nothing is held back once it's known not to be kept");
     let old = blake3::hash(&first).to_hex().to_string();
     let server_blobs = world.server.data.join("blobs");
     assert!(!dir_has_name(&server_blobs, &old[2..]), "the server holds no part of the version that changed");
@@ -278,8 +282,6 @@ fn dir_has_name(dir: &Path, name: &str) -> bool {
 fn a_file_waiting_for_its_content_is_written_after_the_daemon_restarts() {
     let world = world();
     let (laptop, home) = (&world.laptop, &world.home);
-    let hold = laptop.silt_home.join("hold-uploads");
-    fs::write(&hold, "").expect("hold");
     let large: Vec<u8> = (0..9 * 1024 * 1024 + 7u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
     fs::write(laptop.repo.join("assets.bin"), &large).expect("write");
     laptop.silt(&["claude"]);
@@ -296,7 +298,7 @@ fn a_file_waiting_for_its_content_is_written_after_the_daemon_restarts() {
     assert!(eventually(|| waits(&waiting())), "a restarted daemon still knows the file waits: {}", waiting());
     assert!(!checkout.join("assets.bin").exists());
 
-    fs::remove_file(&hold).expect("release");
+    laptop.silt(&["handoff", &thread]);
     assert!(
         eventually(|| fs::read(checkout.join("assets.bin")).is_ok_and(|bytes| bytes == large)),
         "the file is written once it arrives, though the daemon restarted meanwhile: {}",

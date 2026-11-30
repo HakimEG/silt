@@ -106,19 +106,32 @@ async fn hand_off(store: &Store, remote: &Remote, held: Vec<Held>, running: &Run
             change(file);
         }
     };
+    // Gone from here before anything uploaded it, or an adopted file that
+    // changed since (ADR 0146): no one has that version, and it's no longer
+    // held back. Not an error to try again.
+    let not_kept = async |path: String, hash: BlobHash| {
+        let _ = store.blobs().uploaded(hash).await;
+        let mut run = running.run.lock().expect("never poisoned");
+        run.files.retain(|file| file.path != path);
+        run.not_kept.push(path);
+    };
     let mut ended = None;
     for Held { path, hash, .. } in held {
         if running.stop.load(Ordering::Acquire) {
             ended = Some(None);
             break;
         }
-        let Ok(blob) = store.blobs().open(hash) else {
-            // Gone from here before anything uploaded it: no one has it.
-            let _ = store.blobs().uploaded(hash).await;
-            let mut run = running.run.lock().expect("never poisoned");
-            run.files.retain(|file| file.path != path);
-            run.not_kept.push(path);
-            continue;
+        let blob = match store.blobs().open(hash) {
+            Ok(blob) => blob,
+            Err(error) if is_not_kept(&error) => {
+                not_kept(path, hash).await;
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(%hash, %error, "Hand off stopped");
+                ended = Some(Some(format!("couldn't read {path}: {error}")));
+                break;
+            }
         };
         change(&path, &mut |file| file.state = HandoffFileState::Moving);
         let watch = |sent: u64| {
@@ -139,6 +152,7 @@ async fn hand_off(store: &Store, remote: &Remote, held: Vec<Held>, running: &Run
                 ended = Some(None);
                 break;
             }
+            Err(RemoteError::Io(error)) if silt_store::not_kept(&error).is_some() => not_kept(path, hash).await,
             Err(error) => {
                 tracing::warn!(%hash, %error, "Hand off stopped");
                 ended = Some(Some(error.to_string()));
@@ -160,4 +174,10 @@ async fn hand_off(store: &Store, remote: &Remote, held: Vec<Held>, running: &Run
         }
         None => run.state = HandoffState::Done,
     }
+}
+
+/// Whether reading a held-back blob failed because this machine no longer
+/// has its bytes, rather than for a reason that may pass.
+fn is_not_kept(error: &std::io::Error) -> bool {
+    silt_store::not_kept(error).is_some() || error.kind() == std::io::ErrorKind::NotFound
 }
