@@ -1413,6 +1413,17 @@ impl Core {
     /// it to Auto's check for an agent without an auto mode of its own
     /// (ADR 0132), and leaves the rest to the person (ADR 0022).
     async fn permission_asked(&mut self, thread: ThreadId, permission: Permission) {
+        // The agent waits for the answer, so the files it asks to change are
+        // read first, ahead of a new thread's first scan (#376).
+        let run = &self.acp[&thread];
+        let (checkout_id, cwd) = (run.checkout_id, run.checkout.clone());
+        let ahead: Vec<PathBuf> = permission.locations.iter().map(|path| cwd.join(path)).collect();
+        if !ahead.is_empty()
+            && self.checkouts.contains_key(&checkout_id)
+            && let Err(error) = self.capture_ahead(checkout_id, &ahead).await
+        {
+            warn!(%error, "could not read the files a tool call asks to change");
+        }
         let preset = self.capped_preset(thread, self.preset(thread));
         let run = self.acp.get_mut(&thread).expect("caller checked");
         if !run.presents_plans && plan_put(run, &permission.tool_call_id).is_some() {

@@ -4,7 +4,7 @@
 //! read; capture reads only the rest.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use silt_checkout::{DiskEntry, ImportFile};
 use silt_git::{ListedFile, Repo};
@@ -283,16 +283,12 @@ impl Core {
             };
             let ahead: Vec<PathBuf> = paths
                 .iter()
-                .filter(|path| {
-                    let Ok(relative) = path.strip_prefix(&root) else {
-                        return false;
-                    };
-                    let relative = relative.to_string_lossy().replace('\\', "/");
+                .filter_map(|path| {
+                    let relative = checkout_relative(&root, path)?;
                     let waiting = queue.len();
                     queue.retain(|queued| *queued != relative);
-                    queue.len() != waiting
+                    (queue.len() != waiting).then(|| root.join(&relative))
                 })
-                .cloned()
                 .collect();
             if !ahead.is_empty() {
                 self.ingest_paths(row, ahead).await?;
@@ -300,6 +296,20 @@ impl Core {
         }
         Ok(())
     }
+}
+
+/// `path` as a checkout path under `root`, `/`-separated. An agent may name
+/// it otherwise than the checkout's record does, as Windows' `\\?\` form or
+/// through a link, so its canonical form is tried too.
+fn checkout_relative(root: &Path, path: &Path) -> Option<String> {
+    let of = |root: &Path, path: &Path| {
+        let relative = path.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+        (!relative.is_empty()).then_some(relative)
+    };
+    of(root, &silt_os::simplified(path.to_owned())).or_else(|| {
+        let (root, path) = (silt_os::canonicalize(root).ok()?, silt_os::canonicalize(path).ok()?);
+        of(&root, &path)
+    })
 }
 
 /// How a file of a new thread's first scan stands against its listing
@@ -363,6 +373,25 @@ mod tests {
         );
         let answered: HashMap<&str, GitOid> = [("kept", OID)].into();
         assert!(!unanswered(&listing, &answered, &rows), "untracked files are read anyway");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod paths {
+    use super::*;
+
+    #[test]
+    fn a_file_named_through_a_link_to_the_checkout_is_the_checkouts() {
+        let place = tempfile::tempdir().expect("temp dir");
+        let root = place.path().join("checkout");
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("writes");
+        std::os::unix::fs::symlink(&root, place.path().join("link")).expect("links");
+        assert_eq!(checkout_relative(&root, &root.join("src/main.rs")).as_deref(), Some("src/main.rs"));
+        let linked = place.path().join("link/src/main.rs");
+        assert_eq!(checkout_relative(&root, &linked).as_deref(), Some("src/main.rs"));
+        assert_eq!(checkout_relative(&root, &root), None, "the checkout itself isn't one of its files");
+        assert_eq!(checkout_relative(&root, place.path()), None);
     }
 }
 
