@@ -398,6 +398,10 @@ async fn writes_waiting_for_a_blob_are_kept_across_reopen_until_it_arrives() {
     assert_eq!(parked, [write(large, true), write(base, false)], "a forced write stays forced");
     store.unpark_writes(large).await.expect("forgets");
     assert_eq!(store.parked_writes().await.expect("reads"), [write(base, false)]);
+    let other = DeltaId::new(ActorId(1), Lamport(2));
+    store.park_write(checkout.id, other, base, false).await.expect("parks another file's");
+    store.unpark_write(checkout.id, inode, base).await.expect("forgets one file's");
+    assert_eq!(store.parked_writes().await.expect("reads"), [ParkedWrite { checkout: checkout.id, inode: other, blob: base, force: false }]);
     store.remove_thread(THREAD).await.expect("removes");
     assert!(store.parked_writes().await.expect("reads").is_empty(), "nor once its thread is gone");
 }

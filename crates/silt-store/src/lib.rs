@@ -1903,6 +1903,15 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets one checkout file's write of blob `blob`, now on disk.
+    pub async fn unpark_write(&self, checkout: CheckoutId, inode: DeltaId, blob: BlobHash) -> Result<(), StoreError> {
+        let (checkout, inode, blob) = (checkout.0, postcard::to_allocvec(&inode)?, blob.0.as_slice());
+        sqlx::query!("DELETE FROM parked_writes WHERE checkout_id = ? AND inode = ? AND blob = ?", checkout, inode, blob)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn add_session(&self, session: &SessionRecord, now_ms: i64) -> Result<(), StoreError> {
         let (thread, checkout) = (id_bytes(session.thread.0), session.checkout_id.0);
         sqlx::query!(
