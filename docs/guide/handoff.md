@@ -26,7 +26,7 @@ Hand off sends them, so another machine can resume the thread whole:
 silt handoff <thread>
 ```
 
-The button in the Handoff section does the same, and shows each file's progress. A Hand off goes on in the background, can be stopped, and picks up where it was the next time. A file over the server's size limit stays on this machine, and the thread says so. A file that changed or went before it was uploaded loses that version, which the thread lists as not kept.
+The button in the Handoff section does the same, and shows each file's progress. A Hand off goes on in the background, can be stopped, and picks up where it was the next time. A file over the server's size limit stays on this machine, and the thread says so. A file that changed or went before it was uploaded loses that version, which the thread lists as not kept. That's kept for good: the machine tells the server at its next push, and from then on diffs mark that version `not kept`, its file page says where it changed, and reverting or forking to a turn that had it names it and writes back the rest.
 
 Large attachments to the conversation, such as screenshots and videos, don't wait: they upload in the background after it.
 
