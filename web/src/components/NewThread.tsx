@@ -21,7 +21,6 @@ import { projectName, shortPath } from '../projects'
 import { keys, message } from '../query'
 import { byActivity } from '../sections'
 import type { NewThreadSearch } from '../router'
-import { useMedia } from '../media'
 import { formatKeys } from '../shortcuts'
 import { store, stored } from '../stored'
 import { ago } from '../time'
@@ -800,7 +799,6 @@ export function NewThread() {
     setError(undefined)
     add(files, pasted).catch((failure: unknown) => setError(message(failure)))
   }
-  const narrow = useMedia('(max-width: 767px)')
   const devices = status.data?.servers?.length ?? 0
   const device = status.data?.servers?.[0]?.name ?? 'this machine'
   const busyHere = (threads.data ?? []).some((thread) => thread.repo === repo && repo !== '' && thread.agent_state === 'working')
@@ -1015,7 +1013,6 @@ export function NewThread() {
                     settings={settings}
                     value={settingValue}
                     onSetting={(id, value) => setChosenSettings({ ...chosenSettings, [id]: value })}
-                    narrow={narrow}
                   />
                   {agent && <UsageRing agent={agent} />}
                 </>

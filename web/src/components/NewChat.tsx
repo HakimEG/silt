@@ -8,7 +8,6 @@ import { useWorkspace } from '../workspace'
 import { ATTACH, useAttachments } from '../attachments'
 import { NEW_CHAT_DRAFT, useDraft } from '../drafts'
 import { useHeldSend } from '../heldSend'
-import { useMedia } from '../media'
 import { keys, message } from '../query'
 import { addSending } from '../sending'
 import { hosted } from '../served'
@@ -82,7 +81,6 @@ export function NewChat() {
     setError(undefined)
     add(files, pasted).catch((failure: unknown) => setError(message(failure)))
   }
-  const narrow = useMedia('(max-width: 767px)')
   const device = status.data?.servers?.[0]?.name ?? 'this machine'
   const synced = (status.data?.servers?.length ?? 0) > 0
 
@@ -218,7 +216,6 @@ export function NewChat() {
                   settings={settings}
                   value={settingValue}
                   onSetting={(id, value) => setChosenSettings({ ...chosenSettings, [id]: value })}
-                  narrow={narrow}
                 />
                 {agent && <UsageRing agent={agent} />}
               </>

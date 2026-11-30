@@ -15,47 +15,12 @@ import { message } from '../query'
 import { matching, typedCommand } from '../slashCommands'
 import { Icon, Menu, type MenuItem, cx } from '../ui'
 import { DICTATION_KEYS, hasVoiceNote, insertWords, showKeyHint, taking, useDictation } from '../voice'
-import { ComposerFolded } from './composerFolded'
 import { RoundButton } from './RoundButton'
 import { useComposerHistory } from './useComposerHistory'
 import { Keys, VoiceBar, VoiceButton, VoiceNote, VoiceOffer } from './VoiceButton'
 import { SnowDrift } from './Seasonal'
 
 export { RoundButton }
-
-/**
- * Folds the row whose tools `content` holds when they're wider than `room`, and unfolds it once they'd fit
- * again. Folded, a change in what the row holds, such as another agent's settings, measures it unfolded anew.
- */
-function useFolded() {
-  const room = useRef<HTMLSpanElement>(null)
-  const content = useRef<HTMLSpanElement>(null)
-  const [folded, setFolded] = useState(false)
-  const unfolded = useRef(0)
-  const foldedWidth = useRef<number | undefined>(undefined)
-  useLayoutEffect(() => {
-    const [outer, inner] = [room.current, content.current]
-    if (!outer || !inner || typeof ResizeObserver === 'undefined') return undefined
-    const fit = () => {
-      const width = inner.offsetWidth
-      if (!folded) {
-        unfolded.current = width
-        if (width > outer.clientWidth) setFolded(true)
-      } else if (foldedWidth.current === undefined) {
-        foldedWidth.current = width
-      } else if (outer.clientWidth >= unfolded.current || width !== foldedWidth.current) {
-        foldedWidth.current = undefined
-        setFolded(false)
-      }
-    }
-    fit()
-    const observer = new ResizeObserver(fit)
-    observer.observe(outer)
-    observer.observe(inner)
-    return () => observer.disconnect()
-  }, [folded])
-  return { room, content, folded }
-}
 
 /** The pane each box is in, found once: looking for it walked every ancestor's style at each key. */
 const panes = new WeakMap<HTMLElement, HTMLElement | null>()
@@ -365,7 +330,6 @@ export function ComposerBox({
       onSend(false)
     }
   })
-  const { room, content, folded } = useFolded()
   const [dragging, setDragging] = useState(false)
   const typed = typedCommand(value)
   // The text Escape closed the menu on; it opens again once the text changes.
@@ -663,8 +627,8 @@ export function ComposerBox({
           )}
         </div>
       </div>
-      {/* Under the box, one row: + and the microphone in line, a note or hint, and the agent's settings on the right,
-          folded into one chip where they don't fit; while a take runs, the take in their place. */}
+      {/* Under the box, one row: + and the microphone in line, a note or hint, and the agent's settings on the right;
+          while a take runs, the take in their place. */}
       <div className="flex min-h-9 items-center gap-2 px-1 pt-1">
         {take ? (
           <>
@@ -685,10 +649,8 @@ export function ComposerBox({
             {left && <span className="flex max-w-[60%] min-w-0 shrink items-center gap-2 overflow-hidden">{left}</span>}
           </>
         )}
-        <span ref={room} className={cx('min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]', take && 'hidden')}>
-          <span ref={content} className="ml-auto flex w-max items-center gap-0.5 *:shrink-0">
-            <ComposerFolded.Provider value={folded}>{tools}</ComposerFolded.Provider>
-          </span>
+        <span className={cx('min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]', take && 'hidden')}>
+          <span className="ml-auto flex w-max items-center gap-0.5 *:shrink-0">{tools}</span>
         </span>
       </div>
     </div>

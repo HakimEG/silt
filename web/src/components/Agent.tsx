@@ -1051,18 +1051,13 @@ export function AgentDock({
       )}
       {!live && !elsewhere && hosted() && <ContinueOn thread={thread} act={act} />}
       {live ? (
-        <AgentSettings
-          settings={status.settings}
-          onSetting={(id, value) => act(api.setSetting(thread, id, value))}
-          narrow={narrow}
-        />
+        <AgentSettings settings={status.settings} onSetting={(id, value) => act(api.setSetting(thread, id, value))} />
       ) : (
         startable && (
           <AgentSettings
             settings={seenSettings}
             value={startValue}
             onSetting={(id, value) => setChosenSettings({ ...chosenSettings, [id]: value })}
-            narrow={narrow}
           />
         )
       )}
