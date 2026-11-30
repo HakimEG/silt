@@ -68,14 +68,17 @@ impl Core {
         if self.deferred.running.load(Ordering::Acquire) || failed_lately || self.data_dir.join(HOLD_UPLOADS).exists() {
             return;
         }
-        let waiting: Vec<(BlobHash, Remote)> = self
+        let waiting: Vec<(BlobHash, FamilyId, Remote)> = self
             .store
             .blobs()
             .deferred_uploads()
             .unwrap_or_default()
             .into_iter()
             .filter(|(hash, _)| !self.deferred.awaiting_push.values().any(|(_, held)| held.contains(hash)))
-            .filter_map(|(hash, family)| Some((hash, self.remote_of(family.parse().ok()?)?.clone())))
+            .filter_map(|(hash, family)| {
+                let family = family.parse().ok()?;
+                Some((hash, family, self.remote_of(family)?.clone()))
+            })
             .collect();
         if waiting.is_empty() {
             return;
@@ -707,12 +710,14 @@ impl Core {
         let fetching = |source| CoreError::Server { doing: "fetch a file", source };
         let state = remote.blob_state(hash).await.map_err(fetching)?;
         note_if_not_kept(&self.store, hash, &state);
+        let fetched = Fetched { family, hash, told: &self.fetches.told };
         if state.stored && state.size.is_some_and(|size| size > silt_proto::BLOB_CHUNK) {
-            fetch_blob(remote, &self.store, &self.data_dir.join(DOWNLOADS), hash, &self.fetches.told).await.map_err(fetching)?;
+            fetch_blob(remote, &self.store, &self.data_dir.join(DOWNLOADS), fetched).await.map_err(fetching)?;
             return Ok(self.store.blobs().get(hash).await?);
         }
         let bytes = remote.get_blob(hash).await.map_err(fetching)?;
         self.store.blobs().put(&bytes).await?;
+        acknowledge(&self.store, family, hash).await;
         Ok(bytes)
     }
 
@@ -740,6 +745,7 @@ impl Core {
         }
         let bytes = remote.get_blob(hash).await.map_err(|source| CoreError::Server { doing: "fetch a file", source })?;
         self.store.blobs().put(&bytes).await?;
+        acknowledge(&self.store, family, hash).await;
         Ok(self.store.blobs().contains(hash))
     }
 
@@ -802,7 +808,8 @@ impl Core {
             let (events, store, downloads) = (self.events.clone(), self.store.clone(), self.data_dir.join(DOWNLOADS));
             let told = self.fetches.told.clone();
             tokio::spawn(async move {
-                let result = fetch_blob(&remote, &store, &downloads, hash, &told).await.map_err(|error| {
+                let fetched = Fetched { family, hash, told: &told };
+                let result = fetch_blob(&remote, &store, &downloads, fetched).await.map_err(|error| {
                     let error = error.to_string();
                     told.lock().expect("never poisoned").insert(hash, Err(error.clone()));
                     error
@@ -939,14 +946,29 @@ struct Parked {
     force: bool,
 }
 
+/// A blob to fetch from `family`'s home server, and where to say what the
+/// server said of it.
+struct Fetched<'a> {
+    family: FamilyId,
+    hash: BlobHash,
+    told: &'a Told,
+}
+
+/// Notes that `family`'s home server has blob `hash`, so eviction may drop
+/// it (ADR 0155). Not noted, it's only kept longer.
+pub(crate) async fn acknowledge(store: &Store, family: FamilyId, hash: BlobHash) {
+    if let Err(error) = store.blobs().acknowledge(family, vec![hash]).await {
+        warn!(%hash, %error, "could not note that the server has a file");
+    }
+}
+
 /// Streams blob `hash` from the server into the store, going on from what
 /// an earlier try left. `false` when the server doesn't have it whole yet.
 async fn fetch_blob(
     remote: &Remote,
     store: &Store,
     downloads: &std::path::Path,
-    hash: BlobHash,
-    told: &Told,
+    Fetched { family, hash, told }: Fetched<'_>,
 ) -> Result<bool, RemoteError> {
     if store.blobs().contains(hash) {
         return Ok(true);
@@ -967,6 +989,7 @@ async fn fetch_blob(
         store.blobs().remove(stored).await?;
         return Err(RemoteError::Io(std::io::Error::other(format!("the server's copy of {hash} doesn't match its hash"))));
     }
+    acknowledge(store, family, hash).await;
     Ok(true)
 }
 
@@ -1091,16 +1114,26 @@ pub(crate) async fn send_push(
             tracing::warn!(hash = %blob.hash, %error, "could not note a file held back");
         }
     }
-    if let Err(error) = upload_blobs(remote, store, uploaded, blobs).await {
-        return PushAnswer {
-            family,
-            epoch,
-            generation: None,
-            outcome: Outcome::Failed,
-            error: Some(format!("could not upload a file to the server: {error}")),
-        };
-    }
+    let on_server = match upload_blobs(remote, store, uploaded, blobs).await {
+        Ok(on_server) => on_server,
+        Err(error) => {
+            return PushAnswer {
+                family,
+                epoch,
+                generation: None,
+                outcome: Outcome::Failed,
+                error: Some(format!("could not upload a file to the server: {error}")),
+            };
+        }
+    };
     let (generation, outcome, error) = remote.push(family, deltas).await;
+    // Only once the deltas naming them are there too, so the server keeps
+    // them rather than collect them as named by nothing.
+    if error.is_none()
+        && let Err(error) = store.blobs().acknowledge(family, on_server).await
+    {
+        tracing::warn!(%error, "could not note which files the server has");
+    }
     if error.is_none() {
         send_not_kept(remote, store, family).await;
     }
@@ -1180,8 +1213,8 @@ fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> Referenc
 /// Sends the large files waiting since their deltas went, one at a time,
 /// each going on from what the server has (ADR 0121). One that fails stays
 /// noted for the next try.
-pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, Remote)>) -> Result<(), String> {
-    for (hash, remote) in waiting {
+pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, FamilyId, Remote)>) -> Result<(), String> {
+    for (hash, family, remote) in waiting {
         let Ok(blob) = store.blobs().open(hash) else {
             // Erased since: nothing to send.
             let _ = store.blobs().uploaded(hash).await;
@@ -1190,6 +1223,7 @@ pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, Remot
         match remote.upload_blob(hash, blob).await {
             Ok(()) => {
                 let _ = store.blobs().uploaded(hash).await;
+                acknowledge(store, family, hash).await;
             }
             // Too large for this server: it stays on this machine, and isn't
             // tried again until the daemon starts again.
@@ -1204,16 +1238,21 @@ pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, Remot
     Ok(())
 }
 
-/// Sends the server the blobs it hasn't had from here yet. A blob missing
-/// here came from elsewhere, so the server has it already.
+/// Sends the server the blobs it hasn't had from here yet, and says which
+/// of those here it has. A blob missing here came from elsewhere, so the
+/// server has it already.
 async fn upload_blobs(
     remote: &Remote,
     store: &Store,
     uploaded: &Mutex<HashSet<BlobHash>>,
     blobs: Vec<BlobHash>,
-) -> Result<(), RemoteError> {
+) -> Result<Vec<BlobHash>, RemoteError> {
+    let mut on_server = Vec::new();
     for hash in blobs {
         if uploaded.lock().expect("lock").contains(&hash) {
+            if store.blobs().refused(hash).is_none() {
+                on_server.push(hash);
+            }
             continue;
         }
         let Ok(blob) = store.blobs().open(hash) else {
@@ -1226,9 +1265,12 @@ async fn upload_blobs(
                 warn!(%hash, %message, "the server won't keep this file");
                 let _ = store.blobs().note_refused(hash, &message).await;
             }
-            outcome => outcome?,
+            outcome => {
+                outcome?;
+                on_server.push(hash);
+            }
         }
         uploaded.lock().expect("lock").insert(hash);
     }
-    Ok(())
+    Ok(on_server)
 }

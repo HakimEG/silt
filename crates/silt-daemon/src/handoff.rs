@@ -85,7 +85,7 @@ impl Core {
             self.handoffs.runs.insert(thread, running.clone());
             let store = self.store.clone();
             tokio::spawn(async move {
-                hand_off(&store, &remote, family, held, &running).await;
+                hand_off(&store, (family, &remote), held, &running).await;
                 crate::sync::send_not_kept(&remote, &store, family).await;
             });
         }
@@ -102,7 +102,7 @@ impl Core {
 }
 
 /// Uploads each held-back file in turn, noting how far each got.
-async fn hand_off(store: &Store, remote: &Remote, family: FamilyId, held: Vec<Held>, running: &Running) {
+async fn hand_off(store: &Store, (family, remote): (FamilyId, &Remote), held: Vec<Held>, running: &Running) {
     let change = |path: &str, change: &mut dyn FnMut(&mut HandoffFile)| {
         let mut run = running.run.lock().expect("never poisoned");
         if let Some(file) = run.files.iter_mut().find(|file| file.path == path) {
@@ -151,6 +151,7 @@ async fn hand_off(store: &Store, remote: &Remote, family: FamilyId, held: Vec<He
         match remote.upload_blob_watched(hash, blob, watch).await {
             Ok(()) => {
                 let _ = store.blobs().uploaded(hash).await;
+                crate::sync::acknowledge(store, family, hash).await;
                 change(&path, &mut |file| (file.sent, file.state) = (file.size, HandoffFileState::Done));
             }
             // It stays held back here, and Hand off tries it again.

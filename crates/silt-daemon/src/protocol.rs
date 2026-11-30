@@ -1469,6 +1469,9 @@ pub enum Request {
     /// Compresses chunks stored uncompressed and gives the space deleted
     /// rows left back to the disk, holding the store meanwhile.
     Compact,
+    /// Evicts files the server has, least recently read first, until the
+    /// blobs fit their budget, as the daemon does now and then (ADR 0155).
+    Evict,
     Shutdown,
 }
 
@@ -2073,6 +2076,16 @@ pub struct Compaction {
     pub before: u64,
     pub after: u64,
     pub recompressed: usize,
+}
+
+/// What eviction gave back, and how much the blobs kept as files take now
+/// of their budget (ADR 0155).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Eviction {
+    pub blobs: usize,
+    pub bytes: u64,
+    pub used: u64,
+    pub budget: u64,
 }
 
 /// A page of a diff's files: `limit` of them from the `offset`th.

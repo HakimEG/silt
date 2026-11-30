@@ -308,6 +308,19 @@ pub fn daemon_status() -> Result<(), Exn<CliError>> {
     Ok(())
 }
 
+pub fn daemon_evict() -> Result<(), Exn<CliError>> {
+    ensure_daemon()?;
+    let evicted: silt_daemon::protocol::Eviction = call(&Request::Evict)?;
+    println!(
+        "evicted {} files the server has ({}); files kept: {} of a {} budget",
+        evicted.blobs,
+        size_of(evicted.bytes),
+        size_of(evicted.used),
+        size_of(evicted.budget)
+    );
+    Ok(())
+}
+
 pub fn daemon_compact() -> Result<(), Exn<CliError>> {
     ensure_daemon()?;
     let compacted: silt_daemon::protocol::Compaction = call(&Request::Compact)?;

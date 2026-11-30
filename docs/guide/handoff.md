@@ -30,6 +30,15 @@ The button in the Handoff section does the same, and shows each file's progress.
 
 Large attachments to the conversation, such as screenshots and videos, don't wait: they upload in the background after it.
 
+### Disk used by recorded files
+Each machine keeps copies of the files its threads record, within a budget of 20 GiB. Over it, the daemon removes the copies the server has, those read longest ago first, and fetches one again when a checkout, a fork, a revert or a file page needs it. Copies the server doesn't have yet stay, but for older versions of a large file that no Hand off would send, since a newer one replaced them. Set the budget in GiB in `storage.json` in Silt's data directory:
+
+```json
+{ "blob_budget_gib": 50 }
+```
+
+The daemon looks every few hours; `silt daemon evict` does it now and says how much the copies take.
+
 ## On the other machine
 In a clone of the same repository, continue the thread:
 
