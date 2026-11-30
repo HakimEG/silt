@@ -2301,10 +2301,11 @@ function ThreadBody({
       setSheet(true)
       return
     }
-    if (!panel || tab !== 'changes') {
-      setTab('changes')
-      setPanel(true)
-    } else setPanel(false)
+    // Only opens and closes it, whichever tab it's on, as D does: its tabs switch what it shows.
+    if (panel) {
+      setFull(false)
+      setPanel(false)
+    } else setPanel(true)
   }
   const busy = agent?.state === 'working' || agent?.state === 'awaiting_permission' || agent?.state === 'starting'
   // A plan waiting for approval is still that turn's to finish.

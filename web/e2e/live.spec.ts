@@ -878,6 +878,17 @@ test('what an agent shows opens beside the thread: an artifact in a sandbox, its
   const list = page.getByTestId('artifact-list')
   await expect(list).toContainText('2 versions')
   await expect(list.getByTestId('shown-image')).toBeVisible()
+
+  // The header's toggle closes the panel from an artifact, rather than switch it to Changes, and reopens it where it was.
+  await list.getByRole('button', { name: /Rescan benchmark/ }).click()
+  await expect(viewer.getByTestId('artifact-frame')).toBeVisible()
+  const toggle = page.getByRole('button', { name: 'Changes', exact: true })
+  await toggle.click()
+  await expect(viewer).toBeHidden()
+  await expect(page.getByRole('tab', { name: /^Changes/ })).toBeHidden()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await toggle.click()
+  await expect(viewer.getByTestId('artifact-frame')).toBeVisible()
 })
 
 test('an agent shows a video that plays in place and in the viewer, and an image that opens on its preview, zooms and loads its original', async ({
