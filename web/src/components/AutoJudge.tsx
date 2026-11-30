@@ -1,6 +1,7 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import type { AutoCheck, Judge } from '../api'
 import { sameJudge } from '../judges'
+import { agentKey } from '../rules'
 import { Icon, cx } from '../ui'
 import { AgentMark } from './AgentMark'
 
@@ -42,7 +43,12 @@ export function JudgeRow({
   const row = useRef<HTMLButtonElement>(null)
   const [at, setAt] = useState<{ top: number; left?: number; right?: number; width?: number; height?: number } | null>(null)
   const judgeAgent = check.judge.kind === 'thread' ? agent : check.judge.agent
-  const label = check.judge.kind === 'thread' ? `Same as this thread · ${modelOf(check.name)}` : check.name
+  const agyThread = check.judge.kind === 'thread' && agentKey(agent) === 'agy'
+  const label = agyThread
+    ? 'None · choose another agent'
+    : check.judge.kind === 'thread'
+      ? `Same as this thread · ${modelOf(check.name)}`
+      : check.name
   const open = () => {
     const menu = row.current?.closest('[role="dialog"]')?.getBoundingClientRect()
     const box = row.current?.getBoundingClientRect()
@@ -191,6 +197,7 @@ function JudgeList({
           'Same as this thread',
           { kind: 'thread' },
           `${ownName} on ${modelOf(check.judge.kind === 'thread' ? check.name : 'its model')}; it follows the thread’s model`,
+          agentKey(agent) === 'agy' ? "Antigravity can't run as Auto's judge; choose another agent" : undefined,
         )}
         {others.length === 0 && (
           <p className="mt-1 border-t border-line-subtle px-2 pt-2 pb-1 text-xs text-fg-3">
