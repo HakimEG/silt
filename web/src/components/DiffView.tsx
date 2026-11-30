@@ -409,7 +409,7 @@ const HunkView = memo(function HunkView({
         aria-hidden="true"
         tabIndex={-1}
         title="Comment on this line; drag for more"
-        className="absolute top-0.5 -left-2 z-10 hidden h-4 w-4 items-center justify-center rounded-sm bg-accent text-on-accent shadow-sm group-hover:flex pointer-coarse:!hidden"
+        className="absolute top-0.5 -left-2 z-[1] hidden h-4 w-4 items-center justify-center rounded-sm bg-accent text-on-accent shadow-sm group-hover:flex pointer-coarse:!hidden"
         onMouseDown={(event) => {
           if (event.button !== 0) return
           event.preventDefault()
@@ -592,7 +592,7 @@ const HunkView = memo(function HunkView({
         <div
           data-hunk={`${file.path}#${index}`}
           className={cx(
-            'flex items-center gap-3 bg-info-tint/50 px-3 font-mono text-2xs leading-6 text-info',
+            'flex scroll-mt-[calc(var(--sticky-top,0px)+2.25rem)] items-center gap-3 bg-info-tint/50 px-3 font-mono text-2xs leading-6 text-info',
             current && 'ring-2 ring-accent ring-inset',
           )}
         >

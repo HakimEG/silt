@@ -118,10 +118,13 @@ export function DiffBlock({
 }) {
   const [folded, setFolded] = useState(false)
   return (
-    <section id={id} className={cx('overflow-hidden rounded-md border border-line bg-elevated', className)}>
+    <section
+      id={id}
+      className={cx('scroll-mt-[var(--sticky-top,0px)] overflow-clip rounded-md border border-line bg-elevated', className)}
+    >
       <header
         className={cx(
-          'flex items-center gap-2 bg-surface-1 px-3 py-1.5 font-mono text-2xs text-fg-2',
+          'sticky top-[var(--sticky-top,0px)] z-[5] flex items-center gap-2 bg-surface-1 px-3 py-1.5 font-mono text-2xs text-fg-2',
           !folded && 'border-b border-line',
         )}
       >

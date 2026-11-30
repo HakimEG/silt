@@ -387,29 +387,31 @@ function Review({ thread, summary }: { thread: string; summary: ThreadSummary })
             )}
           />
         </div>
-        <section ref={pane} aria-label="changes" className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
-          <OutdatedDrafts drafts={outdated} review={review} />
-          {error && <p className="text-sm text-danger">{message(error)}</p>}
-          {(stats.isPending || (whole && diff.isPending)) && <Skeleton className="h-32" />}
-          <HiddenNote hidden={spec} />
-          {whole === false && (
-            <FilesByStats thread={thread} stats={filtered(stats.data ?? [], filter)} of={spec} commenting={commenting} />
-          )}
-          {whole && files.length === 0 && !diff.isPending && <p className="text-sm text-fg-2">No changes.</p>}
-          {whole && shown.length > 0 && (
-            <DiffView
-              files={shown}
-              layout={kept.layout}
-              viewFiles={thread}
-              commenting={commenting}
-              anchors
-              picked={cursor?.path}
-              cursor={cursor}
-              ask={ask}
-              fresh={(path) => fresh.get(path)}
-              hunkNote={(file, _, index) => <TurnNote thread={thread} turns={turnsOf(file, index)} said={turns.data ?? []} />}
-            />
-          )}
+        <section ref={pane} aria-label="changes" className="min-w-0 flex-1 overflow-y-auto">
+          <div className="flex flex-col gap-3 px-5 py-4">
+            <OutdatedDrafts drafts={outdated} review={review} />
+            {error && <p className="text-sm text-danger">{message(error)}</p>}
+            {(stats.isPending || (whole && diff.isPending)) && <Skeleton className="h-32" />}
+            <HiddenNote hidden={spec} />
+            {whole === false && (
+              <FilesByStats thread={thread} stats={filtered(stats.data ?? [], filter)} of={spec} commenting={commenting} />
+            )}
+            {whole && files.length === 0 && !diff.isPending && <p className="text-sm text-fg-2">No changes.</p>}
+            {whole && shown.length > 0 && (
+              <DiffView
+                files={shown}
+                layout={kept.layout}
+                viewFiles={thread}
+                commenting={commenting}
+                anchors
+                picked={cursor?.path}
+                cursor={cursor}
+                ask={ask}
+                fresh={(path) => fresh.get(path)}
+                hunkNote={(file, _, index) => <TurnNote thread={thread} turns={turnsOf(file, index)} said={turns.data ?? []} />}
+              />
+            )}
+          </div>
         </section>
       </div>
     </div>
