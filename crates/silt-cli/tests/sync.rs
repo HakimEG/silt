@@ -161,7 +161,10 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
         "the conversation doesn't wait for the file: {}",
         home.stdout(&["log"])
     );
-    assert_eq!(kept_compressed(laptop, large), compressed, "kept compressed only when that saves space");
+    // Where the volume doesn't clone, the laptop adopts it: no copy at all,
+    // which no compressed copy beats (ADR 0154).
+    let stored_here = silt_os::clones_between(&laptop.repo, &laptop.silt_home);
+    assert_eq!(kept_compressed(laptop, large), compressed && stored_here, "kept compressed only when that saves space");
     let resumed = home.silt(&["resume", &thread]);
     let checkout = checkout_from(&resumed.stderr);
     assert_eq!(
