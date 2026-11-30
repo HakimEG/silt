@@ -609,7 +609,7 @@ function PhoneFiles({
   const base = (path: string) => path.split('/').pop() ?? path
   return (
     <div className="flex flex-col">
-      <div className="flex items-center gap-2 border-b border-line bg-surface-1 px-4 py-1">
+      <div className="sticky top-[var(--sticky-top,0px)] z-[5] flex items-center gap-2 border-b border-line bg-surface-1 px-4 py-1">
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-mono text-xs">{file.path}</span>
           <span className="flex items-center gap-2 font-mono text-2xs text-fg-2">

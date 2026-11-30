@@ -38,7 +38,7 @@ import { keys, message } from '../query'
 import { ForkedNote, RevertedNote, UnrestorableNote } from './Unrestored'
 import { useNow } from '../now'
 import { useMedia } from '../media'
-import { MainScroll } from '../scroll'
+import { MainScroll, useStickyTop } from '../scroll'
 import { hosted } from '../served'
 import { useClearSentDraft, useLive, usePresence } from '../session'
 import { type Sending, addSending, arrived, dropSending, useSending } from '../sending'
@@ -2304,6 +2304,7 @@ function ThreadBody({
   const roomy = desktop && !hosted()
   // Where the changes panel puts what it compares and how, so the inspector keeps one row of tabs.
   const [diffControls, setDiffControls] = useState<HTMLElement | null>(null)
+  const stickyInspectorBar = useStickyTop()
   const showChanges = () => {
     const phone = window.matchMedia('(max-width: 1023px)').matches
     if (phone) {
@@ -2369,8 +2370,8 @@ function ThreadBody({
                                 />
                               </Suspense>
                             ) : (
-                              <div className="flex flex-col">
-                                <div className="sticky top-0 z-10 flex shrink-0 flex-col bg-bg">
+                              <div className="flex flex-col [--sticky-top:3rem]">
+                                <div ref={stickyInspectorBar} className="sticky top-0 z-10 flex shrink-0 flex-col bg-bg">
                                   <div className="flex min-h-12 flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-1.5">
                                     <Tabs
                                       label="inspector"
@@ -2482,7 +2483,7 @@ function ThreadBody({
                             waiting={agent?.state === 'awaiting_input' || agent?.state === 'awaiting_permission'}
                             onChanges={showChanges}
                           />
-                          <div className="mx-auto flex w-full max-w-(--read-width) flex-1 flex-col px-4 md:px-6">
+                          <div className="mx-auto flex w-full max-w-(--read-width) flex-1 flex-col px-4 [--sticky-top:3rem] md:px-6">
                             {askedHere && (
                               <div className="pt-3">
                                 <AskedNote ask={askedHere} />

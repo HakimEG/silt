@@ -41,8 +41,13 @@ export function FilesByStats({
       </p>
       <ul className="flex flex-col gap-1">
         {stats.slice(0, listed).map((stat) => (
-          <li key={stat.path} className="overflow-hidden rounded-md border border-line bg-elevated">
-            <div className="flex items-center gap-2 bg-surface-1 px-2 py-1 font-mono text-2xs text-fg-2">
+          <li key={stat.path} className="overflow-clip rounded-md border border-line bg-elevated">
+            <div
+              className={cx(
+                'sticky top-[var(--sticky-top,0px)] z-[5] flex items-center gap-2 bg-surface-1 px-2 py-1 font-mono text-2xs text-fg-2',
+                open.has(stat.path) && 'border-b border-line',
+              )}
+            >
               <button
                 type="button"
                 aria-expanded={open.has(stat.path)}

@@ -1,0 +1,1 @@
+- Added: a diff's file header now stays pinned at the top while scrolling through a large file, in the changes panel, expanded review, merge requests, inline turn diffs and stat-based diffs.
