@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from 'react'
+import type { UnrecordedSizes } from '../api'
 import { badgeOf } from '../diffParse'
 import { Counts, cx } from '../ui'
 
@@ -11,7 +12,7 @@ export interface SeenFile {
   removed?: number
   binary?: boolean
   /** Its sizes when it's over the record limit (ADR 0146). */
-  unrecorded?: string | null
+  unrecorded?: string | UnrecordedSizes | null
   seen: Seen
   /** A line under it, such as how much is new since it was seen. */
   note?: ReactNode

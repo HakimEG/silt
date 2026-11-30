@@ -599,7 +599,7 @@ function PhoneFiles({
   /** Unset once it is decided, when there's nothing left to tick off. */
   onSeen: ((path: string, seen: boolean) => void) | undefined
   diff: string
-  counts: Map<string, { added: number; removed: number; binary: boolean }>
+  counts: Map<string, { added: number; removed: number; binary: boolean; unrecorded: string | null }>
   commenting: Commenting
   target: string
 }) {
