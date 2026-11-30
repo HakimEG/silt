@@ -1,6 +1,6 @@
 //! What the daemon holds of the store, kept to what is in use (ADR 0116).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 
 use silt_log::{Family, snapshot_files};
@@ -312,23 +312,190 @@ impl Core {
 impl Core {
     /// Sweeps the blobs nothing names off the event loop: reading every
     /// family's deltas takes a while.
+    /// Then evicts what the server has, least recently read first, while
+    /// the blobs take more than their budget (ADR 0155).
     fn start_blob_sweep(&self) {
-        let shown: HashSet<BlobHash> = self.media_files.lock().expect("lock").iter().map(|(_, hash)| *hash).collect();
         let (store, data_dir) = (self.store.clone(), self.data_dir.clone());
+        let Some(before) = SystemTime::now().checked_sub(BLOB_GRACE) else {
+            return;
+        };
+        let evicting = self.evicting(before);
         tokio::spawn(async move {
-            let Some(before) = SystemTime::now().checked_sub(BLOB_GRACE) else {
-                return;
-            };
-            match sweep_blobs(&store, shown, before).await {
+            let mut gone = false;
+            match sweep_blobs(&store, evicting.keep.clone(), before).await {
                 Ok(0) => {}
                 Ok(removed) => {
                     debug!(removed, "removed blobs nothing names");
-                    crate::media::prune_previews(&data_dir, store.blobs());
+                    gone = true;
                 }
                 Err(error) => warn!(%error, "not sweeping blobs: what names them couldn't all be read"),
             }
+            let budget = evicting.budget;
+            match evict_blobs(&store, evicting).await {
+                Ok(Evicted { blobs: 0, .. }) => {}
+                Ok(Evicted { blobs, bytes }) => {
+                    tracing::info!(blobs, bytes, budget, "evicted files the server has, least recently read first");
+                    gone = true;
+                }
+                Err(error) => warn!(%error, "not evicting blobs: what names them couldn't all be read"),
+            }
+            if gone {
+                crate::media::prune_previews(&data_dir, store.blobs());
+            }
         });
     }
+
+    /// What eviction keeps now, and its budget as `storage.json` has it.
+    fn evicting(&self, unused_since: SystemTime) -> Evicting {
+        Evicting {
+            budget: crate::storage::Storage::load(&self.data_dir).blob_budget(),
+            keep: self.media_files.lock().expect("lock").iter().map(|(_, hash)| *hash).collect(),
+            droppable: self.held_unneeded(),
+            unused_since,
+        }
+    }
+
+    /// Evicts now what [`Self::start_blob_sweep`] would, and says how much
+    /// the blobs take after.
+    pub(crate) async fn evict(&self) -> Result<crate::protocol::Eviction, crate::core::CoreError> {
+        let unused_since = SystemTime::now().checked_sub(BLOB_GRACE).unwrap_or(SystemTime::UNIX_EPOCH);
+        let evicting = self.evicting(unused_since);
+        let budget = evicting.budget;
+        let Evicted { blobs, bytes } = evict_blobs(&self.store, evicting).await?;
+        if blobs > 0 {
+            tracing::info!(blobs, bytes, budget, "evicted files the server has, least recently read first");
+            crate::media::prune_previews(&self.data_dir, self.store.blobs());
+        }
+        let kept = self.store.blobs().clone();
+        let used = tokio::task::spawn_blocking(move || kept.kept_files())
+            .await
+            .map_err(std::io::Error::other)??
+            .iter()
+            .map(|file| file.size)
+            .sum();
+        Ok(crate::protocol::Eviction { blobs, bytes, used, budget })
+    }
+
+    /// The held-back versions no current file of their family names, which
+    /// no Hand off will send (ADR 0155), each with that family. A family not
+    /// loaded keeps its own.
+    fn held_unneeded(&self) -> HashMap<BlobHash, FamilyId> {
+        let held = self.store.blobs().held_uploads().unwrap_or_default();
+        let mut current: HashMap<FamilyId, Option<HashSet<BlobHash>>> = HashMap::new();
+        held.into_iter()
+            .filter_map(|(hash, family)| {
+                let family_id: FamilyId = family.parse().ok()?;
+                let named = current.entry(family_id).or_insert_with(|| {
+                    let family = self.families.get(&family_id)?;
+                    let threads = self.threads.values().filter(|record| record.family == family_id);
+                    Some(
+                        threads
+                            .flat_map(|record| {
+                                let view = family.thread_view(record.id);
+                                let inodes: Vec<_> = view.paths().values().copied().collect();
+                                inodes.into_iter().filter_map(move |inode| match view.file(inode)? {
+                                    silt_log::FileView::Blob(hash) => Some(hash),
+                                    _ => None,
+                                })
+                            })
+                            .collect(),
+                    )
+                });
+                named.as_ref().is_some_and(|named| !named.contains(&hash)).then_some((hash, family_id))
+            })
+            .collect()
+    }
+}
+
+/// What eviction keeps and how far it goes (ADR 0155).
+pub(crate) struct Evicting {
+    /// How much the blobs kept as files may take.
+    pub(crate) budget: u64,
+    /// Kept however long unread: what a file page shows now.
+    pub(crate) keep: HashSet<BlobHash>,
+    /// Held-back versions no current file names, by the family holding
+    /// them back: that family needs no acknowledgement for them.
+    pub(crate) droppable: HashMap<BlobHash, FamilyId>,
+    /// Only what wasn't written or read since goes, as for the sweep.
+    pub(crate) unused_since: SystemTime,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Evicted {
+    pub(crate) blobs: usize,
+    pub(crate) bytes: u64,
+}
+
+/// Evicts blobs' files, least recently used first, until they take no more
+/// than the budget or nothing more may go (ADR 0146, ADR 0155). A blob's
+/// file may go only when:
+///
+/// - every delta naming it names it as a binary file's content
+///   (`Content::Blob`), whose readers fetch it again from the server: not
+///   a text base, which every replay needs, nor an attachment, a bundle or
+///   a hash written out in text;
+/// - every family naming it has its home server's acknowledgement of it,
+///   or holds back a version no current file names;
+/// - it isn't waiting to upload (`.deferred`), held back (`.held`) but
+///   for such a version, refused by a server (`.refused`), shown now, or
+///   waited for by a checkout's write (`parked_writes`);
+/// - it wasn't written or read since `unused_since`.
+///
+/// Rows and adopted files aren't counted or evicted: they take no disk of
+/// their own to speak of. If what names the blobs can't all be read,
+/// nothing goes.
+pub(crate) async fn evict_blobs(store: &silt_store::Store, evicting: Evicting) -> Result<Evicted, silt_store::StoreError> {
+    let Evicting { budget, mut keep, droppable, unused_since } = evicting;
+    let blobs = store.blobs();
+    let files = {
+        let blobs = blobs.clone();
+        tokio::task::spawn_blocking(move || blobs.kept_files()).await.map_err(std::io::Error::other)??
+    };
+    let used: u64 = files.iter().map(|file| file.size).sum();
+    let Some(over) = used.checked_sub(budget).filter(|over| *over > 0) else {
+        return Ok(Evicted::default());
+    };
+    keep.extend(blobs.deferred_uploads()?.into_iter().map(|(hash, _)| hash));
+    keep.extend(blobs.refused_blobs()?);
+    keep.extend(blobs.held_uploads()?.into_iter().map(|(hash, _)| hash).filter(|hash| !droppable.contains_key(hash)));
+    keep.extend(store.parked_writes().await?.into_iter().map(|write| write.blob));
+    let candidates: HashSet<BlobHash> = files
+        .iter()
+        .filter(|file| file.used < unused_since && !keep.contains(&file.hash))
+        .map(|file| file.hash)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Evicted::default());
+    }
+    let naming = store.naming(candidates.clone()).await?;
+    let acknowledged = blobs.acknowledged().await?;
+    let may_go = |hash: &BlobHash| {
+        candidates.contains(hash)
+            && naming.get(hash).is_some_and(|naming| {
+                naming.only_as_file
+                    && naming.families.iter().all(|family| {
+                        acknowledged.get(hash).is_some_and(|by| by.contains(family)) || droppable.get(hash) == Some(family)
+                    })
+            })
+    };
+    let mut evicted = Evicted::default();
+    for hash in least_recently_used(files, may_go) {
+        if evicted.bytes >= over {
+            break;
+        }
+        if let Some(bytes) = blobs.evict(hash, unused_since).await? {
+            evicted.blobs += 1;
+            evicted.bytes += bytes;
+        }
+    }
+    Ok(evicted)
+}
+
+/// The blobs `may_go` lets go, least recently used first.
+fn least_recently_used(mut files: Vec<silt_store::KeptFile>, may_go: impl Fn(&BlobHash) -> bool) -> Vec<BlobHash> {
+    files.retain(|file| may_go(&file.hash));
+    files.sort_by_key(|file| file.used);
+    files.into_iter().map(|file| file.hash).collect()
 }
 
 /// How old a blob nothing names must be before it's removed. A capture
@@ -352,6 +519,9 @@ const BLOB_GRACE: Duration = Duration::from_secs(60 * 60);
 /// - a note that it waits to be uploaded after its deltas (`.deferred`), so
 ///   a blob no server has yet stays;
 /// - a note that a server refused it (`.refused`): no server has it either;
+/// - nothing for a note that it's held back until Hand off (`.held`): a
+///   delta names it. The note goes with the blob, and a note whose blob is
+///   gone goes too;
 /// - a file page showing it now (`shown`, held in memory).
 ///
 /// Not references: snapshots and digests, projections of the deltas kept
@@ -369,6 +539,13 @@ pub(crate) async fn sweep_blobs(
 ) -> Result<usize, silt_store::StoreError> {
     let blobs = store.blobs();
     blobs.restore_set_aside().await?;
+    // Gone already, as erased or not kept (ADR 0146): no Hand off can send
+    // it, so nothing should say it's held back here.
+    for (hash, _) in blobs.held_uploads()? {
+        if !blobs.contains(hash) {
+            blobs.unhold(hash).await?;
+        }
+    }
     let mut kept = shown;
     kept.extend(blobs.deferred_uploads()?.into_iter().map(|(hash, _)| hash));
     kept.extend(blobs.refused_blobs()?);
@@ -386,6 +563,7 @@ pub(crate) async fn sweep_blobs(
     let mut removed = 0;
     for hash in candidates.difference(&named) {
         if blobs.remove_if_older(*hash, before).await? {
+            blobs.unhold(*hash).await?;
             removed += 1;
         }
     }
@@ -598,6 +776,160 @@ mod tests {
         store.blobs().put(&bytes).await.expect("stored again");
         assert!(!store.blobs().remove_if_older(unnamed, cutoff).await.expect("looks"));
         assert!(store.blobs().contains(unnamed));
+    }
+
+    /// Bytes too large for a row and too random to compress, so a blob of
+    /// them is a file of `len` bytes; `seed` makes each its own.
+    fn noise(len: usize, seed: u64) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ seed;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect()
+    }
+
+    const SIZE: usize = 3 * silt_store::ROW_MAX;
+
+    fn create(name: &str, content: silt_log::Content) -> Op {
+        Op::Create {
+            kind: silt_crdt::InodeKind::File,
+            parent: silt_crdt::Parent::Root,
+            name: name.into(),
+            content,
+            executable: false,
+        }
+    }
+
+    /// A store with blobs stored as files, as many as `ops` has seeds, each
+    /// last used `at` hours ago by its place, and the ops the family's
+    /// deltas do for them.
+    async fn store_of(
+        ops: impl FnOnce(&[BlobHash]) -> Vec<Op>,
+        ages_in_hours: &[u64],
+    ) -> (tempfile::TempDir, Store, Vec<BlobHash>) {
+        let (data, store, _, _) = store_naming(|_| Vec::new()).await;
+        let mut hashes = Vec::new();
+        for (seed, hours) in ages_in_hours.iter().enumerate() {
+            let hash = store.blobs().put(&noise(SIZE, seed as u64)).await.expect("put");
+            let hex = hash.to_string();
+            std::fs::File::options()
+                .write(true)
+                .open(store.blobs().root().join(&hex[..2]).join(&hex[2..]))
+                .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600)))
+                .expect("ages");
+            hashes.push(hash);
+        }
+        let mut family = Family::new();
+        let mut log = Vec::new();
+        for op in ops(&hashes) {
+            let delta = family.delta(ActorId(2), THREAD, Author::User, 5, family.thread_head(THREAD), op);
+            let _ = family.apply(delta.clone(), &mut HashMap::new());
+            log.push(delta);
+        }
+        store.append_deltas(FAMILY, &log).await.expect("appends");
+        (data, store, hashes)
+    }
+
+    fn evicting(budget: u64) -> Evicting {
+        Evicting { budget, keep: HashSet::new(), droppable: HashMap::new(), unused_since: SystemTime::now() - BLOB_GRACE }
+    }
+
+    fn file_of(hash: BlobHash, name: &str) -> Op {
+        create(name, silt_log::Content::Blob(hash))
+    }
+
+    #[tokio::test]
+    async fn over_budget_the_files_the_server_has_go_least_recently_read_first() {
+        let files = |hashes: &[BlobHash]| hashes.iter().enumerate().map(|(at, hash)| file_of(*hash, &format!("f{at}"))).collect();
+        let (_data, store, hashes) = store_of(files, &[3, 5, 2]).await;
+        let blobs = store.blobs();
+        blobs.acknowledge(FAMILY, hashes.clone()).await.expect("acknowledged");
+        let size = SIZE as u64;
+
+        let under = evict_blobs(&store, evicting(3 * size)).await.expect("evicts");
+        assert_eq!(under, Evicted::default(), "nothing goes under the budget");
+        let once = evict_blobs(&store, evicting(2 * size)).await.expect("evicts");
+        assert_eq!(once, Evicted { blobs: 1, bytes: size });
+        assert!(!blobs.contains(hashes[1]), "the one read longest ago went");
+        assert!(blobs.contains(hashes[0]) && blobs.contains(hashes[2]));
+
+        // Read since: the next least recently read goes instead.
+        blobs.get(hashes[0]).await.expect("reads");
+        let again = evict_blobs(&store, evicting(size)).await.expect("evicts");
+        assert_eq!(again, Evicted { blobs: 1, bytes: size });
+        assert!(blobs.contains(hashes[0]) && !blobs.contains(hashes[2]), "read just now, so it stays");
+    }
+
+    #[tokio::test]
+    async fn eviction_keeps_what_no_server_has_or_something_needs() {
+        let ops = |hashes: &[BlobHash]| {
+            vec![
+                file_of(hashes[0], "unacknowledged.bin"),
+                create("base.txt", silt_log::Content::TextBlob(hashes[1])),
+                Op::Conv(ConvOp::Attachment { session: session(), name: "upload.png".into(), blob: hashes[2] }),
+                file_of(hashes[3], "deferred.bin"),
+                file_of(hashes[4], "held.bin"),
+                file_of(hashes[5], "refused.bin"),
+                file_of(hashes[6], "shown.bin"),
+                file_of(hashes[7], "parked.bin"),
+                file_of(hashes[8], "read-lately.bin"),
+                file_of(hashes[9], "in-two-families.bin"),
+                file_of(hashes[10], "evictable.bin"),
+            ]
+        };
+        let mut ages = vec![4; 11];
+        ages[8] = 0;
+        let (data, store, hashes) = store_of(ops, &ages).await;
+        let blobs = store.blobs();
+        blobs.acknowledge(FAMILY, hashes[1..].to_vec()).await.expect("acknowledged");
+        blobs.defer_upload(hashes[3], &FAMILY.to_string()).await.expect("defers");
+        blobs.hold_upload(hashes[4], &FAMILY.to_string()).await.expect("holds");
+        blobs.note_refused(hashes[5], "too large").await.expect("notes");
+        let checkout = store.add_checkout(THREAD, data.path(), ActorId(2), true, 1).await.expect("checkout");
+        store.park_write(checkout.id, silt_types::DeltaId { actor: ActorId(2), lamport: silt_types::Lamport(1) }, hashes[7], false).await.expect("parks");
+        // Named by a family elsewhere whose server never had it.
+        let other = silt_types::FamilyId(0x77);
+        let record = ThreadRecord { id: ThreadId(0x77), family: other, ..store.threads().await.expect("threads")[0].clone() };
+        store.create_thread(&record).await.expect("thread");
+        let family = Family::new();
+        let delta =
+            family.delta(ActorId(3), record.id, Author::User, 5, family.thread_head(record.id), file_of(hashes[9], "copy.bin"));
+        store.append_deltas(other, &[delta]).await.expect("appends");
+
+        let mut evicting = evicting(0);
+        evicting.keep.insert(hashes[6]);
+        assert_eq!(evict_blobs(&store, evicting).await.expect("evicts").blobs, 1);
+        assert!(!blobs.contains(hashes[10]), "only the one the server has that nothing needs goes");
+        for (at, hash) in hashes[..10].iter().enumerate() {
+            assert!(blobs.contains(*hash), "blob {at} stays");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_version_no_current_file_names_goes_with_its_note() {
+        let (_data, store, hashes) = store_of(|hashes| vec![file_of(hashes[0], "model.bin")], &[4]).await;
+        let blobs = store.blobs();
+        blobs.hold_upload(hashes[0], &FAMILY.to_string()).await.expect("holds");
+        assert_eq!(evict_blobs(&store, evicting(0)).await.expect("evicts"), Evicted::default(), "Hand off may need it");
+        let mut evicting = evicting(0);
+        evicting.droppable.insert(hashes[0], FAMILY);
+        assert_eq!(evict_blobs(&store, evicting).await.expect("evicts").blobs, 1);
+        assert!(!blobs.contains(hashes[0]) && !blobs.is_held(hashes[0]));
+    }
+
+    #[tokio::test]
+    async fn the_sweep_drops_a_held_note_whose_blob_is_gone() {
+        let (_data, store, kept, _) = store_naming(|_| Vec::new()).await;
+        let gone = silt_store::BlobStore::hash(b"erased");
+        for hash in [kept, gone] {
+            store.blobs().hold_upload(hash, &FAMILY.to_string()).await.expect("holds");
+        }
+        sweep_blobs(&store, HashSet::from([kept]), SystemTime::now() - BLOB_GRACE).await.expect("sweeps");
+        assert!(store.blobs().is_held(kept) && !store.blobs().is_held(gone));
     }
 
     #[test]

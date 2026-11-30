@@ -1041,6 +1041,10 @@ Show whether the daemon is running
 
 Give back the space a store from an older Silt holds: compress its old chunks and shrink the file. The daemon does it once by itself
 
+### `silt daemon evict`
+
+Evict the files the server has, least recently read first, until they fit the budget in storage.json. The daemon does it every few hours by itself
+
 ## Run for you
 
 Silt runs these itself, from agents' hooks and configuration and for the docs site, so they're left out of `silt --help`.

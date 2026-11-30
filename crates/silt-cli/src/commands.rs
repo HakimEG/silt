@@ -305,6 +305,23 @@ pub fn daemon_status() -> Result<(), Exn<CliError>> {
     } else {
         println!("not running");
     }
+    match silt_daemon::storage::blob_use(&paths::data_dir()) {
+        Ok((used, budget)) => println!("files kept: {} of a {} budget", size_of(used), size_of(budget)),
+        Err(error) => println!("files kept: unknown ({error})"),
+    }
+    Ok(())
+}
+
+pub fn daemon_evict() -> Result<(), Exn<CliError>> {
+    ensure_daemon()?;
+    let evicted: silt_daemon::protocol::Eviction = call(&Request::Evict)?;
+    println!(
+        "evicted {} files the server has ({}); files kept: {} of a {} budget",
+        evicted.blobs,
+        size_of(evicted.bytes),
+        size_of(evicted.used),
+        size_of(evicted.budget)
+    );
     Ok(())
 }
 
