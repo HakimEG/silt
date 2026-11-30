@@ -982,7 +982,8 @@ thread: string,
  */
 origin: string, 
 /**
- * `user`, `wake` (the agent went on by itself), `assistant`,
+ * `user`, `wake` (the agent went on by itself), `notice` (what Silt
+ * itself told the agent, which opens a turn as a prompt does), `assistant`,
  * `thinking`, `tool_call`, `tool_result`, `compaction`, `merge` or
  * `pull`.
  */
@@ -2576,8 +2577,8 @@ export type TurnInfo = {
  */
 number: number, 
 /**
- * The history entry of the turn's prompt, or of the agent going on
- * by itself for a turn it opened.
+ * The history entry of the turn's prompt or Silt's notice, or of the
+ * agent going on by itself for a turn it opened.
  */
 entry: number | null, prompt: string, };
 

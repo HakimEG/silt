@@ -269,6 +269,7 @@ pub fn shown(entry: crate::Entry) -> Option<Shown> {
             Shown::plain("compaction", summary.unwrap_or_else(|| "(context compacted; everything above is still here)".into()))
         }
         Entry::Woke { text } => Shown::plain("wake", text),
+        Entry::Notice { text } => Shown::plain("notice", text),
         Entry::Task(task) => {
             let view = TaskView {
                 id: task.id,

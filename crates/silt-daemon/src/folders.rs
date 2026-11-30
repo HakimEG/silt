@@ -196,9 +196,12 @@ pub fn take_restart(data_dir: &Path, thread: &str, started_ms: i64) -> bool {
 }
 
 /// What the agent is told when its session resumes with `added` and
-/// without `removed`.
+/// without `removed`; it goes as Silt's [`silt_agents::notice`].
 pub fn resume_note(added: &BTreeMap<String, bool>, removed: &[String]) -> String {
     let mut said = Vec::new();
+    if !added.is_empty() {
+        said.push("It answers your folder request.".to_owned());
+    }
     for (path, writable) in added {
         let access = if *writable { "read and write" } else { "read-only" };
         said.push(format!("{path} is now in your sandbox, {access}, at that path."));
@@ -290,5 +293,8 @@ mod tests {
         assert_eq!(removed, ["/b"]);
         let note = resume_note(&added, &removed);
         assert!(note.contains("/a is now in your sandbox, read and write") && note.contains("/b was taken back"), "{note}");
+        let told = silt_agents::notice(&note);
+        assert!(told.contains("from Silt, not from the user") && told.contains("answers your folder request"), "{told}");
+        assert_eq!(silt_agents::Entry::user(told), silt_agents::Entry::Notice { text: note });
     }
 }

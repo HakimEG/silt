@@ -3063,7 +3063,8 @@ fn a_sandboxed_agent_asks_for_a_folder_and_is_restarted_with_it() {
 
     let ask = format!("Folder {}", lib.display());
     api.ok("POST", &format!("/api/threads/{thread}/agent/prompt"), Some(serde_json::json!({"text": ask})));
-    // Restarted with it, the agent is told what's there and goes on.
+    // Restarted with it, the agent is told what's there, by Silt rather than
+    // as the person, and goes on.
     let told = format!(
         "{} is now in your sandbox, read-only, at that path. You were restarted for this; carry on where you left off.",
         lib.display()
@@ -3075,14 +3076,23 @@ fn a_sandboxed_agent_asks_for_a_folder_and_is_restarted_with_it() {
             .as_array()
             .expect("entries")
             .iter()
-            .map(|entry| entry["text"].as_str().unwrap_or_default().to_owned())
+            .map(|entry| {
+                (entry["kind"].as_str().unwrap_or_default().to_owned(), entry["text"].as_str().unwrap_or_default().to_owned())
+            })
             .collect();
         let idle = api.ok("GET", &format!("/api/threads/{thread}/live"), None)["agent"]["state"] == "idle";
         // The fake can't load its session in a new process, so the note goes with the conversation it's primed with.
-        idle && entries.iter().any(|text| text.starts_with("Done: ") && text.ends_with(&told))
+        idle && entries
+            .iter()
+            .any(|(_, text)| text.starts_with("Done: ") && text.contains(&told) && text.contains("from Silt, not from the user"))
     });
     assert!(restarted, "never restarted with the folder: {entries:?}");
-    assert!(entries.iter().any(|text| text == &format!("Done: {ask}")), "{entries:?}");
+    assert!(
+        entries.iter().any(|(kind, text)| kind == "notice" && text.contains(&told) && text.contains("folder request")),
+        "{entries:?}"
+    );
+    assert!(!entries.iter().any(|(kind, text)| kind == "user" && text.contains(&told)), "not the person's: {entries:?}");
+    assert!(entries.iter().any(|(_, text)| text == &format!("Done: {ask}")), "{entries:?}");
     let sent = api.ok("POST", &format!("/api/threads/{thread}/agent/prompt"), Some(serde_json::json!({"text": look})));
     assert!(sent == "sent" || sent == "queued", "{sent}");
     settled_history(&api, &thread, &format!("Done: {look}: notes.md"));

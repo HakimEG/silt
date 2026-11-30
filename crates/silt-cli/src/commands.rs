@@ -523,8 +523,9 @@ impl Run<'_> {
                 &data,
             );
             let (added, removed) = silt_daemon::folders::difference(&folders, &now);
-            eprintln!("\nsilt: restarting {name} in its sandbox: {}", silt_daemon::folders::resume_note(&added, &removed));
-            start = Start::Resume { id, prompt: Some(silt_daemon::folders::resume_note(&added, &removed)) };
+            let note = silt_daemon::folders::resume_note(&added, &removed);
+            eprintln!("\nsilt: restarting {name} in its sandbox: {note}");
+            start = Start::Resume { id, prompt: Some(silt_agents::notice(&note)) };
         }
         unreachable!("the loop returns")
     }
