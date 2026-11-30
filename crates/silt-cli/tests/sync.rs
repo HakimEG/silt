@@ -226,6 +226,9 @@ fn the_daemon_answers_while_a_large_file_is_written_into_its_checkout() {
     let world = world();
     let home = &world.home;
     let (thread, checkout, large) = large_file_handed_off_home(&world);
+    if cloned_into_checkouts(home, &checkout, &large) {
+        return;
+    }
 
     // Asked again and again while it arrives and is written: each answer
     // comes as quickly as when nothing is written. A thread notes when the
@@ -285,6 +288,9 @@ fn a_large_file_a_restart_stopped_writing_is_written_after_it() {
     let world = world();
     let home = &world.home;
     let (thread, checkout, large) = large_file_handed_off_home(&world);
+    if cloned_into_checkouts(home, &checkout, &large) {
+        return;
+    }
     let partial = checkout.join(".model.bin.off-core.silt-tmp");
     let deadline = Instant::now() + std::time::Duration::from_secs(60);
     while !partial.exists() {
@@ -302,6 +308,18 @@ fn a_large_file_a_restart_stopped_writing_is_written_after_it() {
     );
     assert!(eventually(|| home.web("GET", &format!("/api/threads/{thread}/waiting"), None) == serde_json::json!([])));
     assert!(!partial.exists(), "nothing is left of the write that stopped");
+}
+
+/// Whether `machine` clones blobs into `checkout`, its store sharing a
+/// volume that clones: then nothing is copied, so there's no copy to time
+/// or stop, only the file to see arrive whole.
+fn cloned_into_checkouts(machine: &Machine, checkout: &Path, large: &[u8]) -> bool {
+    if !silt_os::clones_between(checkout, &machine.silt_home) {
+        return false;
+    }
+    let written = checkout.join("model.bin");
+    assert!(eventually(|| fs::read(&written).is_ok_and(|bytes| bytes == large)), "{}", machine.daemon_log());
+    true
 }
 
 /// A 512 MiB file recorded on the laptop, and its thread resumed at home
