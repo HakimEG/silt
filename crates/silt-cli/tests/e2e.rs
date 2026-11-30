@@ -900,7 +900,14 @@ fn an_acp_agent_editing_a_file_not_yet_read_has_it_read_first() {
             &api,
             &serde_json::json!({"clone": env.repo, "agent": agent, "prompt": prompt, "here": true}),
         );
-        settled_history(&api, &thread, &format!("Done: {prompt}"));
+        // The first scan's reading makes a slow runner slower to answer.
+        let done = format!("Done: {prompt}");
+        let answered = common::eventually(|| {
+            let history = api.ok("GET", &format!("/api/threads/{thread}/history?whole=true"), None);
+            history["entries"].as_array().is_some_and(|entries| entries.iter().any(|entry| entry["text"] == done.as_str()))
+        });
+        assert!(answered, "{agent}: the agent's edit was answered");
+        settled_history(&api, &thread, &done);
         let read =
             common::eventually(|| api.call("GET", &format!("/api/threads/{thread}/files/history?path=a/02999.txt"), None).0);
         assert!(read, "{agent}: the first scan ends");
