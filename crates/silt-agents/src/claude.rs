@@ -802,7 +802,7 @@ pub(crate) fn image(block: &serde_json::Map<String, Value>) -> Option<Entry> {
 }
 
 fn text_entry(role: &str, text: String) -> Entry {
-    if role == "user" { Entry::User { text } } else { Entry::Assistant { text } }
+    if role == "user" { Entry::user(text) } else { Entry::Assistant { text } }
 }
 
 pub(crate) fn block_text(content: Option<Value>) -> String {
@@ -1179,6 +1179,17 @@ mod tests {
         assert_eq!(normalize("not json"), vec![Entry::unparseable()]);
         let beside = r#"{"type":"user","message":{"content":"hi","usage":{"x":1}},"toolUseResult":{"file":{"content":"big"}}}"#;
         assert_eq!(normalize(beside), vec![Entry::User { text: "hi".into() }]);
+    }
+
+    #[test]
+    fn silt_s_notice_in_the_user_s_turn_reads_as_silt_s() {
+        let said = "/src/lib is now in your sandbox, read-only, at that path.";
+        let line = json!({"type": "user", "message": {"role": "user", "content": crate::notice(said)}}).to_string();
+        assert_eq!(normalize(&line), vec![Entry::Notice { text: said.into() }]);
+        // Words of the person's around it keep it theirs.
+        let quoted = format!("why did you get this?\n{}", crate::notice(said));
+        let line = json!({"type": "user", "message": {"role": "user", "content": quoted}}).to_string();
+        assert!(matches!(&normalize(&line)[..], [Entry::User { .. }]));
     }
 
     #[test]

@@ -537,6 +537,7 @@ async fn live(
             "state": report.state,
             "streaming": "",
             "thinking": "",
+            "said_after": null,
             "permissions": report.permissions,
             "questions": report.questions,
             "sign_in": report.sign_in,

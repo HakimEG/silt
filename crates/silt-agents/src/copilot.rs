@@ -165,7 +165,7 @@ pub fn read_line(line: &str) -> Read {
         },
         "user.message" => {
             read.marks.push(Mark::PromptSubmitted);
-            read.entries.push(Entry::User { text: text("content") });
+            read.entries.push(Entry::user(text("content")));
         }
         "assistant.message" => {
             let content = text("content");

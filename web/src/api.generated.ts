@@ -227,7 +227,13 @@ agent_id: string, state: AgentState,
 /**
  * What the agent is saying or thinking right now, not recorded yet.
  */
-streaming: string, thinking: string, permissions: Array<PermissionAsked>, 
+streaming: string, thinking: string, 
+/**
+ * How many entries the thread's history had when those words began:
+ * their entry comes after these. A page can't tell from its own copy of
+ * the history, which may already hold them when it hears them.
+ */
+said_after: number | null, permissions: Array<PermissionAsked>, 
 /**
  * Questions the agent asked and waits on.
  */
@@ -369,7 +375,13 @@ export type ChoiceAsked = {
  */
 value: string, label: string, description: string | null, };
 
-export type BusEvent = { "event": "threads" } | { "event": "thread", thread: string, deltas: number, } | { "event": "agent", thread: string, status: AgentStatus | null, } | { "event": "queue", thread: string, } | { "event": "agent_text", thread: string, kind: TextKind, text: string, tool_use_id: string | null, restart: boolean, } | { "event": "inbox" } | { "event": "mrs" } | { "event": "agents" } | { "event": "asks" } | { "event": "importing", done: number, total: number, } | { "event": "sample", ask: string, text: string, } | { "event": "sample_tool", ask: string, call: number, name: string, input: unknown, } | { "event": "room", deliveries: unknown, } | { "event": "approvals" } | { "event": "appearance" } | { "event": "lan" } | { "event": "lagged" } | { "event": "beat" };
+export type BusEvent = { "event": "threads" } | { "event": "thread", thread: string, deltas: number, } | { "event": "agent", thread: string, status: AgentStatus | null, } | { "event": "queue", thread: string, } | { "event": "agent_text", thread: string, kind: TextKind, text: string, tool_use_id: string | null, restart: boolean, 
+/**
+ * What the agent says or thinks: how many entries the history had
+ * when the words these pieces add to began, as `AgentStatus`'s
+ * `said_after`.
+ */
+after: number | null, } | { "event": "inbox" } | { "event": "mrs" } | { "event": "agents" } | { "event": "asks" } | { "event": "importing", done: number, total: number, } | { "event": "sample", ask: string, text: string, } | { "event": "sample_tool", ask: string, call: number, name: string, input: unknown, } | { "event": "room", deliveries: unknown, } | { "event": "approvals" } | { "event": "appearance" } | { "event": "lan" } | { "event": "lagged" } | { "event": "beat" };
 
 export type DataClass = "location";
 
@@ -1038,7 +1050,8 @@ thread: string,
  */
 origin: string, 
 /**
- * `user`, `wake` (the agent went on by itself), `assistant`,
+ * `user`, `wake` (the agent went on by itself), `notice` (what Silt
+ * itself told the agent, which opens a turn as a prompt does), `assistant`,
  * `thinking`, `tool_call`, `tool_result`, `compaction`, `merge` or
  * `pull`.
  */
@@ -2282,6 +2295,36 @@ dir: string | null,
  */
 preset: Preset, };
 
+export type StorageView = { used: number, files: number, budget: number, 
+/**
+ * The budget as `storage.json` says it, in GiB.
+ */
+budget_gib: number, 
+/**
+ * The last check since the daemon started, if any.
+ */
+checked: StorageCheck | null, };
+
+export type StorageCheck = { at_ms: number, freed: number, next_ms: number | null, };
+
+export type KeptKind = "held" | "refused" | "pending" | "local" | "always" | "recent" | "server";
+
+export type KeptPart = { kind: KeptKind, bytes: number, files: number, };
+
+export type HeldThread = { thread: string, title: string | null, bytes: number, files: number, };
+
+export type StorageKept = { 
+/**
+ * Only the kinds there are any of, in [`KeptKind`]'s order.
+ */
+parts: Array<KeptPart>, held: Array<HeldThread>, 
+/**
+ * Blobs adopted from working files, which aren't counted.
+ */
+adopted_files: number, adopted_bytes: number, };
+
+export type Eviction = { blobs: number, bytes: number, used: number, budget: number, };
+
 export type WorkspacesView = { default: WorkspaceId, 
 /**
  * Whether the person made any; until then there's the one Default,
@@ -2706,8 +2749,8 @@ export type TurnInfo = {
  */
 number: number, 
 /**
- * The history entry of the turn's prompt, or of the agent going on
- * by itself for a turn it opened.
+ * The history entry of the turn's prompt or Silt's notice, or of the
+ * agent going on by itself for a turn it opened.
  */
 entry: number | null, prompt: string, };
 

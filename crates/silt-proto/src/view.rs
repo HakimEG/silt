@@ -426,7 +426,8 @@ pub struct HistoryEntry {
     pub thread: String,
     /// `own`, `inherited` (before the fork) or `upstream` (brought in by a pull).
     pub origin: String,
-    /// `user`, `wake` (the agent went on by itself), `assistant`,
+    /// `user`, `wake` (the agent went on by itself), `notice` (what Silt
+    /// itself told the agent, which opens a turn as a prompt does), `assistant`,
     /// `thinking`, `tool_call`, `tool_result`, `compaction`, `merge` or
     /// `pull`.
     pub kind: String,
@@ -952,16 +953,16 @@ pub struct ReplyView {
 pub struct TurnInfo {
     /// 1-based, as `silt diff --turn` counts them.
     pub number: usize,
-    /// The history entry of the turn's prompt, or of the agent going on
-    /// by itself for a turn it opened.
+    /// The history entry of the turn's prompt or Silt's notice, or of the
+    /// agent going on by itself for a turn it opened.
     pub entry: Option<usize>,
     pub prompt: String,
 }
 
-/// Whether a history entry of `kind` starts a turn: a prompt, or the agent
-/// going on by itself.
+/// Whether a history entry of `kind` starts a turn: a prompt, Silt's
+/// notice to the agent, or the agent going on by itself.
 pub fn opens_turn(kind: &str) -> bool {
-    matches!(kind, "user" | "wake")
+    matches!(kind, "user" | "notice" | "wake")
 }
 
 /// A notification, with the thread id as text like everywhere in this API.

@@ -50,7 +50,9 @@ export function heard(live: Live, event: BusEvent, entries: number): Live {
     const text = now?.streaming ? '' : before?.streaming || live.said.text
     const thought = now?.thinking ? '' : before?.thinking || live.said.thought
     const kept = text === live.said.text && thought === live.said.thought
-    const began = !before?.streaming && !before?.thinking && (now?.streaming || now?.thinking) ? entries : live.began
+    // The daemon says where the words began: this page's history can already hold them, and what followed them.
+    const began =
+      !before?.streaming && !before?.thinking && (now?.streaming || now?.thinking) ? (now.said_after ?? entries) : live.began
     // Words kept across a change to the others keep where they began, or a later turn's thought would lose their entry.
     const textAfter = text === live.said.text ? live.said.textAfter : began
     const thoughtAfter = thought === live.said.thought ? live.said.thoughtAfter : began
@@ -65,7 +67,7 @@ export function heard(live: Live, event: BusEvent, entries: number): Live {
   // The daemon sends the agent's whole status only now and then while it streams; the words add up here between.
   const agent = live.agent
   if (!agent) return live
-  const began = !agent.streaming && !agent.thinking ? entries : live.began
+  const began = !agent.streaming && !agent.thinking ? (event.after ?? entries) : live.began
   return event.kind === 'message'
     ? { ...live, agent: { ...agent, streaming: agent.streaming + event.text }, began }
     : { ...live, agent: { ...agent, thinking: agent.thinking + event.text }, began }
@@ -106,7 +108,7 @@ export function useLive(thread: string, total = 0): Live & { heard: boolean; set
           changes: previous.deltas !== null && previous.deltas !== state.deltas ? previous.changes + 1 : previous.changes,
           deltas: state.deltas,
           preset: state.preset,
-          ...(newer ? {} : { agent: state.agent, said: NOTHING_SAID, began: entries.current }),
+          ...(newer ? {} : { agent: state.agent, said: NOTHING_SAID, began: state.agent?.said_after ?? entries.current }),
         }))
       },
       () => current && setHeardFor(thread),
