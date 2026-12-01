@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { WorkspaceView } from './api'
-import { agentKey, agentName, agentRefused, presetRefused, rulesLine, within } from './rules'
+import { agentKey, agentName, agentRefused, judgeRefused, presetRefused, rulesLine, within } from './rules'
 
 function work(org: boolean): WorkspaceView {
   const policy = { agents: ['copilot'], max_preset: 'ask_before_commands' as const }
@@ -51,4 +51,11 @@ test('Auto sits between Ask before commands and Full access', () => {
   expect(within('ask_before_commands', 'auto')).toBe(true)
   expect(within('auto', 'auto')).toBe(true)
   expect(within('full_access', 'auto')).toBe(false)
+})
+
+test('Antigravity is refused as Auto judge even when the workspace allows it', () => {
+  expect(judgeRefused(undefined, 'antigravity-acp')).toBe("Antigravity can't run as Auto's judge")
+  expect(judgeRefused(undefined, 'antigravity-cli')).toBe("Antigravity can't run as Auto's judge")
+  expect(judgeRefused(work(true), 'github-copilot-cli')).toBeUndefined()
+  expect(judgeRefused(work(true), 'claude-acp')).toBe("Not allowed in Work · acme's policy")
 })

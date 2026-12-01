@@ -2,10 +2,12 @@ use std::io::{self, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use silt_types::BlobHash;
+use silt_types::{BlobHash, FamilyId};
 use tokio::fs;
 
+use crate::acknowledged::Acknowledgements;
 use crate::adopted::{Adopted, Adoptions, NotKept};
+use crate::not_kept::{self, NotKeptNote};
 use crate::packed::{FRAME, Packer, saves, table_size};
 use crate::rows::{ROW_MAX, Rows};
 
@@ -20,12 +22,27 @@ pub struct BlobStore {
     durable: bool,
     rows: Option<Rows>,
     adoptions: Option<Adoptions>,
+    acknowledgements: Option<Acknowledgements>,
 }
+
+/// A blob kept as a file of its own, as eviction weighs it (ADR 0155).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptFile {
+    pub hash: BlobHash,
+    /// Its size on disk, compressed or not.
+    pub size: u64,
+    /// When it was last written or read, give or take [`READ_TOUCH`].
+    pub used: SystemTime,
+}
+
+/// How stale a blob's time may be before a read makes it new again: a read
+/// a moment after another costs no write.
+pub const READ_TOUCH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 impl BlobStore {
     /// Blobs as files only.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), durable: true, rows: None, adoptions: None }
+        Self { root: root.into(), durable: true, rows: None, adoptions: None, acknowledgements: None }
     }
 
     /// Blobs under `root`, small ones as rows of `database`'s `small_blobs`,
@@ -39,7 +56,8 @@ impl BlobStore {
             root: root.into(),
             durable: true,
             rows: Some(Rows::new(database.clone())),
-            adoptions: Some(Adoptions::new(database)),
+            adoptions: Some(Adoptions::new(database.clone())),
+            acknowledgements: Some(Acknowledgements::new(database)),
         }
     }
 
@@ -63,7 +81,7 @@ impl BlobStore {
     /// a family's files' states, whose family is replayed when one is
     /// missing or damaged (ADR 0116). A snapshot writes thousands at once.
     pub fn recoverable(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), durable: false, rows: None, adoptions: None }
+        Self { root: root.into(), durable: false, rows: None, adoptions: None, acknowledgements: None }
     }
 
     /// Where its blobs are, for another holder of the same store.
@@ -164,6 +182,12 @@ impl BlobStore {
         self.row_len(hash).is_some() || stored(&self.root, hash).is_some() || self.adopted_matching(hash).is_some()
     }
 
+    /// Whether it evicts what servers have, and so notes reads (ADR 0155):
+    /// a machine's store does, a server's doesn't.
+    fn evicts(&self) -> bool {
+        self.acknowledgements.as_ref().is_some_and(Acknowledgements::exists)
+    }
+
     /// Whether it adopts large binaries rather than copying them (ADR 0146).
     pub fn adopts(&self) -> bool {
         self.adoptions.as_ref().is_some_and(Adoptions::exists)
@@ -185,7 +209,16 @@ impl BlobStore {
             return Ok(false);
         }
         let adopted = Adopted { hash, path: path.to_owned(), size: stat.size, mtime_ns: stat.mtime_ns, inode: stat.ino };
+        let new = adoptions.get(hash)?.is_empty();
         adoptions.put(&adopted)?;
+        // Nothing has uploaded it, so it's held back from now on: a change
+        // to the file before its delta is even pushed loses it (ADR 0146).
+        // The push naming it says for which family.
+        let held = self.root.join(HELD).join(hash.to_string());
+        if new && !held.exists() && not_kept::read(&self.root, hash).is_none() {
+            std::fs::create_dir_all(self.root.join(HELD))?;
+            std::fs::write(held, "")?;
+        }
         Ok(true)
     }
 
@@ -205,14 +238,23 @@ impl BlobStore {
     /// the rows of those that don't.
     fn adopted_matching(&self, hash: BlobHash) -> Option<Adopted> {
         let adoptions = self.adoptions.as_ref()?;
-        adoptions.get(hash).ok()?.into_iter().find(|adopted| {
+        let rows = adoptions.get(hash).ok()?;
+        let size = rows.first().map(|adopted| adopted.size);
+        let found = rows.into_iter().find(|adopted| {
             let matches = std::fs::symlink_metadata(&adopted.path)
                 .is_ok_and(|metadata| metadata.is_file() && adopted.matches(&silt_os::FileStat::of(&metadata)));
             if !matches {
                 let _ = adoptions.drop_row(hash, &adopted.path);
             }
             matches
-        })
+        });
+        if found.is_none()
+            && let Some(size) = size
+            && self.row_len(hash).is_none()
+        {
+            lost(&self.root, adoptions, hash, size);
+        }
+        found
     }
 
     /// Blob `hash` read from a file it was adopted from: `None` when it
@@ -226,17 +268,26 @@ impl BlobStore {
         if rows.is_empty() {
             return Ok(None);
         }
+        let size = rows[0].size;
         for adopted in rows {
             match adopted.open()? {
-                Some(file) => return Ok(Some(Blob::adopted(file, adopted, adoptions.clone()))),
+                Some(file) => return Ok(Some(Blob::adopted(file, adopted, adoptions.clone(), self.root.clone()))),
                 None => adoptions.drop_row(hash, &adopted.path)?,
             }
         }
+        lost(&self.root, adoptions, hash, size);
         Err(NotKept(hash).into())
     }
 
     fn row_len(&self, hash: BlobHash) -> Option<u64> {
         self.rows.as_ref().and_then(|rows| rows.len(hash).ok().flatten())
+    }
+
+    /// The size in raw bytes of blob `hash`'s file, without counting as a
+    /// read of it, as eviction asks before it lets it go.
+    pub fn file_size(&self, hash: BlobHash) -> Option<u64> {
+        let (path, form) = stored(&self.root, hash)?;
+        Blob::open(&path, form).ok().map(|blob| blob.len())
     }
 
     /// The blob's raw bytes, to stream or read a range of rather than hold
@@ -248,10 +299,15 @@ impl BlobStore {
             return Ok(Blob::row(bytes));
         }
         if let Some((path, form)) = stored(&self.root, hash) {
-            return Blob::open(&path, form);
+            let blob = Blob::open(&path, form)?;
+            if self.evicts() && blob.len() > ROW_MAX as u64 {
+                used(&path);
+            }
+            return Ok(blob);
         }
         match self.open_adopted(hash)? {
             Some(blob) => Ok(blob),
+            None if not_kept::read(&self.root, hash).is_some() => Err(NotKept(hash).into()),
             None => Err(io::Error::new(io::ErrorKind::NotFound, format!("blob {hash} isn't stored"))),
         }
     }
@@ -341,12 +397,16 @@ impl BlobStore {
         if !silt_os::clones_between(dir, &self.root) {
             return Ok(false);
         }
-        let blob = match std::fs::File::open(path) {
+        let blob = match std::fs::File::open(&path) {
             Ok(blob) => blob,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
         };
-        Ok(silt_os::clone_file(&blob, to).is_ok())
+        let cloned = silt_os::clone_file(&blob, to).is_ok();
+        if cloned && self.evicts() {
+            used(&path);
+        }
+        Ok(cloned)
     }
 
     fn clone_adopted_to(&self, hash: BlobHash, dir: &Path, to: &Path) -> io::Result<bool> {
@@ -494,11 +554,101 @@ impl BlobStore {
         Ok(found)
     }
 
+    /// Notes that blob `hash` of `family` is held back on this machine until
+    /// someone hands the thread off (ADR 0146): the server hasn't had it, and
+    /// nothing uploads it by itself. Kept on disk, so a restart keeps it.
+    pub async fn hold_upload(&self, hash: BlobHash, family: &str) -> io::Result<()> {
+        let dir = self.root.join(HELD);
+        fs::create_dir_all(&dir).await?;
+        fs::write(dir.join(hash.to_string()), family).await
+    }
+
+    /// The blobs held back until Hand off, each with its family: the server
+    /// hasn't acknowledged them, so this machine's copy is the only one.
+    pub fn held_uploads(&self) -> io::Result<Vec<(BlobHash, String)>> {
+        let Ok(entries) = std::fs::read_dir(self.root.join(HELD)) else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            if let Ok(hash) = entry.file_name().to_string_lossy().parse::<BlobHash>() {
+                found.push((hash, std::fs::read_to_string(entry.path())?.trim().to_owned()));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether blob `hash` is held back until Hand off.
+    pub fn is_held(&self, hash: BlobHash) -> bool {
+        self.root.join(HELD).join(hash.to_string()).is_file()
+    }
+
+    /// Notes that the server has acknowledged blob `hash`, whether it waited
+    /// after its deltas or was held back.
     pub async fn uploaded(&self, hash: BlobHash) -> io::Result<()> {
-        match fs::remove_file(self.root.join(DEFERRED).join(hash.to_string())).await {
+        for dir in [DEFERRED, HELD] {
+            match fs::remove_file(self.root.join(dir).join(hash.to_string())).await {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                other => other?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops the note that blob `hash` is held back, as for a version no
+    /// Hand off sends whose bytes went (ADR 0155).
+    pub async fn unhold(&self, hash: BlobHash) -> io::Result<()> {
+        match fs::remove_file(self.root.join(HELD).join(hash.to_string())).await {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
+    }
+
+    /// Notes that `family`'s home server has the blobs `hashes`, as it
+    /// acknowledged their upload or gave them here, so eviction may drop
+    /// them (ADR 0155). A store without the table notes nothing.
+    pub async fn acknowledge(&self, family: FamilyId, hashes: Vec<BlobHash>) -> io::Result<()> {
+        let Some(acknowledgements) = self.acknowledgements.clone() else {
+            return Ok(());
+        };
+        tokio::task::spawn_blocking(move || acknowledgements.put(family, &hashes)).await.map_err(io::Error::other)?
+    }
+
+    /// Every blob some family's home server has, with those families.
+    pub async fn acknowledged(&self) -> io::Result<std::collections::HashMap<BlobHash, std::collections::HashSet<FamilyId>>> {
+        let Some(acknowledgements) = self.acknowledgements.clone() else {
+            return Ok(std::collections::HashMap::new());
+        };
+        tokio::task::spawn_blocking(move || acknowledgements.all()).await.map_err(io::Error::other)?
+    }
+
+    /// The blobs kept as files of their own, with their sizes on disk and
+    /// when each was last used; neither rows nor adopted files, which cost
+    /// no disk of their own to speak of. It blocks.
+    pub fn kept_files(&self) -> io::Result<Vec<KeptFile>> {
+        walk_files(&self.root)
+    }
+
+    /// Evicts blob `hash`'s file when it wasn't used since `unused_since`,
+    /// along with any note that it's held back, and says how many bytes on
+    /// disk went (ADR 0155). Rows and adopted files stay, as does what the
+    /// server has noted. Set aside first, as a sweep does, so a read or
+    /// store racing it keeps it.
+    pub async fn evict(&self, hash: BlobHash, unused_since: SystemTime) -> io::Result<Option<u64>> {
+        let root = self.root.clone();
+        let evicted = tokio::task::spawn_blocking(move || -> io::Result<Option<u64>> {
+            let Some((aside, form)) = set_aside(&root, hash)? else {
+                return Ok(None);
+            };
+            let size = std::fs::metadata(&aside).map(|meta| meta.len()).unwrap_or_default();
+            Ok(finish_sweep(&root, hash, (&aside, form), unused_since)?.then_some(size))
+        })
+        .await
+        .map_err(io::Error::other)??;
+        if evicted.is_some() {
+            self.unhold(hash).await?;
+        }
+        Ok(evicted)
     }
 
     /// Notes that a server refused blob `hash`, and why, so this machine
@@ -572,6 +722,36 @@ impl BlobStore {
         tokio::task::spawn_blocking(move || restore_set_aside(&root)).await.map_err(io::Error::other)?
     }
 
+    /// Notes that no one has blob `hash` (ADR 0146), as a server said of it.
+    pub fn note_not_kept(&self, hash: BlobHash, note: &NotKeptNote) -> io::Result<()> {
+        not_kept::write(&self.root, hash, note)
+    }
+
+    /// What's known of blob `hash` when no one has it: it changed here
+    /// before it was uploaded, or a server said so.
+    pub fn not_kept(&self, hash: BlobHash) -> Option<NotKeptNote> {
+        not_kept::read(&self.root, hash)
+    }
+
+    /// Every blob no one has, with what's known of it.
+    pub fn not_kept_blobs(&self) -> Vec<(BlobHash, NotKeptNote)> {
+        not_kept::list(&self.root)
+    }
+
+    /// Notes that the server has heard blob `hash` wasn't kept.
+    pub fn sent_not_kept(&self, hash: BlobHash) -> io::Result<()> {
+        match not_kept::read(&self.root, hash) {
+            Some(note) if !note.sent => not_kept::write(&self.root, hash, &NotKeptNote { sent: true, ..note }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Forgets that blob `hash` wasn't kept, as when the deltas naming it
+    /// are erased.
+    pub fn forget_not_kept(&self, hash: BlobHash) -> io::Result<()> {
+        not_kept::forget(&self.root, hash)
+    }
+
     /// The blobs a server refused, which stay: no server has them.
     pub fn refused_blobs(&self) -> io::Result<Vec<BlobHash>> {
         let Ok(entries) = std::fs::read_dir(self.root.join(REFUSED)) else {
@@ -586,6 +766,9 @@ impl BlobStore {
         }
         if let Some(adoptions) = self.adoptions.clone() {
             tokio::task::spawn_blocking(move || adoptions.remove(hash)).await.map_err(io::Error::other)??;
+        }
+        if let Some(acknowledgements) = self.acknowledgements.clone() {
+            tokio::task::spawn_blocking(move || acknowledgements.remove(hash)).await.map_err(io::Error::other)??;
         }
         for form in [Form::Raw, Form::Packed] {
             match fs::remove_file(form.path(&self.root, hash)).await {
@@ -698,6 +881,18 @@ fn touch(path: &Path) -> io::Result<()> {
     std::fs::metadata(path).map(drop)
 }
 
+/// Notes a read of the blob at `path`, so eviction drops what was read
+/// longest ago (ADR 0155): its time is made new again unless it is already
+/// within [`READ_TOUCH`]. A store that can't be written to reads all the same.
+fn used(path: &Path) {
+    let stale = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|used| used.elapsed().is_ok_and(|since| since > READ_TOUCH));
+    if stale {
+        let _ = touch(path);
+    }
+}
+
 /// Where a sweep sets blob `hash`, kept in `form`, aside while it decides:
 /// named so [`list_blobs`] passes it by, and so it's put back in its form.
 fn aside_path(root: &Path, hash: BlobHash, form: Form) -> PathBuf {
@@ -791,12 +986,35 @@ struct Adopting {
     hasher: Option<blake3::Hasher>,
     adopted: Adopted,
     adoptions: Adoptions,
+    root: PathBuf,
 }
 
 impl Adopting {
     fn not_kept(&self) -> io::Error {
-        let _ = self.adoptions.drop_row(self.adopted.hash, &self.adopted.path);
-        NotKept(self.adopted.hash).into()
+        let hash = self.adopted.hash;
+        let _ = self.adoptions.drop_row(hash, &self.adopted.path);
+        if self.adoptions.get(hash).is_ok_and(|rows| rows.is_empty()) {
+            lost(&self.root, &self.adoptions, hash, self.adopted.size);
+        }
+        NotKept(hash).into()
+    }
+}
+
+/// Notes that adopted blob `hash` has no file left that matches, when it
+/// was held back until Hand off: nothing uploaded it, so no one has it
+/// (ADR 0146). One the server had is only no longer here.
+fn lost(root: &Path, adoptions: &Adoptions, hash: BlobHash, size: u64) {
+    let held = root.join(HELD).join(hash.to_string());
+    if stored(root, hash).is_some() || adoptions.get(hash).is_ok_and(|rows| !rows.is_empty()) {
+        return;
+    }
+    let Ok(family) = std::fs::read_to_string(&held) else {
+        return;
+    };
+    let family = Some(family.trim().to_owned()).filter(|family| !family.is_empty());
+    let note = NotKeptNote { size: Some(size), here: true, family, ..NotKeptNote::default() };
+    if not_kept::write(root, hash, &note).is_ok() {
+        let _ = std::fs::remove_file(held);
     }
 }
 
@@ -832,9 +1050,9 @@ impl Blob {
         Self { len: bytes.len() as u64, kept: Kept::Row(bytes), position: 0 }
     }
 
-    fn adopted(file: std::fs::File, adopted: Adopted, adoptions: Adoptions) -> Self {
+    fn adopted(file: std::fs::File, adopted: Adopted, adoptions: Adoptions, root: PathBuf) -> Self {
         let len = adopted.size;
-        let adopting = Adopting { file, hasher: Some(blake3::Hasher::new()), adopted, adoptions };
+        let adopting = Adopting { file, hasher: Some(blake3::Hasher::new()), adopted, adoptions, root };
         Self { kept: Kept::Adopted(Box::new(adopting)), len, position: 0 }
     }
 
@@ -921,6 +1139,8 @@ impl io::Seek for Blob {
 const PARTIAL: &str = ".partial";
 /// Blobs waiting to be uploaded after their deltas.
 const DEFERRED: &str = ".deferred";
+/// Blobs held back until Hand off (ADR 0146).
+const HELD: &str = ".held";
 /// Blobs a server refused, with why.
 const REFUSED: &str = ".refused";
 /// How a blob a sweep set aside is named, before its hash and the sweep's
@@ -1234,6 +1454,10 @@ fn temporary_name() -> String {
 }
 
 fn list_blobs(root: &Path) -> io::Result<Vec<(BlobHash, SystemTime)>> {
+    Ok(walk_files(root)?.into_iter().map(|file| (file.hash, file.used)).collect())
+}
+
+fn walk_files(root: &Path) -> io::Result<Vec<KeptFile>> {
     let mut found = Vec::new();
     let Ok(dirs) = std::fs::read_dir(root) else {
         return Ok(found);
@@ -1249,7 +1473,8 @@ fn list_blobs(root: &Path) -> io::Result<Vec<(BlobHash, SystemTime)>> {
             let name = file.file_name().to_string_lossy().into_owned();
             let name = format!("{prefix}{}", name.strip_suffix(PACKED_SUFFIX).unwrap_or(&name));
             if let Ok(hash) = name.parse::<BlobHash>() {
-                found.push((hash, file.metadata()?.modified()?));
+                let meta = file.metadata()?;
+                found.push(KeptFile { hash, size: meta.len(), used: meta.modified()? });
             }
         }
     }
@@ -1734,6 +1959,21 @@ mod tests {
         assert!(blobs.remove_if_older(hash, SystemTime::now() + std::time::Duration::from_secs(1)).await.expect("removes"));
         assert!(!blobs.contains(hash));
         assert_eq!(std::fs::read_dir(dir.path().join(&hash.to_string()[..2])).expect("dir").count(), 0, "nothing left aside");
+    }
+
+    #[tokio::test]
+    async fn held_uploads_are_kept_until_handed_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blobs = BlobStore::new(dir.path());
+        let hash = blobs.put(b"large").await.expect("put");
+        blobs.hold_upload(hash, "family-1").await.expect("hold");
+        assert!(blobs.is_held(hash));
+        assert_eq!(blobs.held_uploads().expect("list"), vec![(hash, "family-1".to_owned())]);
+        assert!(blobs.deferred_uploads().expect("list").is_empty(), "nothing uploads it by itself");
+        assert!(blobs.list().await.expect("list").iter().all(|(listed, _)| *listed == hash), "it isn't listed as a blob");
+        blobs.uploaded(hash).await.expect("uploaded");
+        assert!(!blobs.is_held(hash));
+        assert!(blobs.held_uploads().expect("list").is_empty());
     }
 
     #[tokio::test]

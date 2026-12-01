@@ -6,6 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Instant;
 
 use common::{HostedBrowser, Machine, Server, checkout_from, eventually, git, origin, thread_of};
 
@@ -116,7 +117,7 @@ fn a_thread_continues_on_another_machine() {
 }
 
 #[test]
-fn a_large_file_uploads_after_the_conversation_and_reaches_the_other_machine_once_it_arrives() {
+fn a_large_file_waits_for_handoff_and_reaches_the_other_machine_once_it_arrives() {
     // Not text, and larger than the 8 MiB a blob goes whole up to; zstd
     // can't make it smaller, so it's kept raw.
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
@@ -148,9 +149,6 @@ fn kept_compressed(machine: &Machine, bytes: &[u8]) -> bool {
 fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
     let world = world();
     let (laptop, home) = (&world.laptop, &world.home);
-    // The laptop's large files wait while this is there (ADR 0121).
-    let hold = laptop.silt_home.join("hold-uploads");
-    fs::write(&hold, "").expect("hold");
     assert!(large.contains(&0));
     fs::write(laptop.repo.join("assets.bin"), large).expect("write");
     laptop.silt(&["claude"]);
@@ -180,14 +178,38 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
         files.as_array().is_some_and(|files| files.len() == 1)
             && files[0]["path"] == "assets.bin"
             && !files[0]["text"].as_bool().expect("text")
+            && files[0]["size"] == large.len()
             && files[0]["why"] == serde_json::json!({"state": "not_uploaded", "from": "laptop"})
     };
     assert!(eventually(|| only_on_laptop(&waiting_here())), "the thread says why the file waits: {}", waiting_here());
     let browser = HostedBrowser::sign_in(&world.server, "owner", world.root.path().join("cookies"));
     let on_server = browser.call("GET", &format!("/threads/{thread}/waiting"), None);
     assert!(only_on_laptop(&on_server), "the hosted app says so too: {on_server}");
+    // Each machine's Handoff section says what's only on the laptop (ADR 0146).
+    let only = |view: &serde_json::Value, here: bool| {
+        view["only_on"].as_array().and_then(|all| all.iter().find(|only| only["here"] == here)).cloned().unwrap_or_default()
+    };
+    let on_laptop = laptop.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    assert_eq!(only(&on_laptop, true)["files"], serde_json::json!([{"path": "assets.bin", "size": large.len()}]), "{on_laptop}");
+    assert_eq!(only(&on_laptop, true)["device"], "laptop");
+    for view in [
+        home.web("GET", &format!("/api/threads/{thread}/handoff"), None),
+        browser.call("GET", &format!("/threads/{thread}/handoff"), None),
+    ] {
+        assert_eq!(only(&view, false)["device"], "laptop", "{view}");
+        assert_eq!(only(&view, false)["size"], large.len(), "{view}");
+    }
+    // Nothing uploads it by itself: it waits on the laptop for Hand off.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!checkout.join("assets.bin").exists(), "nothing sent it before Hand off");
+    assert!(only_on_laptop(&browser.call("GET", &format!("/threads/{thread}/waiting"), None)));
 
-    fs::remove_file(&hold).expect("release");
+    let handed = laptop.silt(&["handoff", &thread]);
+    let said = String::from_utf8_lossy(&handed.stderr);
+    assert!(said.contains("handed off"), "{said}");
+    let after = laptop.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    assert_eq!(only(&after, true)["files"], serde_json::json!([]), "nothing is only on the laptop after Hand off: {after}");
+    assert_eq!(after["run"]["state"], "done", "{after}");
     assert!(
         eventually(|| fs::read(checkout.join("assets.bin")).is_ok_and(|bytes| bytes == large)),
         "the file is written once it arrives: {}",
@@ -197,6 +219,138 @@ fn large_file_reaches_the_other_machine(large: &[u8], compressed: bool) {
     assert_eq!(waiting_here(), serde_json::json!([]), "nothing waits once it's written");
     let on_server = browser.call("GET", &format!("/threads/{thread}/waiting"), None);
     assert_eq!(on_server, serde_json::json!([]), "the server has it");
+}
+
+#[test]
+fn the_daemon_answers_while_a_large_file_is_written_into_its_checkout() {
+    let world = world();
+    let home = &world.home;
+    let (thread, checkout, large) = large_file_handed_off_home(&world);
+    if cloned_into_checkouts(home, &checkout, &large) {
+        return;
+    }
+
+    // Asked again and again while it arrives and is written: each answer
+    // comes as quickly as when nothing is written. A thread notes when the
+    // write's temporary file is there, to tell which answers it overlapped.
+    let (written, partial) = (checkout.join("model.bin"), checkout.join(".model.bin.off-core.silt-tmp"));
+    let window = std::sync::Arc::new(std::sync::Mutex::new(None::<(Instant, Instant)>));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watching = {
+        let (window, done, partial) = (window.clone(), done.clone(), partial.clone());
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if partial.exists() {
+                    let now = Instant::now();
+                    let mut window = window.lock().expect("never poisoned");
+                    *window = Some(window.map_or((now, now), |(first, _)| (first, now)));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        })
+    };
+    let started = Instant::now();
+    let mut answers = Vec::new();
+    while fs::metadata(&written).map_or(true, |metadata| metadata.len() != large.len() as u64) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(120), "the file is written: {}", home.daemon_log());
+        let asked = Instant::now();
+        let waiting = home.web("GET", &format!("/api/threads/{thread}/waiting"), None);
+        answers.push((asked, Instant::now(), waiting));
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    watching.join().expect("watches");
+    let (first, last) = window.lock().expect("never poisoned").expect("the file was written through a temporary file");
+    let during: Vec<_> = answers.iter().filter(|(asked, answered, _)| *asked <= last && *answered >= first).collect();
+    let slowest = during.iter().map(|(asked, answered, _)| *answered - *asked).max().unwrap_or_default();
+    eprintln!(
+        "writing took about {:?}; asked {} times meanwhile, the slowest answer took {slowest:?}",
+        last - first,
+        during.len()
+    );
+    assert!(!during.is_empty(), "the daemon was asked while the file was written");
+    assert!(
+        slowest < std::time::Duration::from_secs(1),
+        "the daemon answers while the file is written, slowest {slowest:?}: {}",
+        home.daemon_log()
+    );
+    let arriving = |waiting: &serde_json::Value| waiting[0]["why"]["state"] == "arriving" && waiting[0]["path"] == "model.bin";
+    assert!(during.iter().any(|(_, _, waiting)| arriving(waiting)), "the file shows as arriving while it's written");
+    assert!(fs::read(&written).is_ok_and(|bytes| bytes == large), "the file is written whole");
+    assert!(eventually(|| home.web("GET", &format!("/api/threads/{thread}/waiting"), None) == serde_json::json!([])));
+    // Recorded as the thread's, not taken in as an edit: nothing to hand back.
+    let after = home.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    let only_here = after["only_on"].as_array().into_iter().flatten().filter(|only| only["here"] == true);
+    assert!(only_here.flat_map(|only| only["files"].as_array().cloned().unwrap_or_default()).next().is_none(), "{after}");
+}
+
+#[test]
+fn a_large_file_a_restart_stopped_writing_is_written_after_it() {
+    let world = world();
+    let home = &world.home;
+    let (thread, checkout, large) = large_file_handed_off_home(&world);
+    if cloned_into_checkouts(home, &checkout, &large) {
+        return;
+    }
+    let partial = checkout.join(".model.bin.off-core.silt-tmp");
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    while !partial.exists() {
+        assert!(Instant::now() < deadline, "the file is being written: {}", home.daemon_log());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let asked = Instant::now();
+    home.silt(&["daemon", "stop"]);
+    eprintln!("the daemon stopped in {:?}, mid-write", asked.elapsed());
+    home.silt(&["log"]);
+    assert!(
+        eventually(|| fs::read(checkout.join("model.bin")).is_ok_and(|bytes| bytes == large)),
+        "the restarted daemon writes it: {}",
+        home.daemon_log()
+    );
+    assert!(eventually(|| home.web("GET", &format!("/api/threads/{thread}/waiting"), None) == serde_json::json!([])));
+    assert!(!partial.exists(), "nothing is left of the write that stopped");
+}
+
+/// Whether `machine` clones blobs into `checkout`, its store sharing a
+/// volume that clones: then nothing is copied, so there's no copy to time
+/// or stop, only the file to see arrive whole.
+fn cloned_into_checkouts(machine: &Machine, checkout: &Path, large: &[u8]) -> bool {
+    if !silt_os::clones_between(checkout, &machine.silt_home) {
+        return false;
+    }
+    let written = checkout.join("model.bin");
+    assert!(eventually(|| fs::read(&written).is_ok_and(|bytes| bytes == large)), "{}", machine.daemon_log());
+    true
+}
+
+/// A 512 MiB file recorded on the laptop, and its thread resumed at home
+/// and handed off there. Large enough that copying it takes the core well
+/// past a request's time, and noise, so it's kept raw and copied rather
+/// than unpacked.
+fn large_file_handed_off_home(world: &World) -> (String, std::path::PathBuf, Vec<u8>) {
+    let (laptop, home) = (&world.laptop, &world.home);
+    laptop.stdout(&["workspace", "record-limit", "--set", "1024"]);
+    let large = noise_fast(512 << 20, 3);
+    fs::write(laptop.repo.join("model.bin"), &large).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    assert!(eventually(|| home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))));
+    let checkout = checkout_from(&home.silt(&["resume", &thread]).stderr);
+    laptop.silt(&["handoff", &thread]);
+    (thread, checkout, large)
+}
+
+/// [`noise`], a word at a time, for files of hundreds of MiB.
+fn noise_fast(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ seed;
+    let mut bytes = Vec::with_capacity(len + 8);
+    while bytes.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
 }
 
 /// Noise that zstd can't shrink, `seed` making each its own.
@@ -213,30 +367,34 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
 }
 
 #[test]
-fn an_adopted_file_changed_before_its_upload_never_reaches_the_server() {
+fn an_adopted_file_changed_before_its_handoff_never_reaches_the_server() {
     let world = world();
     let laptop = &world.laptop;
     if silt_os::clones_between(&laptop.repo, &laptop.silt_home) {
         // Cloned there, so the store's copy can't change (ADR 0146).
         return;
     }
-    let hold = laptop.silt_home.join("hold-uploads");
-    fs::write(&hold, "").expect("hold");
     let (first, second) = (noise(9 << 20, 1), noise(9 << 20, 2));
     fs::write(laptop.repo.join("model.bin"), &first).expect("write");
     laptop.silt(&["claude"]);
     let thread = thread_of(laptop);
     assert!(eventually(|| world.home.log_line(&thread).is_some_and(|line| line.contains("2 msgs"))));
-    let deferred = laptop.silt_home.join("blobs/.deferred");
-    let waiting = || fs::read_dir(&deferred).map_or(0, |entries| entries.count());
-    assert!(waiting() > 0, "the adopted file waits to upload");
+    let held = laptop.silt_home.join("blobs/.held");
+    let waiting = || fs::read_dir(&held).map_or(0, |entries| entries.count());
+    assert!(waiting() > 0, "the adopted file waits for Hand off");
 
-    // Changed in place by the person before it was uploaded.
+    // Changed in place by the person before it was handed off: Hand off says
+    // that version wasn't kept, rather than fail and try it again.
     let mut file = fs::OpenOptions::new().write(true).open(laptop.repo.join("model.bin")).expect("opens");
     std::io::Write::write_all(&mut file, &second).expect("writes");
     drop(file);
-    fs::remove_file(&hold).expect("release");
-    assert!(eventually(|| waiting() == 0), "the uploads are done with: {}", laptop.daemon_log());
+    let handed = laptop.silt(&["handoff", &thread]);
+    let said = String::from_utf8_lossy(&handed.stderr);
+    assert!(said.contains("not kept: model.bin"), "{said}");
+    let view = laptop.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    assert_eq!(view["run"]["state"], "done", "{view}");
+    assert_eq!(view["run"]["not_kept"], serde_json::json!(["model.bin"]), "{view}");
+    assert_eq!(waiting(), 0, "nothing is held back once it's known not to be kept");
     let old = blake3::hash(&first).to_hex().to_string();
     let server_blobs = world.server.data.join("blobs");
     assert!(!dir_has_name(&server_blobs, &old[2..]), "the server holds no part of the version that changed");
@@ -244,6 +402,156 @@ fn an_adopted_file_changed_before_its_upload_never_reaches_the_server() {
         !server_blobs.exists() || !dir_contains(&server_blobs, &first[1 << 20..(1 << 20) + 64]),
         "none of its bytes were sent"
     );
+}
+
+#[test]
+fn a_version_changed_before_its_handoff_is_named_not_kept_and_never_fetched() {
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    if silt_os::clones_between(&laptop.repo, &laptop.silt_home) {
+        // Cloned there, so the store's copy can't change (ADR 0146).
+        return;
+    }
+    let (first, second) = (noise(9 << 20, 3), noise(9 << 20, 4));
+    let file = laptop.repo.join("model.bin");
+    fs::write(&file, &first).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    laptop.next_turn();
+    fs::write(&file, &second).expect("write");
+    laptop.next_turn();
+
+    // The push after the change tells the server, with no Hand off.
+    let old = blake3::hash(&first).to_hex().to_string();
+    let note = || {
+        fs::read(world.server.data.join("blob-notes").join(format!("{old}.json")))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .unwrap_or_default()
+    };
+    let listing = |dir: &str| {
+        fs::read_dir(laptop.silt_home.join("blobs").join(dir))
+            .map(|entries| entries.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    assert!(
+        eventually(|| note()["not_kept"] == true),
+        "{}\nheld {:?}\nnot kept {:?}\nold {old}\n{}\n{}",
+        note(),
+        listing(".held"),
+        listing(".not-kept"),
+        laptop.stdout(&["diff", &thread]),
+        laptop.daemon_log()
+    );
+    assert_eq!(note()["from"], "laptop");
+    // Eviction over a budget of nothing keeps the note, and the version held
+    // back now, which only its working file has.
+    fs::write(laptop.silt_home.join("storage.json"), r#"{"blob_budget_gib": 0}"#).expect("write");
+    laptop.silt(&["daemon", "evict"]);
+    assert!(laptop.silt_home.join("blobs/.not-kept").join(&old).is_file(), "{:?}", listing(".not-kept"));
+    let new = blake3::hash(&second).to_hex().to_string();
+    assert!(listing(".held").contains(&new), "{:?}", listing(".held"));
+    let diff = laptop.stdout(&["diff", &thread]);
+    assert!(diff.contains("Not kept file b/model.bin: 9.0 MB (changed on this machine before it was uploaded)"), "{diff}");
+
+    // Revert writes back the rest, names this one, and leaves it.
+    let reverted = laptop.stdout(&["revert", "--turn", "1"]);
+    assert!(reverted.contains("not kept, left as is:\n  model.bin (9.0 MB)"), "{reverted}");
+    assert!(!reverted.contains("not on this machine"), "{reverted}");
+    assert_eq!(fs::read(&file).expect("reads"), second, "left as it is");
+
+    // The other machine's fork from turn 1 names it, its page says so, and
+    // nothing keeps asking for it.
+    assert!(eventually(|| home.log_line(&thread).is_some()));
+    let forked = home.silt(&["fork", &thread, "--turn", "1"]);
+    let said = String::from_utf8_lossy(&forked.stdout);
+    assert!(said.contains("not kept, so not in the fork:\n  model.bin (9.0 MB)"), "{said}");
+    let checkout = checkout_from(&forked.stderr);
+    assert!(!checkout.join("model.bin").exists());
+    let fork = home
+        .stdout(&["log"])
+        .lines()
+        .find(|line| line.contains("fork of"))
+        .and_then(|line| line.split_whitespace().next())
+        .expect("the fork")
+        .to_owned();
+    let page = home.web("GET", &format!("/api/threads/{fork}/files/at?path=model.bin"), None);
+    assert_eq!(page["not_kept"], serde_json::json!({"size": 9 << 20, "from": "laptop", "here": false}), "{page}");
+    let waiting = || home.web("GET", &format!("/api/threads/{fork}/waiting"), None);
+    assert!(eventually(|| waiting()[0]["why"]["state"] == "not_kept"), "{}", waiting());
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!home.silt_home.join("downloads").join(&old).exists(), "never fetched");
+    assert_eq!(waiting()[0]["why"], serde_json::json!({"state": "not_kept", "from": "laptop"}));
+}
+
+/// Whether `machine`'s store keeps blob `bytes` as a file, raw or not.
+fn kept_as_file(machine: &Machine, bytes: &[u8]) -> bool {
+    let hex = blake3::hash(bytes).to_hex().to_string();
+    let dir = machine.silt_home.join("blobs").join(&hex[..2]);
+    dir.join(&hex[2..]).is_file() || dir.join(format!("{}.zst", &hex[2..])).is_file()
+}
+
+/// Makes every blob file of `machine`'s as though last read hours ago.
+fn age_blobs(machine: &Machine) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 60 * 60);
+    for dir in fs::read_dir(machine.silt_home.join("blobs")).expect("blobs").flatten() {
+        if dir.file_name().len() != 2 {
+            continue;
+        }
+        for file in fs::read_dir(dir.path()).expect("dir").flatten() {
+            let _ = fs::File::options().write(true).open(file.path()).and_then(|file| file.set_modified(then));
+        }
+    }
+}
+
+#[test]
+fn files_the_server_has_are_evicted_over_budget_and_come_back_when_read() {
+    let world = world();
+    let laptop = &world.laptop;
+    let (first, second) = (noise(64 << 10, 3), noise(64 << 10, 4));
+    let file = laptop.repo.join("texture.png");
+    fs::write(&file, &first).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    laptop.next_turn();
+    fs::write(&file, &second).expect("write");
+    laptop.next_turn();
+    assert!(kept_as_file(laptop, &first) && kept_as_file(laptop, &second), "both versions are copies here");
+
+    // Nothing goes while the budget holds them.
+    age_blobs(laptop);
+    let kept = laptop.stdout(&["daemon", "evict"]);
+    assert!(kept.starts_with("evicted 0 files"), "{kept}");
+    assert!(kept_as_file(laptop, &first) && kept_as_file(laptop, &second));
+
+    // Over the budget, both go once the server has acknowledged them.
+    fs::write(laptop.silt_home.join("storage.json"), r#"{"blob_budget_gib": 0}"#).expect("write");
+    assert!(
+        eventually(|| {
+            age_blobs(laptop);
+            laptop.silt(&["daemon", "evict"]);
+            !kept_as_file(laptop, &first) && !kept_as_file(laptop, &second)
+        }),
+        "{}",
+        laptop.daemon_log()
+    );
+    assert_eq!(fs::read(&file).expect("reads"), second, "the working file is never touched");
+
+    // A file page shows it by its name, and its blob comes from the server.
+    let page = laptop.web("GET", &format!("/api/threads/{thread}/files/at?path=texture.png"), None);
+    let hex = blake3::hash(&second).to_hex().to_string();
+    assert_eq!(page["media"]["blob"], hex, "{page}");
+    let (status, _) = laptop.web_answer("GET", &format!("/api/threads/{thread}/blobs/{hex}"), None);
+    assert_eq!(status, "200", "{}", laptop.daemon_log());
+    // A fork's checkout fetches what it writes again.
+    let forked = laptop.silt(&["fork", &thread]);
+    let checkout = checkout_from(&forked.stderr);
+    assert!(eventually(|| fs::read(checkout.join("texture.png")).is_ok_and(|bytes| bytes == second)), "{}", laptop.daemon_log());
+    assert!(kept_as_file(laptop, &second), "kept again once fetched");
+    // As is a revert's.
+    let reverted = laptop.stdout(&["revert", &thread, "--turn", "1"]);
+    assert_eq!(fs::read(&file).expect("reads"), first, "{reverted}");
+    assert!(kept_as_file(laptop, &first));
 }
 
 /// Whether a file under `dir` is named with `name` in it.
@@ -257,8 +565,6 @@ fn dir_has_name(dir: &Path, name: &str) -> bool {
 fn a_file_waiting_for_its_content_is_written_after_the_daemon_restarts() {
     let world = world();
     let (laptop, home) = (&world.laptop, &world.home);
-    let hold = laptop.silt_home.join("hold-uploads");
-    fs::write(&hold, "").expect("hold");
     let large: Vec<u8> = (0..9 * 1024 * 1024 + 7u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
     fs::write(laptop.repo.join("assets.bin"), &large).expect("write");
     laptop.silt(&["claude"]);
@@ -275,7 +581,7 @@ fn a_file_waiting_for_its_content_is_written_after_the_daemon_restarts() {
     assert!(eventually(|| waits(&waiting())), "a restarted daemon still knows the file waits: {}", waiting());
     assert!(!checkout.join("assets.bin").exists());
 
-    fs::remove_file(&hold).expect("release");
+    laptop.silt(&["handoff", &thread]);
     assert!(
         eventually(|| fs::read(checkout.join("assets.bin")).is_ok_and(|bytes| bytes == large)),
         "the file is written once it arrives, though the daemon restarted meanwhile: {}",

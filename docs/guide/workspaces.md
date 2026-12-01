@@ -41,6 +41,8 @@ Rules refuse; they don't just preselect. `silt claude` in a workspace that doesn
 
 ## Files too large to record
 A file over the record limit, 100 MiB unless you set another, is in its thread by its path and size only: Silt never reads it, so it isn't stored, uploaded or written on another machine. When its size or modification time changes, the thread records that it changed. Resumed elsewhere, it's left out of the checkout, and that isn't recorded as deleting it.
+
+Diffs mark such a file `unrecorded`, with its sizes, and its page says it isn't recorded. Reverting to a turn, or forking from one, writes the rest and names the files it couldn't: a fork copies one from the thread's checkout on this machine when it hasn't changed since that turn. To record one as it is now, use Record this file on its page, or `silt record <path>` in the thread's checkout. Its earlier versions stay unrecorded.
 ```bash
 silt workspace record-limit                           # this clone's project's limit, and what sets it
 silt workspace record-limit --set 500                 # this project's own, on this machine
@@ -196,7 +198,7 @@ An org's owners can set the same rules on their server, in the Orgs page's Polic
 silt workspace env Work CLAUDE_CONFIG_DIR=~/.config/silt/work/claude
 silt workspace env Work COPILOT_HOME=~/.config/silt/work/copilot
 ```
-Every agent started in the workspace gets these variables. With its own `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `COPILOT_HOME`, Work keeps its own sign-ins, and the agents keep their transcripts there, where Silt finds them.
+Every agent started in the workspace gets these variables. With its own `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `COPILOT_HOME`, Work keeps its own sign-ins, and the agents keep their transcripts there, where Silt finds them. For Antigravity on a personal Google sign-in, keep a single consumer account on the machine rather than splitting several across workspace homes, as concurrent personal logins can trigger Google's anti-abuse checks.
 
 ## What workspaces can't stop
 Silt enforces the rules for every agent it starts: from `silt <agent>`, `silt resume`, the web UI, the hosted app and phones. It can't stop anyone running `claude` or `copilot` without Silt.

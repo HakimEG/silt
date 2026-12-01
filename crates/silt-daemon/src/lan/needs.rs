@@ -49,6 +49,8 @@ impl Request {
             | Self::Show { .. }
             | Self::Diff { .. }
             | Self::DiffStats { .. }
+            | Self::Unrestorable { .. }
+            | Self::Recording { .. }
             | Self::ThreadSeen { .. }
             | Self::MarkThreadSeen { .. }
             | Self::DiffTurns { .. }
@@ -60,6 +62,7 @@ impl Request {
             | Self::Turns { .. }
             | Self::Unwritten { .. }
             | Self::Waiting { .. }
+            | Self::Handoff { .. }
             | Self::Commits { .. }
             | Self::Graph { .. }
             | Self::FindCommit { .. }
@@ -211,9 +214,13 @@ impl Request {
             | Self::FoundFolders { .. }
             | Self::ImportFound { .. }
             | Self::Send { .. }
+            | Self::HandOff { .. }
+            | Self::StopHandoff { .. }
             | Self::Fork { .. }
             | Self::Pull { .. }
             | Self::Revert { .. }
+            | Self::Record { .. }
+            | Self::StopRecording { .. }
             | Self::MrCreate { .. }
             | Self::OpenWeb { .. }
             | Self::Message { .. }
@@ -283,6 +290,7 @@ impl Request {
             | Self::ProjectHome { .. }
             | Self::SetRecordLimit(_)
             | Self::Compact { .. }
+            | Self::Evict { .. }
             | Self::Shutdown { .. }
             | Self::LanStatus { .. }
             | Self::LanTurn { .. }

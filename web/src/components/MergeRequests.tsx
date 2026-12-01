@@ -15,7 +15,7 @@ import {
 } from '../api'
 import { useTopic } from '../bus'
 import { useHideGit, useHideOthers } from '../hideGit'
-import { bytes, parseFiles } from '../diffParse'
+import { type NotKept, badgeOf, bytes, parseFiles } from '../diffParse'
 import { WIDE, useMedia } from '../media'
 import { useNow } from '../now'
 import { keys, message } from '../query'
@@ -343,7 +343,7 @@ function BinaryConflicts({
           <span className="min-w-0 truncate font-mono text-2xs" title={file.path}>
             {file.path}
           </span>
-          <span className="text-fg-2">binary, changed on both sides</span>
+          <span className="text-fg-2">{file.unrecorded ? 'not recorded' : 'binary'}, changed on both sides</span>
           {file.kept ? (
             <span className="ml-auto text-fg-2">
               kept the {SIDE[file.kept]},{' '}
@@ -599,7 +599,7 @@ function PhoneFiles({
   /** Unset once it is decided, when there's nothing left to tick off. */
   onSeen: ((path: string, seen: boolean) => void) | undefined
   diff: string
-  counts: Map<string, { added: number; removed: number; binary: boolean }>
+  counts: Map<string, { added: number; removed: number; binary: boolean; unrecorded: string | null; notKept: NotKept | null }>
   commenting: Commenting
   target: string
 }) {
@@ -609,7 +609,7 @@ function PhoneFiles({
   const base = (path: string) => path.split('/').pop() ?? path
   return (
     <div className="flex flex-col">
-      <div className="flex items-center gap-2 border-b border-line bg-surface-1 px-4 py-1">
+      <div className="sticky top-[var(--sticky-top,0px)] z-[5] flex items-center gap-2 border-b border-line bg-surface-1 px-4 py-1">
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-mono text-xs">{file.path}</span>
           <span className="flex items-center gap-2 font-mono text-2xs text-fg-2">
@@ -633,7 +633,9 @@ function PhoneFiles({
             />
           </span>
         </span>
-        {stats && <Counts added={stats.added} removed={stats.removed} binary={stats.binary} />}
+        {stats && (
+          <Counts added={stats.added} removed={stats.removed} binary={badgeOf(stats.binary, stats.unrecorded, stats.notKept)} />
+        )}
         {onSeen && (
           <label className="flex min-h-11 items-center gap-1.5 text-xs">
             <input

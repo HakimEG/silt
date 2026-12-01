@@ -922,6 +922,58 @@ fn said(entries: &[(String, String)]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// An ACP agent asked to edit a file a new thread's first scan hasn't read
+/// yet has it read before it's answered (#376): what the file held is the
+/// thread's base, recorded once, and the edit is the agent's. v1 names the
+/// file when it announces the call, v2 in its permission request.
+#[test]
+fn an_acp_agent_editing_a_file_not_yet_read_has_it_read_first() {
+    for agent in ["v1", "v2"] {
+        let env = Env::new();
+        // Changed since HEAD, so read rather than taken for git's, with files
+        // to read before it: more than the agent takes to edit it.
+        let mine = "fn main() { println!(\"mine\"); }\n";
+        fs::write(env.repo.join("src/main.rs"), mine).expect("write");
+        let ahead = env.repo.join("a");
+        fs::create_dir(&ahead).expect("mkdir");
+        for n in 0..3_000 {
+            fs::write(ahead.join(format!("{n:05}.txt")), format!("{n}\n")).expect("write");
+        }
+        let api = Api::open(&env);
+        let prompt = "add acp Ahead";
+        let thread = start_fake_acp_in(
+            &env,
+            &api,
+            &serde_json::json!({"clone": env.repo, "agent": agent, "prompt": prompt, "here": true}),
+        );
+        // The first scan's reading makes a slow runner slower to answer.
+        let done = format!("Done: {prompt}");
+        let answered = common::eventually(|| {
+            let history = api.ok("GET", &format!("/api/threads/{thread}/history?whole=true"), None);
+            history["entries"].as_array().is_some_and(|entries| entries.iter().any(|entry| entry["text"] == done.as_str()))
+        });
+        assert!(answered, "{agent}: the agent's edit was answered");
+        settled_history(&api, &thread, &done);
+        let read =
+            common::eventually(|| api.call("GET", &format!("/api/threads/{thread}/files/history?path=a/02999.txt"), None).0);
+        assert!(read, "{agent}: the first scan ends");
+
+        let history = api.ok("GET", &format!("/api/threads/{thread}/files/history?path=src/main.rs"), None);
+        let touches = history.as_array().expect("touches");
+        let (agents, others): (Vec<_>, Vec<_>) = touches.iter().partition(|touch| touch["by_agent"] == true);
+        // HEAD's, imported, then what the person changed since, read once.
+        let read: Vec<_> = others.iter().filter(|touch| touch["prompt"].is_string()).collect();
+        assert_eq!(read.len(), 1, "{agent}: the file is read once: {history}");
+        assert!(read[0]["inserted"].as_u64() > Some(0), "{agent}: what it held, not found unread: {history}");
+        let added = "fn acp() {}\n".chars().count();
+        assert_eq!(
+            (agents.len(), agents[0]["inserted"].as_u64(), agents[0]["deleted"].as_u64()),
+            (1, Some(added as u64), Some(0)),
+            "{agent}: the agent's edit, on what the file held: {history}"
+        );
+    }
+}
+
 /// Claude goes on by itself once a background task it started ends: an
 /// agent speaking v2 says when that work starts and stops, so it is a turn
 /// of its own, shown working, and a prompt sent meanwhile waits for it.

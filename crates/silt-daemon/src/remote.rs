@@ -37,6 +37,9 @@ pub enum RemoteError {
     /// Over the server's `max_file_mib` (ADR 0121).
     #[error("{0}")]
     TooLarge(String),
+    /// An upload stopped when asked to.
+    #[error("stopped")]
+    Stopped,
     #[error("could not save the server settings")]
     Io(#[from] io::Error),
     #[error("invalid server settings")]
@@ -539,6 +542,18 @@ impl Remote {
     /// holds it whole but a small one, and a compressed one is decoded as
     /// it's read, so the server gets its raw bytes.
     pub async fn upload_blob(&self, hash: BlobHash, blob: silt_store::Blob) -> Result<(), RemoteError> {
+        self.upload_blob_watched(hash, blob, |_| true).await
+    }
+
+    /// Uploads blob `hash`, telling `watch` how much of it the server has
+    /// after each chunk; it stops, as [`RemoteError::Stopped`], when `watch`
+    /// answers false. A later upload goes on from what the server has.
+    pub async fn upload_blob_watched(
+        &self,
+        hash: BlobHash,
+        blob: silt_store::Blob,
+        mut watch: impl FnMut(u64) -> bool,
+    ) -> Result<(), RemoteError> {
         let size = blob.len();
         let mut blob = Some(blob);
         // The blob's raw bytes from `offset`, read on a blocking thread.
@@ -561,10 +576,15 @@ impl Remote {
             return Ok(());
         }
         if size <= silt_proto::BLOB_CHUNK {
-            return self.put_blob(hash, read(0, size).await?).await;
+            self.put_blob(hash, read(0, size).await?).await?;
+            watch(size);
+            return Ok(());
         }
         let mut restarted = false;
         while !state.stored {
+            if !watch(state.received) {
+                return Err(RemoteError::Stopped);
+            }
             let offset = state.received;
             let chunk = read(offset, silt_proto::BLOB_CHUNK).await?;
             let query = silt_proto::ChunkQuery { offset, size };
@@ -586,6 +606,24 @@ impl Remote {
                 _ => state = checked(response).await?.json().await?,
             }
         }
+        watch(size);
+        Ok(())
+    }
+
+    /// Tells the server the sizes of large files this machine holds back
+    /// until Hand off, after the push naming them (ADR 0146).
+    pub async fn note_held(&self, blobs: &[silt_proto::HeldBlob]) -> Result<(), RemoteError> {
+        let response = self.request(reqwest::Method::POST, "/v1/blobs/held").json(blobs).send().await?;
+        checked(response).await?;
+        Ok(())
+    }
+
+    /// Tells the server that no one has these blobs: this machine held them
+    /// back and they changed before it uploaded them (ADR 0146).
+    pub async fn note_not_kept(&self, blobs: Vec<silt_proto::NotKeptBlob>) -> Result<(), RemoteError> {
+        let body = silt_proto::NotKept { blobs };
+        let response = self.request(reqwest::Method::POST, "/v1/blobs/not-kept").json(&body).send().await?;
+        checked(response).await?;
         Ok(())
     }
 
