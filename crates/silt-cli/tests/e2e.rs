@@ -784,6 +784,45 @@ fn an_agent_whose_sign_in_expired_is_signed_in_from_the_web_ui_and_goes_on() {
     }
 }
 
+/// An agent started again once it signed in keeps its run's token, so
+/// Silt's tools that need one, such as artifacts, still answer it.
+#[test]
+fn an_agent_signed_in_from_the_web_ui_still_makes_artifacts() {
+    let env = Env::new();
+    let api = Api::open(&env);
+    let fake = env.fake.with_file_name(format!("silt-fake-agent{}", std::env::consts::EXE_SUFFIX));
+    let markers = tempfile::tempdir().expect("temp dir");
+    let agents = serde_json::json!([
+        {"id": "v1", "name": "Fake v1", "command": fake, "env": {"FAKE_ACP_SIGN_IN": markers.path().join("v1")}}
+    ]);
+    fs::write(env.silt_home.join("agents.json"), agents.to_string()).expect("write agents.json");
+    let started = api.ok(
+        "POST",
+        "/api/agents/start",
+        Some(serde_json::json!({"clone": env.repo, "agent": "v1", "prompt": "Artifact please"})),
+    );
+    let thread =
+        started.as_str().map(str::to_owned).unwrap_or_else(|| started["thread"].as_str().expect("the thread").to_owned());
+    let live = || api.ok("GET", &format!("/api/threads/{thread}/live"), None)["agent"].clone();
+    let mut seen = serde_json::Value::Null;
+    let asked = eventually(|| {
+        seen = live();
+        seen["sign_in"]["methods"][0]["id"] == "fake-login"
+    });
+    assert!(asked, "the agent asks for a sign-in: {seen}");
+    api.ok("POST", &format!("/api/threads/{thread}/agent/sign-in"), Some(serde_json::json!({"method": "fake-login"})));
+    let shown = eventually(|| {
+        seen = live();
+        seen["sign_in"]["running"]["asks_code"] == true
+    });
+    assert!(shown, "the sign-in asks for its code: {seen}");
+    api.ok("POST", &format!("/api/threads/{thread}/agent/sign-in/code"), Some(serde_json::json!({"code": "good"})));
+
+    let said = settled_history(&api, &thread, "Done: Artifact please");
+    let made = artifacts_of(&api, &thread);
+    assert_eq!(made.len(), 1, "the restarted agent's artifact is kept: {said:?}");
+}
+
 /// An agent that signs in by itself and can't, as Antigravity's can't open
 /// a browser on a machine without a display, offers its sign-in again with
 /// why it failed, rather than showing it signing in forever; and the
