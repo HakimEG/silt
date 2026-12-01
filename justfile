@@ -16,7 +16,7 @@ default:
 build: build-cli build-desktop
 
 # Install the CLI, the desktop app and, where it builds, the speech helper
-install: install-cli install-desktop try-install-voice
+install: install-cli-bin install-desktop try-install-voice restart-daemon
 
 # Build the web UI, which the CLI embeds
 build-web: check-pnpm
@@ -31,10 +31,16 @@ build-cli: build-web
 build-desktop: check-webkit
     cargo build --release --locked {{desktop}}
 
-# Install `silt` into ~/.cargo/bin, and restart its daemon on the new build
-install-cli: build-web
+[private]
+install-cli-bin: build-web
     cargo install --locked --path crates/silt-cli
+
+[private]
+restart-daemon:
     "{{bin_dir}}/silt" daemon restart --if-replaced
+
+# Install `silt` into ~/.cargo/bin, and restart its daemon on the new build
+install-cli: install-cli-bin restart-daemon
 
 # Install `silt-desktop` beside `silt`, with a launcher entry for the silt:// links.
 # Wayland matches a window to its entry by file name, and the window's app id is
@@ -71,7 +77,7 @@ try-install-voice:
     @{{just_executable()}} install-voice || echo "Skipped the speech helper, so the web UI has no dictation. \`just install-voice\` tries again." >&2
 
 # From WSL: install the CLI and the speech helper here, and those and the desktop app on Windows
-install-wsl: install-cli try-install-voice install-windows
+install-wsl: install-cli-bin try-install-voice install-windows restart-daemon
 
 # From WSL: build with Windows' cargo and install the CLI, the desktop app and the speech helper into %LOCALAPPDATA%\Silt
 install-windows: build-web
@@ -84,21 +90,25 @@ update:
     #!/usr/bin/env sh
     set -eu
     just="{{just_executable()}}"
+    # Restart the daemon only once the desktop app is installed too, so it
+    # never asks for a relaunch before the new binary is on disk.
     if [ -n "${WSL_DISTRO_NAME:-}" ]; then
-        "$just" install-cli
+        "$just" install-cli-bin
         "$just" try-install-voice
         if command -v powershell.exe > /dev/null && powershell.exe -NoProfile -NonInteractive -Command 'Test-Path (Join-Path $env:LOCALAPPDATA "Silt\silt.exe")' | grep -q True; then
             "$just" install-windows
         fi
+        "$just" restart-daemon
         exit 0
     fi
-    "$just" install-cli
+    "$just" install-cli-bin
     if pkg-config --exists webkit2gtk-4.1 2> /dev/null; then
         "$just" install-desktop
     else
         echo "Skipped the desktop app, which needs WebKitGTK 4.1 (see docs/contributing.md)" >&2
     fi
     "$just" try-install-voice
+    "$just" restart-daemon
 
 # Remove what `just install` installed
 uninstall:

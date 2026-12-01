@@ -5,6 +5,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +55,7 @@ impl Phase {
             Some(Self::Desktop)
         } else if installs("crates/silt-voice") {
             Some(Self::Voice)
-        } else if line.starts_with("scripts/install-windows.sh") {
+        } else if line == "scripts/install-windows.sh" {
             Some(Self::Windows)
         } else {
             None
@@ -147,6 +149,9 @@ pub struct RunState {
     pub outcome: Outcome,
     #[serde(default)]
     pub estimates: Vec<Estimate>,
+    /// Whether the runner holds [`lock_path`] while it runs.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl RunState {
@@ -171,6 +176,7 @@ impl RunState {
             steps: Vec::new(),
             outcome: Outcome::Running,
             estimates,
+            locked: false,
         }
     }
 
@@ -364,6 +370,49 @@ pub fn output_path(data_dir: &Path) -> PathBuf {
     dir(data_dir).join("output.log")
 }
 
+pub fn lock_path(data_dir: &Path) -> PathBuf {
+    dir(data_dir).join("runner.lock")
+}
+
+const LOCK_ATTEMPTS: u32 = 5;
+const LOCK_RETRY: Duration = Duration::from_millis(10);
+
+/// Exclusive lock held while an update runs, released by the OS on exit or
+/// crash so liveness never depends on wall clocks or PID reuse.
+pub struct RunnerLock {
+    _file: fs::File,
+}
+
+impl RunnerLock {
+    /// Takes the update lock, or returns `Ok(None)` when another runner holds it.
+    pub fn acquire(data_dir: &Path) -> io::Result<Option<Self>> {
+        silt_os::create_private_dir(&dir(data_dir))?;
+        let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path(data_dir))?;
+        // `lock_held` takes a shared lock for a moment to look; retry briefly
+        // so a poll racing with start isn't mistaken for another runner.
+        let mut attempts = 0;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(Self { _file: file })),
+                Err(fs::TryLockError::WouldBlock) if attempts < LOCK_ATTEMPTS => {
+                    attempts += 1;
+                    thread::sleep(LOCK_RETRY);
+                }
+                Err(fs::TryLockError::WouldBlock) => return Ok(None),
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+            }
+        }
+    }
+}
+
+/// Whether an update runner holds [`lock_path`] right now.
+pub fn lock_held(data_dir: &Path) -> bool {
+    fs::OpenOptions::new()
+        .read(true)
+        .open(lock_path(data_dir))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
 /// The last run's state, if one ran.
 pub fn read_state(data_dir: &Path) -> Option<RunState> {
     serde_json::from_slice(&fs::read(state_path(data_dir)).ok()?).ok()
@@ -401,14 +450,34 @@ pub fn plain(line: &str) -> String {
     plain
 }
 
-/// Whether the runner that wrote `state` still runs: its process is there,
-/// and started before the run did, so it isn't another that took its pid.
-pub fn runner_alive(state: &RunState) -> bool {
+/// Whether the runner that wrote `state` still runs: the OS lock it holds,
+/// falling back to the process table for states written by older builds.
+pub fn runner_alive(data_dir: &Path, state: &RunState) -> bool {
+    if lock_held(data_dir) {
+        return true;
+    }
+    if state.locked {
+        return false;
+    }
+    runner_alive_by_pid(state)
+}
+
+fn runner_alive_by_pid(state: &RunState) -> bool {
     let Ok(processes) = silt_os::processes() else {
         return true;
     };
     let started_by = u64::try_from(state.started_ms / 1_000).unwrap_or(0) + 2;
-    processes.iter().any(|process| process.pid == state.pid && process.started <= started_by)
+    processes
+        .iter()
+        .any(|process| process.pid == state.pid && (is_update_command(&process.command) || process.started <= started_by))
+}
+
+fn is_update_command(command: &[String]) -> bool {
+    let is_silt = command
+        .first()
+        .and_then(|program| program.rsplit(['/', '\\']).next())
+        .is_some_and(|name| name.eq_ignore_ascii_case("silt") || name.eq_ignore_ascii_case("silt.exe"));
+    is_silt && command.get(1).is_some_and(|arg| arg == "update")
 }
 
 /// The last `count` lines of an update's output.
@@ -528,11 +597,50 @@ cargo install --locked --path crates/silt-voice";
     }
 
     #[test]
+    fn a_git_diffstat_for_install_windows_does_not_start_the_windows_step() {
+        assert_eq!(Phase::of_line(" scripts/install-windows.sh | 35 +-"), None);
+        assert_eq!(Phase::of_line("scripts/install-windows.sh"), Some(Phase::Windows));
+    }
+
+    #[test]
+    fn a_held_runner_lock_keeps_the_runner_alive_despite_clock_drift() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(!lock_held(dir.path()));
+        let lock = RunnerLock::acquire(dir.path()).expect("lock").expect("acquired");
+        assert!(lock_held(dir.path()));
+        assert!(RunnerLock::acquire(dir.path()).expect("try again").is_none());
+
+        let mut state = RunState::new(u32::MAX, 0, None, Vec::new(), None);
+        state.locked = true;
+        assert!(runner_alive(dir.path(), &state), "held lock wins over wall-clock start time and pid");
+
+        drop(lock);
+        assert!(!lock_held(dir.path()));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("time").as_millis();
+        let mut reused_pid = RunState::new(std::process::id(), i64::try_from(now).expect("ms"), None, Vec::new(), None);
+        reused_pid.locked = true;
+        assert!(!runner_alive(dir.path(), &reused_pid), "released lock means dead even if another process holds the pid");
+        assert!(RunnerLock::acquire(dir.path()).expect("reacquire").is_some());
+    }
+
+    #[test]
     fn this_process_is_a_live_runner() {
+        let dir = tempfile::tempdir().expect("dir");
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("time").as_millis();
         let state = RunState::new(std::process::id(), i64::try_from(now).expect("ms"), None, Vec::new(), None);
-        assert!(runner_alive(&state));
-        assert!(!runner_alive(&RunState { started_ms: 0, ..state }));
+        assert!(runner_alive(dir.path(), &state));
+        assert!(!runner_alive(dir.path(), &RunState { started_ms: 0, ..state }));
+    }
+
+    #[test]
+    fn update_command_matches_only_silt_update() {
+        let cmd = |parts: &[&str]| parts.iter().map(|part| (*part).to_owned()).collect::<Vec<_>>();
+        assert!(is_update_command(&cmd(&["/home/me/.cargo/bin/silt", "update", "run"])));
+        assert!(is_update_command(&cmd(&[r"C:\Users\me\AppData\Local\Silt\silt.exe", "update", "restart"])));
+        assert!(is_update_command(&cmd(&["silt", "update"])));
+        assert!(!is_update_command(&cmd(&["/home/me/.cargo/bin/silt", "daemon", "run"])));
+        assert!(!is_update_command(&cmd(&["bash", "update"])));
+        assert!(!is_update_command(&[]));
     }
 
     #[test]

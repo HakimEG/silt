@@ -1,0 +1,1 @@
+- Updates in WSL no longer offer **Relaunch** before the Windows desktop app has finished building and installing. The update runner now tracks liveness with a lock file rather than comparing wall-clock boot time (which drifts in WSL2), and `just update` waits to restart the daemon until the desktop app is installed too.
