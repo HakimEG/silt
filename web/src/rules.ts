@@ -64,12 +64,6 @@ export function agentRefused(view: WorkspaceView | undefined, agent: string): st
   return `Not allowed in ${view.workspace.name} · ${whose(view, (policy) => Boolean(policy.agents && !policy.agents.includes(agentKey(agent))))}`
 }
 
-/** Why `agent` can't run as Auto's judge in the workspace, or nothing when it can (ADR 0156). */
-export function judgeRefused(view: WorkspaceView | undefined, agent: string): string | undefined {
-  if (agentKey(agent) === 'agy') return "Antigravity can't run as Auto's judge"
-  return agentRefused(view, agent)
-}
-
 /** Why `preset` isn't allowed in the workspace, or nothing when it is. */
 export function presetRefused(view: WorkspaceView | undefined, preset: Preset): string | undefined {
   const cap = view?.effective.max_preset
