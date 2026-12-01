@@ -74,6 +74,26 @@ fn a_folder_is_recorded_without_a_git_of_its_own() {
 }
 
 #[test]
+fn a_watch_of_a_folder_leaves_out_what_its_excludes_do() {
+    let world = world();
+    let repo = Repo::init_folder(&world.folder, &world.folders).expect("recorded");
+    let skipped = repo.dirs_to_skip(&world.folder, &world.folder).expect("dirs");
+    let mut names: Vec<&str> =
+        skipped.iter().map(|path| path.strip_prefix(&world.folder).expect("under").to_str().expect("utf-8")).collect();
+    names.sort_unstable();
+    assert_eq!(names, [".hg", "Library", "__pycache__", "node_modules", "target"]);
+    let written = [world.folder.join("node_modules/left-pad/new.js"), world.folder.join("2026/trip/more.md")];
+    assert_eq!(repo.skipped_among(&world.folder, &written).expect("skipped"), [world.folder.join("node_modules")]);
+
+    let before = repo.watch_rules_stamp();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let mut text = fs::read_to_string(repo.excludes_file()).expect("excludes");
+    text.push_str("2026/\n");
+    fs::write(repo.excludes_file(), text).expect("edited");
+    assert_ne!(repo.watch_rules_stamp(), before, "editing the excludes is noticed");
+}
+
+#[test]
 fn its_exclude_file_is_the_persons_to_edit() {
     let world = world();
     let repo = Repo::init_folder(&world.folder, &world.folders).expect("recorded");
