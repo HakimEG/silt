@@ -1668,6 +1668,32 @@ mod tests {
         assert_eq!(title.as_deref(), Some("renamed while held"));
     }
 
+    #[tokio::test]
+    async fn families_sharing_a_clone_each_know_it_at_start() {
+        let (data, repo, store) = store_with_thread().await;
+        let elsewhere = tempfile::tempdir().expect("temp dir");
+        let roots = [repo.path(), repo.path(), elsewhere.path(), std::path::Path::new("")];
+        for (n, root) in (20..).zip(roots) {
+            let thread = ThreadRecord {
+                id: ThreadId(n),
+                family: FamilyId(n),
+                repo_root: root.to_owned(),
+                repo: String::new(),
+                created_ms: 2,
+                owner: String::new(),
+            };
+            store.create_thread(&thread).await.expect("thread");
+        }
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let clone = silt_git::Repo::discover(repo.path()).expect("a clone").root().to_owned();
+        let known: Vec<_> = [FAMILY, FamilyId(20), FamilyId(21), FamilyId(22), FamilyId(23)]
+            .iter()
+            .map(|family| core.families.root(family).map(ToOwned::to_owned))
+            .collect();
+        assert_eq!(known, [Some(clone.clone()), Some(clone.clone()), Some(clone), None, None]);
+    }
+
     fn started(agent: &str, id: &str) -> Op {
         Op::Conv(ConvOp::SessionStarted {
             session: SessionRef { agent: agent.into(), id: id.into() },
