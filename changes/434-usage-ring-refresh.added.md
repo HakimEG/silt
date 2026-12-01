@@ -1,0 +1,1 @@
+- Added a refresh button to the opened plan usage ring popover to re-read limits on demand, bypassing the daemon's cache while still honoring Offline and Plan usage settings, and separated each limit's reset time from its percentage with a middle dot (`·`).

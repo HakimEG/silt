@@ -51,12 +51,13 @@ fn each_agent_s_plan_usage_is_read_with_its_own_sign_in() {
             .route(
                 "/claude",
                 get(move |headers: HeaderMap| async move {
-                    counted.fetch_add(1, Ordering::SeqCst);
+                    let call = counted.fetch_add(1, Ordering::SeqCst);
                     if !signed(&headers, "Bearer claude-token") || headers.get("anthropic-beta").is_none() {
                         return StatusCode::UNAUTHORIZED.into_response();
                     }
+                    let five_hour = if call == 0 { 32.0 } else { 45.0 };
                     axum::Json(json!({
-                        "five_hour": {"utilization": 32.0, "resets_at": "2099-01-01T14:00:00.000+00:00"},
+                        "five_hour": {"utilization": five_hour, "resets_at": "2099-01-01T14:00:00.000+00:00"},
                         "seven_day": {"utilization": 6.0, "resets_at": "2099-01-06T07:00:00Z"},
                         "seven_day_opus": null,
                     }))
@@ -155,6 +156,12 @@ fn each_agent_s_plan_usage_is_read_with_its_own_sign_in() {
     // A minute's answers come from the daemon, not Anthropic again.
     assert_eq!(laptop.web("GET", "/api/agents/claude-code/usage", None), claude);
     assert_eq!(claude_asked.load(Ordering::SeqCst), 1);
+    // Asking with refresh=true bypasses the daemon cache and updates it.
+    let refreshed = laptop.web("GET", "/api/agents/claude-code/usage?refresh=true", None);
+    assert_eq!(claude_asked.load(Ordering::SeqCst), 2);
+    assert_eq!(refreshed["limits"][0]["used_percent"], 45.0);
+    assert_eq!(laptop.web("GET", "/api/agents/claude-acp/usage", None), refreshed);
+    assert_eq!(claude_asked.load(Ordering::SeqCst), 2);
 
     let codex = laptop.web("GET", "/api/agents/codex-acp/usage", None);
     assert_eq!(codex["recorded"], true, "{codex}");
