@@ -125,6 +125,13 @@ Take a thread's files back to how a turn left them; later turns stay in its hist
 - `<THREAD>`: The thread; defaults to the one checked out here
 - `--turn <TURN>`: The turn to go back to, as the thread's page numbers them
 
+## `silt record`
+
+Record a file over the record limit as it is now; its earlier versions stay unrecorded
+
+- `<PATH>`: The file, relative to here
+- `--thread <THREAD>`: The thread; defaults to the one checked out here
+
 ## `silt handoff`
 
 Upload a thread's large files that only this machine has, so another machine can resume it whole
@@ -1033,6 +1040,10 @@ Show whether the daemon is running
 ### `silt daemon compact`
 
 Give back the space a store from an older Silt holds: compress its old chunks and shrink the file. The daemon does it once by itself
+
+### `silt daemon evict`
+
+Evict the files the server has, least recently read first, until they fit the budget in storage.json. The daemon does it every few hours by itself
 
 ## Run for you
 

@@ -41,6 +41,9 @@ impl Request {
                 | Request::ArtifactListing
                 | Request::FileAt { .. }
                 | Request::FileHistory { .. }
+                | Request::Unrestorable { .. }
+                | Request::Recording { .. }
+                | Request::StopRecording { .. }
                 | Request::Show { .. }
         )
     }
@@ -310,6 +313,30 @@ pub enum Request {
         thread: Option<String>,
         cwd: PathBuf,
         turn: usize,
+    },
+    /// The files reverting to `turn` would leave as they are, never having
+    /// been read then (ADR 0146).
+    Unrestorable {
+        thread: Option<String>,
+        cwd: PathBuf,
+        turn: usize,
+    },
+    /// Records a file over the record limit as it is now, `path` relative
+    /// to `cwd` in the thread's checkout (ADR 0146).
+    Record {
+        thread: Option<String>,
+        cwd: PathBuf,
+        path: String,
+    },
+    /// How far recording `path` has read it.
+    Recording {
+        thread: String,
+        path: String,
+    },
+    /// Stops recording `path`.
+    StopRecording {
+        thread: String,
+        path: String,
     },
     MrCreate {
         thread: Option<String>,
@@ -1442,6 +1469,9 @@ pub enum Request {
     /// Compresses chunks stored uncompressed and gives the space deleted
     /// rows left back to the disk, holding the store meanwhile.
     Compact,
+    /// Evicts files the server has, least recently read first, until the
+    /// blobs fit their budget, as the daemon does now and then (ADR 0155).
+    Evict,
     Shutdown,
 }
 
@@ -2048,6 +2078,16 @@ pub struct Compaction {
     pub recompressed: usize,
 }
 
+/// What eviction gave back, and how much the blobs kept as files take now
+/// of their budget (ADR 0155).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Eviction {
+    pub blobs: usize,
+    pub bytes: u64,
+    pub used: u64,
+    pub budget: u64,
+}
+
 /// A page of a diff's files: `limit` of them from the `offset`th.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilePage {
@@ -2339,6 +2379,10 @@ pub struct Resumed {
     /// The agent to run and how to start it.
     pub agent: String,
     pub start: Option<AgentStart>,
+    /// Files over the record limit the fork doesn't have as that turn left
+    /// them, left as they are (ADR 0146).
+    #[serde(default)]
+    pub unrestored: Vec<silt_proto::view::Unrestored>,
 }
 
 /// How the CLI starts the agent on a resumed or forked thread.
@@ -2366,6 +2410,9 @@ pub struct Reverted {
     pub turn: usize,
     /// The files written back.
     pub files: Vec<String>,
+    /// The files left as they are, which it couldn't write back (ADR 0146).
+    #[serde(default)]
+    pub unrestored: Vec<silt_proto::view::Unrestored>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3182,6 +3229,7 @@ mod tests {
             CommentView::decl(&config),
             CommitView::decl(&config),
             silt_proto::view::DiffStat::decl(&config),
+            silt_proto::view::UnrecordedSizes::decl(&config),
             silt_proto::view::FileTurns::decl(&config),
             silt_proto::view::TurnRun::decl(&config),
             silt_proto::view::Seen::decl(&config),
@@ -3189,6 +3237,12 @@ mod tests {
             silt_proto::view::ThreadSeenView::decl(&config),
             silt_proto::view::MarkSeen::decl(&config),
             silt_proto::view::FileAt::decl(&config),
+            silt_proto::view::UnrecordedFile::decl(&config),
+            silt_proto::view::NotKeptFile::decl(&config),
+            silt_proto::view::Unrestored::decl(&config),
+            silt_proto::view::Unrestorable::decl(&config),
+            silt_proto::view::Recording::decl(&config),
+            silt_proto::view::Recorded::decl(&config),
             silt_proto::view::GraphQuery::decl(&config),
             silt_proto::view::GraphRow::decl(&config),
             DaemonStatus::decl(&config),

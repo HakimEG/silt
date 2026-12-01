@@ -4,7 +4,7 @@ import { checkedBySilt } from '../agentState'
 import { isModel } from '../agentSettings'
 import { judgeName } from '../judges'
 import { keys, message } from '../query'
-import { agentRefused } from '../rules'
+import { agentKey, agentRefused, judgeRefused } from '../rules'
 import { SETTINGS_HEADING } from '../settingsContext'
 import { Icon, toast } from '../ui'
 import { AgentMark } from './AgentMark'
@@ -110,7 +110,7 @@ function WorkspaceAuto({
           </>
         ),
       }
-      const refused = agentRefused(shown, agent.id)
+      const refused = judgeRefused(shown, agent.id)
       const models = agent.settings.find(isModel)?.choices ?? []
       if (refused || models.length === 0) return [{ id: `${agent.id}/`, name: agent.name, refused, group }]
       return models.map((model) => ({ id: `${agent.id}/${model.id}`, name: model.name, group }))
@@ -173,7 +173,9 @@ function WorkspaceAuto({
                         ? 'its own auto mode'
                         : judge && judge.kind === 'agent'
                           ? `checked by ${judgeName(judge, agents)}`
-                          : 'checked by Silt'}
+                          : agentKey(agent.id) === 'agy'
+                            ? 'asks you (choose another judge)'
+                            : 'checked by Silt'}
                     </span>
                   </li>
                 )

@@ -137,6 +137,15 @@ enum Command {
         #[arg(long)]
         turn: usize,
     },
+    /// Record a file over the record limit as it is now; its earlier
+    /// versions stay unrecorded
+    Record {
+        /// The file, relative to here
+        path: String,
+        /// The thread; defaults to the one checked out here
+        #[arg(long)]
+        thread: Option<String>,
+    },
     /// Upload a thread's large files that only this machine has, so another
     /// machine can resume it whole
     Handoff { thread: String },
@@ -498,6 +507,10 @@ enum DaemonCommand {
     /// Give back the space a store from an older Silt holds: compress its
     /// old chunks and shrink the file. The daemon does it once by itself.
     Compact,
+    /// Evict the files the server has, least recently read first, until
+    /// they fit the budget in storage.json. The daemon does it every few
+    /// hours by itself.
+    Evict,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1030,6 +1043,7 @@ fn run() -> Result<(), Exn<CliError>> {
         }
         Command::Pull { thread } => commands::pull(thread),
         Command::Revert { thread, turn } => commands::revert(thread, turn),
+        Command::Record { path, thread } => commands::record(thread, path),
         Command::Handoff { thread } => commands::handoff(&thread),
         Command::Mr { command } => match command {
             MrCommand::Create { thread, title, summary } => commands::mr_create(thread, title, summary),
@@ -1232,6 +1246,7 @@ fn run() -> Result<(), Exn<CliError>> {
             DaemonCommand::Restart { if_replaced } => commands::daemon_restart(if_replaced),
             DaemonCommand::Status => commands::daemon_status(),
             DaemonCommand::Compact => commands::daemon_compact(),
+            DaemonCommand::Evict => commands::daemon_evict(),
         },
         Command::Mcp { thread, checkout, token, ui } => mcp::serve(&thread, checkout, token, ui),
         Command::SampleTools { file } => mcp::serve_page_tools(&file),

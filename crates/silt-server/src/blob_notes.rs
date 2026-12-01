@@ -117,6 +117,34 @@ impl Server {
 }
 
 impl Server {
+    /// Notes that the caller's machine lost blobs it held back before it
+    /// uploaded them, for those the caller may read and the server doesn't
+    /// have: every machine then says so, and stops asking for them (ADR
+    /// 0146).
+    pub(crate) async fn note_not_kept(&self, caller: Caller, blobs: &[silt_proto::NotKeptBlob]) -> Result<(), crate::ApiError> {
+        let mut name = None;
+        for silt_proto::NotKeptBlob { hash, size } in blobs {
+            if self.shared.blobs.contains(*hash) || !self.readable_blob(caller.user, *hash).await? {
+                continue;
+            }
+            if name.is_none() {
+                name = Some(crate::control::device_name(self, caller.device).await.ok());
+            }
+            let from = name.clone().flatten();
+            self.change_blob_note(*hash, |note| {
+                note.not_kept = true;
+                if note.from.is_none() {
+                    note.from = from;
+                }
+                if note.size.is_none() {
+                    note.size = *size;
+                }
+            })
+            .await;
+        }
+        Ok(())
+    }
+
     /// Notes the sizes of large files a machine holds back until Hand off,
     /// for blobs the caller may read and the server doesn't have; one over
     /// `max_file_mib` is refused at once, so the thread says so before

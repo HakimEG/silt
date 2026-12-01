@@ -35,9 +35,10 @@ import { useHideGit, useHideOthers, useShared } from '../hideGit'
 import { useHistory } from '../historyLoad'
 import { appHref, filePath } from '../permalink'
 import { keys, message } from '../query'
+import { ForkedNote, RevertedNote, UnrestorableNote } from './Unrestored'
 import { useNow } from '../now'
 import { useMedia } from '../media'
-import { MainScroll } from '../scroll'
+import { MainScroll, useStickyTop } from '../scroll'
 import { hosted } from '../served'
 import { useClearSentDraft, useLive, usePresence } from '../session'
 import { type Sending, addSending, arrived, dropSending, useSending } from '../sending'
@@ -1013,14 +1014,17 @@ function TurnBar({
   ].filter(Boolean)
   const forkHere = () =>
     api.fork(thread, turn.number).then(
-      (made) => void navigate({ to: '/t/$id', params: { id: made.thread } }),
+      (made) => {
+        if (made.unrestored.length > 0) toast(<ForkedNote made={made} turn={turn.number} />)
+        void navigate({ to: '/t/$id', params: { id: made.thread } })
+      },
       (failure: unknown) => toast(message(failure), 'danger'),
     )
   const revertHere = () =>
     api.revert(thread, turn.number).then(
       (reverted) => {
         setReverting(false)
-        toast(`Reverted to turn ${reverted.turn}: ${reverted.files.length} files written back`)
+        toast(<RevertedNote reverted={reverted} />)
         void queryClient.invalidateQueries()
       },
       (failure: unknown) => toast(message(failure), 'danger'),
@@ -1066,8 +1070,9 @@ function TurnBar({
           {!hosted() &&
             !rewound &&
             (reverting ? (
-              <span className="flex items-center gap-2">
+              <span className="flex flex-wrap items-center gap-2">
                 Files go back to how turn {turn.number} left them; later turns stay, marked rewound.
+                <UnrestorableNote thread={thread} turn={turn.number} />
                 <Button variant="danger" size="sm" onClick={() => void revertHere()}>
                   Revert
                 </Button>
@@ -2299,6 +2304,7 @@ function ThreadBody({
   const roomy = desktop && !hosted()
   // Where the changes panel puts what it compares and how, so the inspector keeps one row of tabs.
   const [diffControls, setDiffControls] = useState<HTMLElement | null>(null)
+  const stickyInspectorBar = useStickyTop()
   const showChanges = () => {
     const phone = window.matchMedia('(max-width: 1023px)').matches
     if (phone) {
@@ -2364,8 +2370,8 @@ function ThreadBody({
                                 />
                               </Suspense>
                             ) : (
-                              <div className="flex flex-col">
-                                <div className="sticky top-0 z-10 flex shrink-0 flex-col bg-bg">
+                              <div className="flex flex-col [--sticky-top:3rem]">
+                                <div ref={stickyInspectorBar} className="sticky top-0 z-10 flex shrink-0 flex-col bg-bg">
                                   <div className="flex min-h-12 flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-1.5">
                                     <Tabs
                                       label="inspector"
@@ -2477,7 +2483,7 @@ function ThreadBody({
                             waiting={agent?.state === 'awaiting_input' || agent?.state === 'awaiting_permission'}
                             onChanges={showChanges}
                           />
-                          <div className="mx-auto flex w-full max-w-(--read-width) flex-1 flex-col px-4 md:px-6">
+                          <div className="mx-auto flex w-full max-w-(--read-width) flex-1 flex-col px-4 [--sticky-top:3rem] md:px-6">
                             {askedHere && (
                               <div className="pt-3">
                                 <AskedNote ask={askedHere} />

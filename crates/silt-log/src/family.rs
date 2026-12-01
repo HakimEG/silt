@@ -1071,6 +1071,13 @@ impl Family {
         })
     }
 
+    /// The delta that set the file's content as of the version holding
+    /// exactly the ids `contains` takes. Text edits since aren't counted, so
+    /// only for content set whole is it the same bytes, even unread (ADR 0146).
+    pub fn content_source_where(&self, inode: InodeId, contains: impl Fn(DeltaId) -> bool) -> Option<DeltaId> {
+        self.files.get(&inode)?.content_at(contains).map(|(source, _)| source)
+    }
+
     /// The file's content as of the version holding exactly the ids
     /// `contains` takes, which needn't be causally closed (ADR 0069).
     pub fn file_where(&self, inode: InodeId, contains: impl Fn(DeltaId) -> bool) -> Option<FileView> {

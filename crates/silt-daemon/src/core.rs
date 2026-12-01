@@ -84,6 +84,8 @@ pub enum Event {
         outcome: Outcome,
         error: Option<String>,
     },
+    /// A job handed off the core finished (`off_core`).
+    Done(Box<crate::off_core::Done>),
     /// Whether a blob a checkout write waits for is now stored here.
     BlobFetched {
         hash: BlobHash,
@@ -358,6 +360,10 @@ pub struct Core {
     pub(crate) deferred: crate::sync::DeferredUploads,
     /// Checkout writes waiting for a blob being fetched (ADR 0121).
     pub(crate) fetches: crate::sync::BlobFetches,
+    /// Large files being written into checkouts off the core.
+    pub(crate) writing: crate::large_writes::Writing,
+    /// Files over the record limit being recorded on request (ADR 0146).
+    pub(crate) recordings: crate::record::Recordings,
     /// Each thread's latest Hand off (ADR 0146).
     pub(crate) handoffs: crate::handoff::Handoffs,
     /// The blobs file pages showed, which their pages then read.
@@ -509,7 +515,7 @@ impl BaseText for RepoBases<'_> {
 
 /// What a checkout write puts on disk: bytes in hand, or a stored blob,
 /// cloned or read as it's written.
-enum WriteSource {
+pub(crate) enum WriteSource {
     Bytes(Vec<u8>),
     /// A blob of the store, cloned where it can be and else read raw,
     /// however it's kept.
@@ -530,11 +536,53 @@ impl WriteSource {
         root: &Path,
         path: &str,
         executable: bool,
+        temporary: disk::Temporary<'_>,
         unchanged: impl FnOnce(Option<BlobHash>) -> bool,
     ) -> std::io::Result<Option<disk::Hashed>> {
         match self {
             Self::Bytes(bytes) => disk::replace(root, path, &mut bytes.as_slice(), executable, unchanged),
-            Self::Stored(hash) => disk::replace_from_blob(root, path, blobs, *hash, executable, unchanged),
+            Self::Stored(hash) => disk::replace_from_blob(root, path, blobs, *hash, executable, temporary, unchanged),
+        }
+    }
+}
+
+/// What a checkout write checks the file on disk against.
+pub(crate) struct Checked {
+    /// The checkout's record of the file, as it was when the write began.
+    pub(crate) entry: Option<DiskEntry>,
+    pub(crate) executable: bool,
+    /// Overwrite a file the checkout never recorded (materializing a thread).
+    pub(crate) force: bool,
+    /// Whether the checkout's file system keeps the executable bit.
+    pub(crate) modes_count: bool,
+    /// For a write off the core, what it has copied, and whether to stop.
+    pub(crate) off_core: Option<Arc<disk::Progress>>,
+}
+
+/// Writes `source` at `path`, unless the file there changed since `checked`
+/// recorded it, as checked right before the new content takes its place
+/// (ADR 0016); then `None`. A file already as `source` is left as it is.
+/// It reads and writes whole files, so a large one is written off the core.
+pub(crate) fn write_checked(
+    source: &WriteSource,
+    blobs: &silt_store::BlobStore,
+    root: &Path,
+    path: &str,
+    checked: &Checked,
+) -> std::io::Result<Option<disk::Hashed>> {
+    let current = disk::hashed(root, path)?;
+    let recorded = recorded_hash(checked.entry.as_ref(), current.as_ref());
+    let unchanged = |current: Option<BlobHash>| current.is_none() || current == recorded || (checked.force && recorded.is_none());
+    if !unchanged(current.as_ref().map(|current| current.hash)) {
+        return Ok(None);
+    }
+    match current {
+        Some(current) if current.hash == source.hash() && (current.executable == checked.executable || !checked.modes_count) => {
+            Ok(Some(current))
+        }
+        _ => {
+            let temporary = checked.off_core.as_deref().map_or(disk::Temporary::Core, disk::Temporary::OffCore);
+            source.write(blobs, root, path, checked.executable, temporary, unchanged)
         }
     }
 }
@@ -788,6 +836,8 @@ impl Core {
             recovered: Vec::new(),
             uploaded: std::sync::Arc::default(),
             fetches: crate::sync::BlobFetches::default(),
+            writing: crate::large_writes::Writing::default(),
+            recordings: crate::record::Recordings::default(),
             deferred: Default::default(),
             handoffs: Default::default(),
             media_files: Default::default(),
@@ -1420,6 +1470,7 @@ impl Core {
             }
             Request::Ping => Response::ok("pong"),
             Request::Compact => to_response(self.compact().await),
+            Request::Evict => to_response(self.evict().await),
             Request::DaemonBuild => Response::ok(self.daemon_build()),
             Request::RestartWhenIdle { exe } => {
                 self.restart_when_idle = Some(exe);
@@ -1574,6 +1625,10 @@ impl Core {
             }
             Request::Pull { thread, cwd } => to_response(self.pull(thread.as_deref(), &cwd).await),
             Request::Revert { thread, cwd, turn } => to_response(self.revert(thread.as_deref(), &cwd, turn).await),
+            Request::Unrestorable { thread, cwd, turn } => to_response(self.unrestorable(thread.as_deref(), &cwd, turn)),
+            Request::Record { thread, cwd, path } => return self.record(thread.as_deref(), &cwd, &path, reply),
+            Request::Recording { thread, path } => to_response(self.recording(&thread, &path)),
+            Request::StopRecording { thread, path } => to_response(self.stop_recording(&thread, &path)),
             Request::MrCreate { thread, cwd, title, summary } => {
                 to_response(self.mr_create(thread.as_deref(), &cwd, title, summary).await)
             }
@@ -1625,9 +1680,10 @@ impl Core {
             Request::FileHistory { thread, path } => {
                 to_response(self.find_thread(&thread).and_then(|thread| self.file_history(thread, &path)))
             }
-            Request::FileAt { thread, query } => {
-                to_response(self.find_thread(&thread).and_then(|thread| self.file_for_link(thread, &query)))
-            }
+            Request::FileAt { thread, query } => match self.find_thread(&thread) {
+                Ok(thread) => to_response(self.file_asking(thread, &query).await),
+                Err(error) => Response::error(error),
+            },
             Request::InFlight { cwd, path, thread } => match self.scope_allows_clone(&cwd) {
                 true => {
                     let caller = thread.as_deref().map(|thread| self.find_thread(thread)).transpose();
@@ -2109,6 +2165,15 @@ impl Core {
                 continue;
             };
             let relative = relative.to_string_lossy().replace('\\', "/");
+            // Before any look at it: Windows holds a look at a file being
+            // written up while it scans it.
+            if !relative.is_empty()
+                && (disk::is_internal(&relative)
+                    || self.writing.holds_back(checkout_id, &relative)
+                    || self.recording_holds_back(checkout_id, &relative))
+            {
+                continue;
+            }
             probes.push(if path.is_dir() {
                 let files = self.files_under(checkout_id, &relative).await?;
                 if relative.is_empty() { Probe::Root(files) } else { Probe::Dir(files) }
@@ -2427,6 +2492,11 @@ impl Core {
     /// meanwhile and need another pass. One file that can't be recorded
     /// doesn't keep the rest from being recorded.
     pub(crate) async fn ingest_files(&mut self, checkout_id: CheckoutId, paths: Vec<String>) -> Vec<String> {
+        let mut paths = paths;
+        // Taken in once written, so the write isn't taken for an edit, and
+        // once recorded, so its recording reads it alone.
+        self.writing.hold_back(checkout_id, &mut paths);
+        paths.retain(|path| !self.recording_holds_back(checkout_id, path));
         let Ok(limit) = self.checkout_record_limit(checkout_id).await else {
             return Vec::new();
         };
@@ -2451,7 +2521,8 @@ impl Core {
             let unread = matches!(recorded, Some(silt_log::FileView::Unrecorded { .. }));
             let (root, blobs, entry) = (root.clone(), blobs.clone(), entries.get(&path).cloned());
             move || {
-                let scan = look(&root, &path, entry.as_ref(), Looking { modes_count, git, unread, limit }, &blobs);
+                let looking = Looking { modes_count, git, unread, limit };
+                let scan = look(&root, &path, entry.as_ref(), looking, &blobs, &disk::Progress::default());
                 (path, entry, scan)
             }
         });
@@ -2496,7 +2567,7 @@ impl Core {
     /// Applies what was read of one file to the family in memory, adding the
     /// deltas to `batch` for [`Self::flush`] to store. `stored` is the text
     /// base already stored as the file was read.
-    async fn stage(
+    pub(crate) async fn stage(
         &mut self,
         checkout_id: CheckoutId,
         path: &str,
@@ -2594,7 +2665,7 @@ impl Core {
 
     /// Stores what `batch` staged, in one transaction, then does what follows
     /// from it. Returns paths that changed again meanwhile.
-    async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
+    pub(crate) async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
         let Captured { deltas, actions, paths, touched, again, found, bases, .. } = std::mem::take(batch);
         if paths.is_empty() {
             return again;
@@ -2835,6 +2906,10 @@ impl Core {
         force: bool,
     ) -> Result<Option<String>, CoreError> {
         let root = self.checkout(checkout_id)?.record.path.clone();
+        // One write of a file at a time: this one follows once it's done.
+        if self.writing_meanwhile(checkout_id, &action) {
+            return Ok(None);
+        }
         match action {
             DiskAction::Write { path, inode, content, executable, version, moved_from } => {
                 // The bytes come first: fetching them may wait, and the disk
@@ -2852,6 +2927,12 @@ impl Core {
                             self.wait_for_blob(family, hash, checkout_id, inode, force).await?;
                             return Ok(None);
                         }
+                        if self.store.blobs().size(hash).is_some_and(crate::large_writes::is_large) {
+                            let write =
+                                crate::large_writes::LargeWrite { path, inode, hash, executable, version, moved_from, force };
+                            self.write_off_core(checkout_id, write).await?;
+                            return Ok(None);
+                        }
                         WriteSource::Stored(hash)
                     }
                     DiskContent::GitBlob(oid) => {
@@ -2859,36 +2940,18 @@ impl Core {
                         WriteSource::Bytes(repo.filters()?.to_worktree(&path, &repo.blob(oid)?)?)
                     }
                 };
-                let current = disk::hashed(&root, &path)?;
-                let recorded = recorded_hash(self.checkout(checkout_id)?.bridge.entries().get(&path), current.as_ref());
-                let unchanged =
-                    |current: Option<BlobHash>| current.is_none() || current == recorded || (force && recorded.is_none());
-                if !unchanged(current.as_ref().map(|current| current.hash)) {
+                let checkout = self.checkout(checkout_id)?;
+                let checked = Checked {
+                    entry: checkout.bridge.entries().get(&path).cloned(),
+                    executable,
+                    force,
+                    modes_count: checkout.repo.tracks_file_mode(),
+                    off_core: None,
+                };
+                let Some(written) = write_checked(&source, self.store.blobs(), &root, &path, &checked)? else {
                     return Ok(Some(path));
-                }
-                let modes_count = self.checkout(checkout_id)?.repo.tracks_file_mode();
-                let written = match current {
-                    Some(current) if current.hash == source.hash() && (current.executable == executable || !modes_count) => {
-                        current
-                    }
-                    _ => match source.write(self.store.blobs(), &root, &path, executable, unchanged)? {
-                        Some(written) => written,
-                        None => return Ok(Some(path)),
-                    },
                 };
-                let entry = DiskEntry {
-                    inode,
-                    hash: Some(written.hash),
-                    size: written.size,
-                    mtime_ns: written.mtime_ns,
-                    executable: written.executable,
-                    version,
-                };
-                self.checkouts.get_mut(&checkout_id).expect("checked above").bridge.record_written(&path, entry);
-                self.persist_entry(checkout_id, &path).await?;
-                if let Some(old) = moved_from {
-                    return self.remove_from_disk(checkout_id, &root, old).await;
-                }
+                return self.record_write(checkout_id, &root, path, inode, version, written, moved_from).await;
             }
             DiskAction::Remove { path } => return self.remove_from_disk(checkout_id, &root, path).await,
             DiskAction::AwaitBase { path, inode, base } => {
@@ -2906,9 +2969,42 @@ impl Core {
         Ok(None)
     }
 
+    /// Records what a checkout write put on disk, and removes the file it
+    /// was moved from; returns that file's path when it changed meanwhile.
+    #[expect(clippy::too_many_arguments, reason = "one write's parts, as its action has them")]
+    pub(crate) async fn record_write(
+        &mut self,
+        checkout_id: CheckoutId,
+        root: &Path,
+        path: String,
+        inode: InodeId,
+        version: Frontier,
+        written: disk::Hashed,
+        moved_from: Option<String>,
+    ) -> Result<Option<String>, CoreError> {
+        let entry = DiskEntry {
+            inode,
+            hash: Some(written.hash),
+            size: written.size,
+            mtime_ns: written.mtime_ns,
+            executable: written.executable,
+            version,
+        };
+        self.checkouts
+            .get_mut(&checkout_id)
+            .ok_or_else(|| CoreError::Invalid(format!("unknown checkout {checkout_id}")))?
+            .bridge
+            .record_written(&path, entry);
+        self.persist_entry(checkout_id, &path).await?;
+        match moved_from {
+            Some(old) => self.remove_from_disk(checkout_id, root, old).await,
+            None => Ok(None),
+        }
+    }
+
     /// Removes a file the thread no longer has there, unless it changed on
     /// disk since it was recorded; then returns its path.
-    async fn remove_from_disk(
+    pub(crate) async fn remove_from_disk(
         &mut self,
         checkout_id: CheckoutId,
         root: &Path,
@@ -3012,7 +3108,7 @@ impl Core {
         self.propagate(checkout_id, &forgotten.deltas).await
     }
 
-    async fn persist_entry(&self, checkout: CheckoutId, path: &str) -> Result<(), CoreError> {
+    pub(crate) async fn persist_entry(&self, checkout: CheckoutId, path: &str) -> Result<(), CoreError> {
         match self.checkout(checkout)?.bridge.entries().get(path) {
             Some(entry) => self.store.put_disk_file(checkout, path, &stored_entry(entry)).await?,
             None => self.store.remove_disk_file(checkout, path).await?,
@@ -3793,26 +3889,27 @@ fn on_blocking_threads<T: Send + 'static>(
 
 /// What the thread has of a file [`look`] looks at.
 #[derive(Clone, Copy)]
-struct Looking {
+pub(crate) struct Looking {
     /// Whether the checkout's file system keeps the executable bit.
-    modes_count: bool,
+    pub(crate) modes_count: bool,
     /// Git's blob, when the thread has the file as git has it.
-    git: Option<GitOid>,
+    pub(crate) git: Option<GitOid>,
     /// The thread has it unrecorded, over the record limit.
-    unread: bool,
-    limit: RecordLimit,
+    pub(crate) unread: bool,
+    pub(crate) limit: RecordLimit,
 }
 
 /// What capture finds at `path`, on a blocking thread: a file of the same
 /// size and modification time as recorded is unchanged, without reading
 /// it, which a rescan would do for every file. With it, the text base it
 /// stored, if it stored one.
-fn look(
+pub(crate) fn look(
     root: &Path,
     path: &str,
     entry: Option<&DiskEntry>,
     looking: Looking,
     blobs: &silt_store::BlobStore,
+    progress: &disk::Progress,
 ) -> std::io::Result<(Scan, Option<BlobHash>)> {
     let stat = disk::stat(root, path).ok().flatten();
     // `chmod` leaves the size, the modification time and the bytes as they
@@ -3832,8 +3929,8 @@ fn look(
             return Ok((Scan::Known { size, mtime_ns }, None));
         }
     }
-    let scan =
-        disk::scan(root, path, entry.filter(|_| !mode_changed).and_then(|entry| entry.hash), looking.git, looking.limit, blobs)?;
+    let known = entry.filter(|_| !mode_changed).and_then(|entry| entry.hash);
+    let scan = disk::scan_with(root, path, known, looking.git, looking.limit, blobs, progress)?;
     // Text git doesn't track, new to this checkout, becomes a text base: one
     // kept as a file is stored here, off the core, as a binary is, rather
     // than when its batch is stored (ADR 0146). One kept as a row is stored
@@ -3866,7 +3963,7 @@ const BATCH_BYTES: usize = 32 << 20;
 
 /// What a batch of files read for capture changed, until it's stored.
 #[derive(Default)]
-struct Captured {
+pub(crate) struct Captured {
     deltas: Vec<Delta>,
     actions: Vec<DiskAction>,
     /// The files whose records go with the deltas.
