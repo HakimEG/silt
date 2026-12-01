@@ -74,33 +74,50 @@ async function unfold(page: Page) {
   }
 }
 
+/** The most `hearLate` holds the events, should the page never fetch a history with both: well within `unfold`'s wait. */
+const HOLD_MS = 10_000
+
 /**
- * Holds the daemon's events from the agent's first piece of `words` on, but for news of the history, until a history
- * the page fetched has `words` and `next` after them: the page then hears the words it already has, as a busy browser
- * can (#446).
+ * Holds the daemon's events from the agent's first piece of `words` on, but for news of the history, until the
+ * histories the page fetched have `words` and `next` after them: the page then hears the words it already has, as a
+ * busy browser can (#446). The page reads the history a page at a time, from where it changed, so the two can come in
+ * different pages (#460). A hold that lasts `HOLD_MS` ends anyway, and the test says so.
  */
 async function hearLate(page: Page, words: string, next: string) {
+  const info = test.info()
+  const entries = new Map<number, string>()
   let fetched = false
   let held: string[] | null = null
   let toPage: (message: string) => void = () => undefined
   const release = () => {
-    for (const message of held ?? []) toPage(message)
+    if (!held) return
+    const messages = held
     held = null
+    for (const message of messages) toPage(message)
   }
   await page.routeWebSocket(/\/api\/events/, (socket) => {
     const daemon = socket.connectToServer()
     toPage = (message) => socket.send(message)
     daemon.onMessage((message) => {
       const event = String(message)
-      if (!fetched && !held && event.includes('"agent_text"') && event.includes(words)) held = []
+      if (!fetched && held === null && event.includes('"agent_text"') && event.includes(words)) {
+        held = []
+        setTimeout(() => {
+          if (!held) return
+          info.annotations.push({ type: 'hearLate', description: `no history with both came within ${HOLD_MS} ms` })
+          release()
+        }, HOLD_MS)
+      }
       if (held && !event.includes('"event":"thread"')) held.push(event)
       else socket.send(event)
     })
   })
   page.on('response', async (response) => {
     if (fetched || !response.url().includes('/history')) return
-    const history = await response.text().catch(() => '')
-    if (history.includes(words) && history.indexOf(next) > history.indexOf(words)) {
+    const history = (await response.json().catch(() => null)) as { entries?: { index: number; text: string }[] } | null
+    for (const entry of history?.entries ?? []) entries.set(entry.index, entry.text)
+    const said = [...entries].find(([, text]) => text.includes(words))?.[0]
+    if (said !== undefined && [...entries].some(([index, text]) => index > said && text.includes(next))) {
       fetched = true
       // Once the page has drawn that history.
       setTimeout(release, 50)
