@@ -255,3 +255,59 @@ fn a_memory_folder_is_a_repository_of_its_memory_project_keeping_its_files() {
     assert_eq!(repo.head_commit().expect("head"), chat.head_commit().expect("head"), "the same first commit everywhere");
     assert!(Repo::init_memory(&dir.path().join("other"), "github.com/acme/silt").is_err());
 }
+
+#[test]
+fn a_managed_checkout_knows_its_clone_and_makes_none_in_itself() {
+    let dir = source_repo();
+    let repo = Repo::discover(dir.path()).expect("discovers");
+    let base = repo.head_commit().expect("head").expect("commit");
+    assert!(!repo.is_managed_checkout());
+    assert!(repo.managed_source().is_none(), "a clone is its own");
+
+    let checkout = repo.create_managed_checkout("t8", base, None).expect("creates");
+    let inside = Repo::discover(&checkout.path).expect("discovers the checkout");
+    assert!(inside.is_managed_checkout());
+    assert_eq!(inside.managed_source().expect("its clone").root(), repo.root());
+    assert_eq!(Repo::discover_clone(&checkout.path).expect("discovers").root(), repo.root());
+    assert!(matches!(inside.create_managed_checkout("t9", base, None), Err(silt_git::GitError::InManagedCheckout { .. })));
+    assert!(!checkout.path.join(".silt").exists(), "nothing made inside it");
+}
+
+#[test]
+fn a_checkout_made_in_a_checkout_before_finds_the_first_clone() {
+    let dir = source_repo();
+    let repo = Repo::discover(dir.path()).expect("discovers");
+    let base = repo.head_commit().expect("head").expect("commit");
+    let outer = repo.create_managed_checkout("t10", base, None).expect("creates");
+    // As older versions made them: a checkout's git dir in its source's.
+    let nested_git_dir = outer.git_dir.join("silt/clones/t11.git");
+    let nested = outer.path.join(".silt/checkouts/t11");
+    fs::create_dir_all(&nested).expect("dir");
+    fs::create_dir_all(nested_git_dir.parent().expect("parent")).expect("dir");
+    git(&nested, &["init", "-q", &format!("--separate-git-dir={}", nested_git_dir.display())]);
+    fs::write(nested_git_dir.join("objects/info/alternates"), format!("{}\n", outer.git_dir.join("objects").display()))
+        .expect("alternates");
+    git(&nested, &["reset", "-q", "--hard", &base.to_string()]);
+
+    let inside = Repo::discover(&nested).expect("discovers the nested checkout");
+    assert_eq!(inside.managed_source().expect("its clone").root(), repo.root());
+}
+
+#[test]
+fn a_clone_fetches_a_commit_made_in_its_checkout() {
+    let dir = source_repo();
+    let repo = Repo::discover(dir.path()).expect("discovers");
+    let base = repo.head_commit().expect("head").expect("commit");
+    let checkout = repo.create_managed_checkout("t12", base, None).expect("creates");
+    fs::write(checkout.path.join("b.txt"), "two\n").expect("write");
+    git(&checkout.path, &["add", "."]);
+    git(&checkout.path, &["commit", "-q", "-m", "in the checkout"]);
+    let inside = Repo::discover(&checkout.path).expect("discovers the checkout");
+    let made = inside.head_commit().expect("head").expect("commit");
+    assert!(repo.commit_of(&made.to_string()).expect("looks").is_none());
+
+    repo.fetch_from_checkout(&inside, made).expect("fetches");
+    assert_eq!(repo.commit_of(&made.to_string()).expect("looks"), Some(made));
+    let beside = repo.create_managed_checkout("t13", made, None).expect("creates from it");
+    assert_eq!(fs::read_to_string(beside.path.join("b.txt")).expect("materialized"), "two\n");
+}

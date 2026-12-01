@@ -629,6 +629,7 @@ impl Core {
             core.store.project_homes().await?.into_iter().map(|(repo, home)| (repo, Home::from_stored(home))).collect();
         core.load_workspaces().await?;
         core.install_org_plugins();
+        core.repair_checkouts_taken_for_clones().await;
         core.follow_clones_to_their_projects().await;
         core.remember_clones_threads_ran_in().await;
         core.share_workspace_homes();
@@ -1665,7 +1666,7 @@ impl Core {
                 let mut project = None;
                 if let Some(cwd) = cwd {
                     self.remember_clone(&cwd).await;
-                    project = Repo::discover(&cwd)
+                    project = Repo::discover_clone(&cwd)
                         .ok()
                         .map(|repo| repo.root().to_owned())
                         .filter(|root| self.clones.values().any(|known| known == root));
@@ -3700,7 +3701,10 @@ impl Core {
         if !record.repo_root.as_os_str().is_empty()
             && (record.repo_root.join(".git").exists() || silt_git::is_recorded_folder(&record.repo_root))
         {
-            return Ok(record.repo_root.clone());
+            // Threads started in a managed checkout before it was taken for
+            // its clone recorded the checkout.
+            let source = Repo::discover(&record.repo_root).ok().and_then(|repo| repo.managed_source());
+            return Ok(source.map_or_else(|| record.repo_root.clone(), |source| source.root().to_owned()));
         }
         self.clones
             .get(&record.repo)
@@ -3709,9 +3713,10 @@ impl Core {
     }
 
     /// Notes the clone at `cwd`, here and in the store, so agents can start
-    /// new threads in it after a restart.
+    /// new threads in it after a restart. A managed checkout's clone is the
+    /// one it was made from, or new checkouts would be made in it.
     pub(crate) async fn remember_clone(&mut self, cwd: &Path) {
-        let Ok(repo) = Repo::discover(cwd) else {
+        let Ok(repo) = Repo::discover_clone(cwd) else {
             return;
         };
         let Ok(identity) = repo.project() else {
@@ -3729,6 +3734,27 @@ impl Core {
         self.clones.insert(identity.clone(), repo.root().to_owned());
         self.follow_clone_to(repo.root(), &identity).await;
         self.share_workspace_homes();
+    }
+
+    /// Points a project's clone that is a managed checkout, as remembering
+    /// one took them before, at the clone it was made from. The checkouts
+    /// made in it stay where they are, as they hold work.
+    async fn repair_checkouts_taken_for_clones(&mut self) {
+        let taken: Vec<(String, PathBuf)> = self
+            .clones
+            .iter()
+            .filter_map(|(project, path)| {
+                let source = Repo::discover(path).ok()?.managed_source()?;
+                Some((project.clone(), source.root().to_owned()))
+            })
+            .collect();
+        for (project, source) in taken {
+            info!(%project, clone = %source.display(), "a managed checkout was taken for the project's clone; using its clone");
+            if let Err(error) = self.store.remember_clone(&project, &source).await {
+                warn!(%error, "could not repair the project's clone");
+            }
+            self.clones.insert(project, source);
+        }
     }
 
     /// Remembers a clone for each project a thread was recorded in that has
@@ -4421,6 +4447,48 @@ mod tests {
             .current_dir(dir)
             .status();
         assert!(status.expect("git").success(), "git {args:?}");
+    }
+
+    #[tokio::test]
+    async fn a_session_started_in_a_managed_checkout_is_its_clones_and_nests_nothing() {
+        let (data, clone) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        git(clone.path(), &["init", "-q", "-b", "main"]);
+        git(clone.path(), &["remote", "add", "origin", "https://example.invalid/nest.git"]);
+        std::fs::write(clone.path().join("README.md"), "hello\n").expect("writes");
+        git(clone.path(), &["add", "."]);
+        git(clone.path(), &["commit", "-q", "-m", "init"]);
+        let root = silt_os::canonicalize(clone.path()).expect("canonical");
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let first = core.create_thread(&root, true, true, None).await.expect("first thread");
+        assert!(first.checkout.starts_with(root.join(".silt/checkouts")));
+        std::fs::write(first.checkout.join("work.md"), "work\n").expect("writes");
+        git(&first.checkout, &["add", "."]);
+        git(&first.checkout, &["commit", "-q", "-m", "work in the checkout"]);
+
+        let beside = core.create_thread(&first.checkout, true, true, None).await.expect("from inside the checkout");
+        let project = "example.invalid/nest";
+        assert_eq!(core.clones.get(project), Some(&root), "the clone stays the project's");
+        assert_eq!(core.threads[&beside.thread].repo_root, root);
+        assert_eq!(beside.checkout.parent(), first.checkout.parent(), "made beside it, not in it");
+        assert!(beside.checkout.join("work.md").exists(), "from what's checked out where it started");
+        assert!(!first.checkout.join(".silt").exists());
+
+        let here = core.create_thread(&first.checkout, false, true, None).await.expect("working in the checkout");
+        assert_eq!(here.checkout, first.checkout);
+        assert_eq!(core.threads[&here.thread].repo_root, root);
+        assert_eq!(core.clone_of(here.thread).expect("a clone"), root);
+
+        // As earlier versions left it: the checkout remembered as the clone.
+        core.store.remember_clone(project, &first.checkout).await.expect("remembers");
+        drop(core);
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        assert_eq!(core.clones.get(project), Some(&root), "repaired");
+        let stored: HashMap<String, PathBuf> = core.store.clones().await.expect("reads").into_iter().collect();
+        assert_eq!(stored.get(project), Some(&root));
     }
 
     #[tokio::test]

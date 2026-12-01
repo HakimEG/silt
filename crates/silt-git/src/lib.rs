@@ -27,6 +27,7 @@ pub use folder::{folder_git_dir, folders_dir, is_recorded_folder};
 pub use moves::{BadGitState, GitState};
 pub use notes::{BlamedLine, NOTES_REF, changed_lines};
 pub use remote::{is_folder_project, normalize_remote};
+pub use watching::WatchRulesStamp;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -42,6 +43,8 @@ pub enum GitError {
     FolderRefused { path: PathBuf, why: &'static str },
     #[error("{} has no git of its own, so its threads work in the folder itself", path.display())]
     FolderOnly { path: PathBuf },
+    #[error("{} is a checkout Silt made, so its threads' checkouts are made in the clone it came from", path.display())]
+    InManagedCheckout { path: PathBuf },
 }
 
 impl GitError {
@@ -276,9 +279,8 @@ impl Repo {
         if let Some(origin) = self.remote_url("origin")? {
             return Ok(normalize_remote(&origin));
         }
-        let managed = self.repo.config_snapshot().boolean(checkout::READY_KEY).unwrap_or(false);
-        let source_git_dir = if managed { self.remote_url("local")? } else { None };
-        let folder = match source_git_dir.as_deref().map(Path::new).and_then(Path::parent) {
+        let source_git_dir = checkout::managed_source_git_dir(&self.common_dir());
+        let folder = match source_git_dir.as_deref().and_then(Path::parent) {
             Some(source) => source.to_owned(),
             None => self.root.clone(),
         };

@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use silt_types::GitOid;
 
@@ -30,6 +30,11 @@ impl Repo {
         // Its files are all untracked, so a checkout would hold none of them.
         if self.is_folder() {
             return Err(GitError::FolderOnly { path: self.root().to_owned() });
+        }
+        // One made in a checkout would sit in it, and its git dir in the
+        // checkout's, a level deeper each time.
+        if self.is_managed_checkout() {
+            return Err(GitError::InManagedCheckout { path: self.root().to_owned() });
         }
         let common_dir = self.common_dir();
         let path = path.unwrap_or_else(|| self.managed_checkout_path(id));
@@ -105,7 +110,43 @@ impl Repo {
         Ok(())
     }
 
-    fn common_dir(&self) -> PathBuf {
+    /// Whether this is a managed checkout, which Silt made of a clone.
+    pub fn is_managed_checkout(&self) -> bool {
+        managed_source_git_dir(&self.common_dir()).is_some()
+    }
+
+    /// The clone this managed checkout was made from, following checkouts
+    /// made in checkouts back to the first clone. `None` for anything else.
+    pub fn managed_source(&self) -> Option<Repo> {
+        let source = managed_source_git_dir(&self.common_dir())?;
+        let root = match source.parent() {
+            Some(root) if source.file_name().is_some_and(|name| name == ".git") => root.to_owned(),
+            _ => gix::open(&source).ok()?.workdir()?.to_owned(),
+        };
+        Repo::discover(&root).ok()
+    }
+
+    /// Fetches `commit` from `checkout`, a managed checkout of this clone,
+    /// unless this clone has it already: commits made in a checkout are in
+    /// its own git dir.
+    pub fn fetch_from_checkout(&self, checkout: &Repo, commit: GitOid) -> Result<(), GitError> {
+        let commit = commit.to_string();
+        if self.commit_of(&commit)?.is_some() {
+            return Ok(());
+        }
+        let from = checkout.common_dir();
+        self.git(&["fetch", "-q", "--no-tags", "--no-write-fetch-head", &from.to_string_lossy(), &commit], None)?;
+        Ok(())
+    }
+
+    /// The repository containing `path`, or for a managed checkout the
+    /// clone it was made from, which is what a project's clone is.
+    pub fn discover_clone(path: &Path) -> Result<Repo, GitError> {
+        let repo = Repo::discover(path)?;
+        Ok(repo.managed_source().unwrap_or(repo))
+    }
+
+    pub(crate) fn common_dir(&self) -> PathBuf {
         let common = self.repo.common_dir();
         silt_os::canonicalize(common).unwrap_or_else(|_| common.to_owned())
     }
@@ -124,6 +165,26 @@ impl Repo {
         writeln!(file, "/.silt/")?;
         Ok(())
     }
+}
+
+/// The git dir of the clone a managed checkout's `git_dir` was made from,
+/// through any checkouts between: each is `<source>/silt/clones/<id>.git`.
+pub(crate) fn managed_source_git_dir(git_dir: &Path) -> Option<PathBuf> {
+    let mut dir = git_dir;
+    while let Some(source) = managed_parent(dir) {
+        dir = source;
+    }
+    (dir != git_dir).then(|| dir.to_owned())
+}
+
+fn managed_parent(git_dir: &Path) -> Option<&Path> {
+    if git_dir.extension()? != "git" {
+        return None;
+    }
+    let clones = git_dir.parent()?;
+    let silt = clones.parent()?;
+    let source = silt.parent()?;
+    (clones.file_name()? == "clones" && silt.file_name()? == "silt" && source.join("HEAD").is_file()).then_some(source)
 }
 
 fn thread_ref(id: &str) -> String {

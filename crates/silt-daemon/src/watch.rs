@@ -5,7 +5,9 @@
 //! big checkout takes thousands of them. Where a backend watches a directory
 //! at a time (inotify, kqueue, polling), each directory is watched on its
 //! own, leaving out `.git` and what git ignores, and directories are watched
-//! as they appear.
+//! as they appear. Where one watch takes in a whole checkout (FSEvents,
+//! ReadDirectoryChangesW), what it hears of the directories the others
+//! leave out is dropped before it reaches capture.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -52,6 +54,32 @@ struct Root {
     recursive: bool,
     /// What's watched: the root alone when `recursive`, else each directory.
     dirs: BTreeSet<PathBuf>,
+    /// When `recursive`, the directories a watch a directory at a time
+    /// would leave out, whose events are dropped instead, and when the
+    /// rules that found them last changed.
+    skipped: BTreeSet<PathBuf>,
+    rules: Option<silt_git::WatchRulesStamp>,
+    /// When the root ran out of watches, to try watching it again later.
+    out_of_watches: Option<Instant>,
+}
+
+impl Root {
+    fn new() -> Self {
+        Self {
+            mode: WatchMode::Starting,
+            recursive: false,
+            dirs: BTreeSet::new(),
+            skipped: BTreeSet::new(),
+            rules: None,
+            out_of_watches: None,
+        }
+    }
+
+    /// Whether `path`, under this root, is in a directory left out.
+    fn skips(&self, root: &Path, path: &Path) -> bool {
+        !self.skipped.is_empty()
+            && path.ancestors().take_while(|at| at.starts_with(root) && *at != root).any(|at| self.skipped.contains(at))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,6 +100,12 @@ enum Job {
     Touched(PathBuf, Vec<PathBuf>),
     /// Events were lost, so directories may have appeared unseen.
     Lost(PathBuf),
+    /// Paths under a root watched as a whole that were created, removed or
+    /// renamed, which may be directories to leave out.
+    Appeared(PathBuf, Vec<PathBuf>),
+    /// A root watched as a whole whose ignore rules changed, or whose events
+    /// were lost.
+    Relearn(PathBuf),
     Release(PathBuf),
     #[cfg(test)]
     FallBack(PathBuf),
@@ -91,6 +125,14 @@ pub struct Watchers {
     /// Whether running out of watches was logged yet.
     warned: AtomicBool,
     poll_everything: bool,
+    /// How long a checkout that ran out of watches is rescanned before
+    /// watching it is tried again, and how often a root watched as a whole
+    /// looks whether its exclude file or index changed.
+    every: Duration,
+    /// Watches each root as a whole whatever the backend, so the path taken
+    /// on macOS and Windows is tested everywhere.
+    #[cfg(test)]
+    recursive_everything: bool,
     /// Runs after each walk, before its watches are added, so a test can
     /// make a directory in between.
     #[cfg(test)]
@@ -112,9 +154,14 @@ impl Watched {
     /// Each rescan waits twice as long as the one before, up to
     /// [`RESCAN_MOST`].
     pub(crate) fn rescan_due(&mut self, now: Instant) -> bool {
-        if !self.needs_rescan() {
-            self.next_rescan = None;
-            return false;
+        match self.mode() {
+            Some(WatchMode::Rescan) => {}
+            // Trying to watch it again, which keeps the back-off if it fails.
+            Some(WatchMode::Starting) => return false,
+            _ => {
+                self.next_rescan = None;
+                return false;
+            }
         }
         match self.next_rescan {
             Some((due, _)) if now < due => false,
@@ -129,8 +176,13 @@ impl Watched {
         }
     }
 
+    fn mode(&self) -> Option<WatchMode> {
+        lock(&self.watchers.shared).roots.get(&self.root).map(|root| root.mode)
+    }
+
+    #[cfg(test)]
     fn needs_rescan(&self) -> bool {
-        lock(&self.watchers.shared).roots.get(&self.root).is_some_and(|root| root.mode == WatchMode::Rescan)
+        self.mode() == Some(WatchMode::Rescan)
     }
 }
 
@@ -140,6 +192,14 @@ impl Watchers {
     }
 
     fn starting(poll_everything: bool) -> Arc<Self> {
+        Self::with(poll_everything, false, RESCAN_MOST)
+    }
+
+    fn with(
+        poll_everything: bool,
+        #[cfg_attr(not(test), expect(unused_variables))] recursive_everything: bool,
+        every: Duration,
+    ) -> Arc<Self> {
         let (jobs, receiver) = mpsc::channel();
         let watchers = Arc::new(Self {
             shared: Arc::default(),
@@ -149,13 +209,16 @@ impl Watchers {
             polled: Mutex::default(),
             warned: AtomicBool::default(),
             poll_everything,
+            every,
+            #[cfg(test)]
+            recursive_everything,
             #[cfg(test)]
             walked: Mutex::default(),
         });
         let weak = Arc::downgrade(&watchers);
         std::thread::Builder::new()
             .name("silt-watch".into())
-            .spawn(move || register(&weak, &receiver))
+            .spawn(move || register(&weak, &receiver, every))
             .expect("a thread for registering watches");
         watchers
     }
@@ -170,7 +233,7 @@ impl Watchers {
             shared.routes.push(Route { id, root: root.to_owned(), on_change: Box::new(on_change) });
             let new = !shared.roots.contains_key(root);
             if new {
-                shared.roots.insert(root.to_owned(), Root { mode: WatchMode::Starting, recursive: false, dirs: BTreeSet::new() });
+                shared.roots.insert(root.to_owned(), Root::new());
             }
             new
         };
@@ -196,7 +259,7 @@ impl Watchers {
 
     fn register_root(&self, root: &Path, repos: &mut Repos) {
         let polled = self.poll_everything || needs_polling(root);
-        let recursive = !polled && !one_dir_at_a_time(RecommendedWatcher::kind());
+        let recursive = !polled && self.watches_as_a_whole();
         {
             let mut shared = lock(&self.shared);
             let Some(state) = shared.roots.get_mut(root).filter(|state| state.mode == WatchMode::Starting) else {
@@ -206,6 +269,9 @@ impl Watchers {
             state.recursive = recursive;
         }
         if recursive {
+            // Learnt before the watch is added, so nothing it hears from
+            // what's left out gets through.
+            self.relearn(root, repos);
             let (added, failed) = self.add(false, true, &[root.to_owned()]);
             self.keep(root, false, added);
             if let Some(error) = failed {
@@ -276,6 +342,93 @@ impl Watchers {
         }
     }
 
+    /// Whether the backend's one watch on a root takes in all below it.
+    fn watches_as_a_whole(&self) -> bool {
+        #[cfg(test)]
+        if self.recursive_everything {
+            return true;
+        }
+        !one_dir_at_a_time(RecommendedWatcher::kind())
+    }
+
+    /// Finds again what's left out of a root watched as a whole.
+    fn relearn(&self, root: &Path, repos: &mut Repos) {
+        let (skipped, rules) = match repo_of(repos, root) {
+            Some(repo) => {
+                let rules = repo.watch_rules_stamp();
+                let skipped = repo.dirs_to_skip(root, root).unwrap_or_else(|error| {
+                    tracing::debug!(%error, "hearing all of {} as its ignore rules can't be read", root.display());
+                    Vec::new()
+                });
+                (skipped, Some(rules))
+            }
+            None => (Vec::new(), None),
+        };
+        let mut shared = lock(&self.shared);
+        if let Some(state) = shared.roots.get_mut(root).filter(|state| state.recursive) {
+            state.skipped = skipped.into_iter().collect();
+            state.rules = rules;
+        }
+    }
+
+    /// Leaves out what of `paths`, under a root watched as a whole, is a
+    /// directory to leave out.
+    fn learn(&self, root: &Path, paths: &[PathBuf], repos: &mut Repos) {
+        let Some(repo) = repo_of(repos, root) else {
+            return;
+        };
+        let skipped = match repo.skipped_among(root, paths) {
+            Ok(skipped) => skipped,
+            Err(error) => {
+                tracing::debug!(%error, "could not tell what's ignored in {}", root.display());
+                return;
+            }
+        };
+        if skipped.is_empty() {
+            return;
+        }
+        let mut shared = lock(&self.shared);
+        if let Some(state) = shared.roots.get_mut(root).filter(|state| state.recursive) {
+            state.skipped.extend(skipped);
+        }
+    }
+
+    /// Done every so often: tries watching again what ran out of watches,
+    /// and finds again what's left out of a root watched as a whole whose
+    /// exclude file or index changed, which no event under it tells.
+    fn look_again(&self, repos: &mut Repos) {
+        let now = Instant::now();
+        let (retry, recursive): (Vec<PathBuf>, Vec<(PathBuf, Option<silt_git::WatchRulesStamp>)>) = {
+            let mut shared = lock(&self.shared);
+            let mut retry = Vec::new();
+            for (root, state) in &mut shared.roots {
+                if state.mode == WatchMode::Rescan
+                    && state.out_of_watches.is_some_and(|since| now.duration_since(since) >= self.every)
+                {
+                    state.mode = WatchMode::Starting;
+                    state.out_of_watches = None;
+                    retry.push(root.clone());
+                }
+            }
+            let recursive = shared
+                .roots
+                .iter()
+                .filter(|(_, state)| state.recursive && state.mode == WatchMode::Native)
+                .map(|(root, state)| (root.clone(), state.rules.clone()))
+                .collect();
+            (retry, recursive)
+        };
+        for root in retry {
+            tracing::debug!("trying to watch {} again", root.display());
+            self.register_root(&root, repos);
+        }
+        for (root, rules) in recursive {
+            if repo_of(repos, &root).map(silt_git::Repo::watch_rules_stamp) != rules {
+                self.relearn(&root, repos);
+            }
+        }
+    }
+
     /// Records `added` as watched for `root`, or stops watching it when the
     /// root was released meanwhile.
     fn keep(&self, root: &Path, polled: bool, added: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -299,6 +452,11 @@ impl Watchers {
             };
             let polled = state.mode == WatchMode::Polled;
             state.mode = WatchMode::Rescan;
+            state.skipped.clear();
+            state.rules = None;
+            if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+                state.out_of_watches = Some(Instant::now());
+            }
             let dirs = std::mem::take(&mut state.dirs);
             let dirs = dirs.into_iter().filter(|path| !watched_elsewhere(&shared.roots, root, path)).collect();
             (polled, dirs)
@@ -406,13 +564,26 @@ impl Drop for Watched {
 /// The repository of each root, if it's in one, for its ignore rules.
 type Repos = HashMap<PathBuf, Option<silt_git::Repo>>;
 
-/// The watchers' own thread: registers and releases watches as asked,
-/// until the watchers are dropped.
-fn register(watchers: &Weak<Watchers>, jobs: &mpsc::Receiver<Job>) {
+/// The watchers' own thread: registers and releases watches as asked, and
+/// looks again at them `every` so often, until the watchers are dropped.
+fn register(watchers: &Weak<Watchers>, jobs: &mpsc::Receiver<Job>, every: Duration) {
     let mut repos = Repos::new();
-    while let Ok(job) = jobs.recv() {
+    let mut next_look = Instant::now() + every;
+    loop {
+        let job = match jobs.recv_timeout(next_look.saturating_duration_since(Instant::now())) {
+            Ok(job) => Some(job),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
         let Some(watchers) = watchers.upgrade() else {
             return;
+        };
+        if Instant::now() >= next_look {
+            watchers.look_again(&mut repos);
+            next_look = Instant::now() + every;
+        }
+        let Some(job) = job else {
+            continue;
         };
         match job {
             Job::Register(root) => watchers.register_root(&root, &mut repos),
@@ -422,6 +593,8 @@ fn register(watchers: &Weak<Watchers>, jobs: &mpsc::Receiver<Job>) {
                 }
             }
             Job::Lost(root) => watchers.rewalk(&root, &root, &mut repos, true),
+            Job::Appeared(root, paths) => watchers.learn(&root, &paths, &mut repos),
+            Job::Relearn(root) => watchers.relearn(&root, &mut repos),
             Job::Release(root) => {
                 watchers.release(&root);
                 if !lock(&watchers.shared).roots.contains_key(&root) {
@@ -479,14 +652,18 @@ fn to_rewalk(shared: &Mutex<Shared>, root: &Path, paths: Vec<PathBuf>) -> Vec<Pa
 /// What to watch of `dir` under `root`: all but `.git`, other repositories
 /// and what git ignores.
 fn dirs_to_watch(repos: &mut Repos, root: &Path, dir: &Path) -> Vec<PathBuf> {
-    let repo = repos.entry(root.to_owned()).or_insert_with(|| silt_git::Repo::discover(root).ok());
-    match repo {
+    match repo_of(repos, root) {
         Some(repo) if dir.starts_with(repo.root()) => repo.dirs_to_watch(root, dir).unwrap_or_else(|error| {
             tracing::debug!(%error, "watching all of {} as its ignore rules can't be read", dir.display());
             dirs_but_git(root, dir)
         }),
         _ => dirs_but_git(root, dir),
     }
+}
+
+/// The repository `root` is in, or the folder without git it is, found once.
+fn repo_of<'r>(repos: &'r mut Repos, root: &Path) -> Option<&'r silt_git::Repo> {
+    repos.entry(root.to_owned()).or_insert_with(|| silt_git::Repo::discover(root).ok()).as_ref()
 }
 
 /// `dir` and the directories below it but `.git`, outside a repository.
@@ -553,7 +730,7 @@ fn handler(shared: &Arc<Mutex<Shared>>, jobs: mpsc::Sender<Job>) -> impl FnMut(D
         let events = result.as_deref().ok();
         let shared = lock(&shared);
         let roots: Vec<&Path> = shared.routes.iter().map(|route| route.root.as_path()).collect();
-        for (index, paths) in route(&roots, events) {
+        for (index, paths) in route(&roots, &shared.roots, events) {
             (shared.routes[index].on_change)(paths);
         }
         for job in structural(&shared.roots, events) {
@@ -564,9 +741,10 @@ fn handler(shared: &Arc<Mutex<Shared>>, jobs: mpsc::Sender<Job>) -> impl FnMut(D
 
 /// The paths that may have changed, by the index of the root they're under,
 /// the deepest when roots nest, and to every root of that path. Lost
-/// events, or none at all (`None`), rescan every root. Nothing in `.git`
-/// is a change to a checkout's files.
-fn route(roots: &[&Path], events: Option<&[DebouncedEvent]>) -> Vec<(usize, Vec<PathBuf>)> {
+/// events, or none at all (`None`), rescan every root. Nothing in `.git`,
+/// or in a directory left out of a root watched as a whole, is a change to
+/// a checkout's files. Only paths are looked at, never the disk.
+fn route(roots: &[&Path], states: &HashMap<PathBuf, Root>, events: Option<&[DebouncedEvent]>) -> Vec<(usize, Vec<PathBuf>)> {
     let everything = || roots.iter().enumerate().map(|(index, root)| (index, vec![root.to_path_buf()])).collect();
     let Some(events) = events else {
         return everything();
@@ -580,7 +758,9 @@ fn route(roots: &[&Path], events: Option<&[DebouncedEvent]>) -> Vec<(usize, Vec<
             continue;
         };
         let inside = path.strip_prefix(deepest).expect("under its root");
-        if inside.components().any(|component| component.as_os_str() == ".git") {
+        if inside.components().any(|component| component.as_os_str() == ".git")
+            || states.get(*deepest).is_some_and(|state| state.skips(deepest, path))
+        {
             continue;
         }
         for (index, _) in roots.iter().enumerate().filter(|(_, root)| *root == deepest) {
@@ -599,15 +779,15 @@ fn route(roots: &[&Path], events: Option<&[DebouncedEvent]>) -> Vec<(usize, Vec<
         .collect()
 }
 
-/// The jobs for the roots watched a directory at a time that the events
-/// may change what's watched of.
+/// The jobs for the roots that the events may change what's watched of, or
+/// what's left out of.
 fn structural(roots: &HashMap<PathBuf, Root>, events: Option<&[DebouncedEvent]>) -> Vec<Job> {
+    let lost = events.is_none_or(|events| events.iter().any(|event| event.need_rescan()));
+    let mut jobs = as_a_whole(roots, events, lost);
     let one_at_a_time = roots
         .iter()
         .filter(|(_, state)| !state.recursive && matches!(state.mode, WatchMode::Native | WatchMode::Polled))
         .map(|(root, _)| root);
-    let lost = events.is_none_or(|events| events.iter().any(|event| event.need_rescan()));
-    let mut jobs = Vec::new();
     for root in one_at_a_time {
         if lost {
             jobs.push(Job::Lost(root.clone()));
@@ -626,6 +806,43 @@ fn structural(roots: &HashMap<PathBuf, Root>, events: Option<&[DebouncedEvent]>)
             .collect();
         if !paths.is_empty() {
             jobs.push(Job::Touched(root.clone(), paths));
+        }
+    }
+    jobs
+}
+
+/// The jobs for the roots watched as a whole: to find again what's left out
+/// when a `.gitignore` or the exclude file in the root's `.git` changed or
+/// events were lost, else to look at what appeared outside what's left out
+/// already. A root watched as a whole is never among those another nests
+/// in, as its own events go to it alone.
+fn as_a_whole(roots: &HashMap<PathBuf, Root>, events: Option<&[DebouncedEvent]>, lost: bool) -> Vec<Job> {
+    let mut jobs = Vec::new();
+    for (root, state) in roots.iter().filter(|(_, state)| state.recursive && state.mode == WatchMode::Native) {
+        if lost {
+            jobs.push(Job::Relearn(root.clone()));
+            continue;
+        }
+        let mut appeared = Vec::new();
+        let mut relearn = false;
+        for event in events.into_iter().flatten().filter(|event| may_change(&event.kind)) {
+            for path in event.paths.iter().filter(|path| path.starts_with(root)) {
+                let inside = path.strip_prefix(root).expect("under its root");
+                if path.file_name().is_some_and(|name| name == ".gitignore") && !state.skips(root, path)
+                    || inside.starts_with(Path::new(".git").join("info"))
+                {
+                    relearn = true;
+                } else if is_structural(&event.kind) && !inside.starts_with(".git") && !state.skips(root, path) {
+                    appeared.push(path.clone());
+                }
+            }
+        }
+        if relearn {
+            jobs.push(Job::Relearn(root.clone()));
+        } else if !appeared.is_empty() {
+            appeared.sort();
+            appeared.dedup();
+            jobs.push(Job::Appeared(root.clone(), appeared));
         }
     }
     jobs
@@ -849,6 +1066,90 @@ mod tests {
         });
     }
 
+    fn skipped(watchers: &Watchers, root: &Path) -> BTreeSet<PathBuf> {
+        lock(&watchers.shared).roots.get(root).map(|state| state.skipped.clone()).unwrap_or_default()
+    }
+
+    /// What's heard until `marker` is, and a little after.
+    fn heard_until(receiver: &mpsc::Receiver<Vec<PathBuf>>, marker: &Path) -> Vec<PathBuf> {
+        let mut heard = Vec::new();
+        until("the marker is heard", || {
+            heard.extend(receiver.try_iter().flatten());
+            heard.iter().any(|path| marker.starts_with(path))
+        });
+        std::thread::sleep(DEBOUNCE * 5);
+        heard.extend(receiver.try_iter().flatten());
+        heard
+    }
+
+    #[test]
+    fn what_a_checkout_watched_as_a_whole_ignores_is_not_heard() {
+        let (_dir, root) = git_repo();
+        std::fs::write(root.join(".gitignore"), "/target/\nnode_modules/\n").expect("ignore");
+        std::fs::create_dir_all(root.join("target/debug")).expect("mkdir");
+        std::fs::create_dir(root.join("src")).expect("mkdir");
+        let watchers = Watchers::with(false, true, RESCAN_MOST);
+        let (sender, receiver) = mpsc::channel();
+        let _watched = watchers.watch(&root, move |paths| {
+            let _ = sender.send(paths);
+        });
+        watchers.settled();
+        assert!(lock(&watchers.shared).roots[&root].recursive);
+        assert_eq!(skipped(&watchers, &root), BTreeSet::from([root.join(".git"), root.join("target")]));
+        // FSEvents can still report what happened before the watch began.
+        while receiver.recv_timeout(DEBOUNCE * 5).is_ok() {}
+
+        for index in 0..200 {
+            std::fs::write(root.join(format!("target/debug/{index}.o")), "build output").expect("write");
+        }
+        std::fs::write(root.join("src/main.rs"), "fn main() {}").expect("write");
+        let heard = heard_until(&receiver, &root.join("src/main.rs"));
+        assert!(!heard.iter().any(|path| path.starts_with(root.join("target"))), "{heard:?}");
+
+        // A directory that appears ignored is left out once it's seen.
+        std::fs::create_dir_all(root.join("node_modules/left-pad")).expect("mkdir");
+        until("what appeared ignored is left out", || skipped(&watchers, &root).contains(&root.join("node_modules")));
+        receiver.try_iter().for_each(drop);
+        for index in 0..200 {
+            std::fs::write(root.join(format!("node_modules/left-pad/{index}.js")), "installed").expect("write");
+        }
+        std::fs::write(root.join("src/lib.rs"), "").expect("write");
+        let heard = heard_until(&receiver, &root.join("src/lib.rs"));
+        assert!(!heard.iter().any(|path| path.starts_with(root.join("node_modules"))), "{heard:?}");
+
+        // What's no longer ignored is heard again.
+        std::fs::write(root.join(".gitignore"), "node_modules/\n").expect("ignore less");
+        until("the new rules are learnt", || !skipped(&watchers, &root).contains(&root.join("target")));
+        receiver.try_iter().for_each(drop);
+        std::fs::write(root.join("target/debug/kept.rs"), "now recorded").expect("write");
+        heard_until(&receiver, &root.join("target/debug/kept.rs"));
+    }
+
+    #[test]
+    fn a_checkout_out_of_watches_tries_watching_again() {
+        let (_dir, root) = git_repo();
+        std::fs::create_dir(root.join("src")).expect("mkdir");
+        let every = Duration::from_millis(300);
+        let watchers = Watchers::with(false, false, every);
+        let (sender, receiver) = mpsc::channel();
+        let mut watched = watchers.watch(&root, move |paths| {
+            let _ = sender.send(paths);
+        });
+        watchers.settled();
+        watchers.rescan_instead(&watched);
+        assert!(watched.needs_rescan());
+        assert!(watched.rescan_due(Instant::now()));
+        receiver.try_iter().for_each(drop);
+        until("it's watched again", || !watched.needs_rescan());
+        watchers.settled();
+        assert!(watched_paths(&watchers).contains(&root));
+        assert!(!watched.rescan_due(Instant::now()));
+        let heard: Vec<PathBuf> = receiver.try_iter().flatten().collect();
+        assert!(heard.contains(&root), "what changed meanwhile is rescanned: {heard:?}");
+        std::fs::write(root.join("src/main.rs"), "heard").expect("write");
+        heard_until(&receiver, &root.join("src/main.rs"));
+    }
+
     #[test]
     fn a_polled_checkout_reads_no_unchanged_file_and_skips_ignored_directories() {
         use std::io::Write as _;
@@ -940,7 +1241,7 @@ mod tests {
             event(changed, "/elsewhere/x"),
         ];
         assert_eq!(
-            route(&roots, Some(&events)),
+            route(&roots, &HashMap::new(), Some(&events)),
             [(0, vec![PathBuf::from("/repo/src/main.rs")]), (1, vec![PathBuf::from("/repo/.silt/checkouts/a/lib.rs")])]
         );
     }
@@ -950,17 +1251,17 @@ mod tests {
         let roots = [Path::new("/repo"), Path::new("/repo"), Path::new("/repo/.silt/checkouts/a")];
         let events = [event(EventKind::Modify(ModifyKind::Any), "/repo/src/main.rs")];
         let main = vec![PathBuf::from("/repo/src/main.rs")];
-        assert_eq!(route(&roots, Some(&events)), [(0, main.clone()), (1, main)]);
+        assert_eq!(route(&roots, &HashMap::new(), Some(&events)), [(0, main.clone()), (1, main)]);
     }
 
     #[test]
     fn lost_events_rescan_every_checkout() {
         let roots = [Path::new("/repo"), Path::new("/other")];
         let everything = [(0, vec![PathBuf::from("/repo")]), (1, vec![PathBuf::from("/other")])];
-        assert_eq!(route(&roots, None), everything);
+        assert_eq!(route(&roots, &HashMap::new(), None), everything);
         let mut lost = event(EventKind::Other, "/repo");
         lost.event = lost.event.clone().set_flag(notify::event::Flag::Rescan);
-        assert_eq!(route(&roots, Some(&[lost])), everything);
+        assert_eq!(route(&roots, &HashMap::new(), Some(&[lost])), everything);
     }
 
     #[test]
