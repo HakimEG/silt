@@ -3,6 +3,7 @@ mod adopted;
 mod blobs;
 mod chunks;
 mod file_states;
+mod folder_dirs;
 mod folder_files;
 mod named;
 mod not_kept;

@@ -262,6 +262,10 @@ fn age(root: &Path) {
         }
         directory(&dir).set_modified(then).expect("ages");
     }
+    let exclude = root.join(".git/info/exclude");
+    if exclude.exists() {
+        fs::File::options().write(true).open(&exclude).expect("opens").set_modified(then).expect("ages");
+    }
 }
 
 #[test]
@@ -320,6 +324,127 @@ fn the_worktree_listing_finds_the_untracked_files_git_does_as_they_change() {
     git(root, &["rm", "-q", "--cached", "sub/keep.log"]);
     check("a file removed");
     assert!(listed().contains(&"nested/".to_owned()), "another repository is listed whole");
+}
+
+/// What a walk kept, as the store holds it between processes.
+type Stored = std::collections::BTreeMap<String, Vec<u8>>;
+
+fn store(repo: &Repo, stored: &mut Stored) -> usize {
+    let mut walks = repo.take_walks();
+    let changes = walks.take_changes();
+    repo.give_walks(walks);
+    for (dir, record) in &changes {
+        match record {
+            Some(record) => stored.insert(dir.clone(), record.clone()),
+            None => stored.remove(dir),
+        };
+    }
+    changes.len()
+}
+
+fn restarted(root: &Path, stored: &Stored) -> Repo {
+    let repo = Repo::discover(root).expect("discovers");
+    repo.keep_walks();
+    let mut walks = repo.take_walks();
+    assert!(walks.wants_stored());
+    walks.take_stored(stored.clone());
+    assert!(!walks.wants_stored());
+    repo.give_walks(walks);
+    repo
+}
+
+#[test]
+fn walks_stored_and_taken_up_by_the_next_process_find_what_changed_meanwhile() {
+    let dir = repo_with_commit();
+    let root = dir.path();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    };
+    write("notes.txt", "untracked\n");
+    write("sub/b.txt", "untracked\n");
+    write("sub/deeper/c.txt", "untracked\n");
+    write("sub/a.log", "ignored\n");
+    write("gone/d.txt", "untracked\n");
+    write("plain/e.txt", "untracked\n");
+    age(root);
+    let mut stored = Stored::new();
+    let first = Repo::discover(root).expect("discovers");
+    first.keep_walks();
+    assert_eq!(first.worktree_files_under("").expect("lists"), listed_by_git(root));
+    assert!(store(&first, &mut stored) > 0, "the first walk reads every directory");
+    assert_eq!(first.worktree_files_under("").expect("lists"), listed_by_git(root));
+    assert_eq!(store(&first, &mut stored), 0, "an unchanged tree's walk reads no directory");
+    drop(first);
+
+    let unchanged = restarted(root, &stored);
+    assert_eq!(unchanged.worktree_files_under("").expect("lists"), listed_by_git(root));
+    assert_eq!(store(&unchanged, &mut stored), 0, "after a restart, nothing is read again");
+    drop(unchanged);
+
+    // While no process runs.
+    write("sub/deeper/new.txt", "a new file\n");
+    fs::remove_dir_all(root.join("gone")).expect("removes");
+    fs::write(root.join("sub/.gitignore"), "b.txt\n").expect("write");
+    git(root, &["add", "notes.txt"]);
+    write("plain/inner/f.txt", "becomes another repository\n");
+    git(&root.join("plain/inner"), &["init", "-q"]);
+    // A file added to a directory whose mtime is then put back.
+    let plain = root.join("plain");
+    let mtime = fs::metadata(&plain).expect("stat").modified().expect("mtime");
+    write("plain/g.txt", "added under an mtime put back\n");
+    directory(&plain).set_modified(mtime).expect("puts back");
+    write("sub/a.log", "still ignored, changed\n");
+
+    let after = restarted(root, &stored);
+    let listed = after.worktree_files_under("").expect("lists");
+    assert_eq!(listed, listed_by_git(root));
+    for path in ["sub/deeper/new.txt", "plain/g.txt", "plain/inner/"] {
+        assert!(listed.contains(&path.to_owned()), "{path} is found");
+    }
+    for path in ["gone/d.txt", "sub/b.txt"] {
+        assert!(!listed.contains(&path.to_owned()), "{path} isn't");
+    }
+    store(&after, &mut stored);
+    assert!(!stored.contains_key("gone"), "a directory gone is forgotten");
+
+    // A record that can't be read is read again from the disk.
+    let mut damaged = stored.clone();
+    for record in damaged.values_mut() {
+        record.truncate(3);
+    }
+    let after_damage = restarted(root, &damaged);
+    assert_eq!(after_damage.worktree_files_under("").expect("lists"), listed_by_git(root));
+}
+
+#[test]
+fn a_commit_or_an_unrelated_add_keeps_what_other_directories_held() {
+    let dir = repo_with_commit();
+    let root = dir.path();
+    fs::create_dir_all(root.join("a")).expect("mkdir");
+    fs::create_dir_all(root.join("b")).expect("mkdir");
+    fs::write(root.join("a/x.txt"), "untracked\n").expect("write");
+    fs::write(root.join("b/y.txt"), "untracked\n").expect("write");
+    age(root);
+    let repo = Repo::discover(root).expect("discovers");
+    repo.keep_walks();
+    let mut stored = Stored::new();
+    repo.worktree_files_under("").expect("lists");
+    store(&repo, &mut stored);
+
+    git(root, &["add", "a/x.txt"]);
+    // The index's own mtime is new, which no longer throws everything away.
+    assert_eq!(repo.worktree_files_under("").expect("lists"), listed_by_git(root));
+    let read = repo.take_walks().take_changes();
+    assert_eq!(read.iter().map(|(dir, _)| dir.as_str()).collect::<Vec<_>>(), ["a"], "only the directory of what was added");
+    git(root, &["commit", "-q", "-m", "a"]);
+    let repo = Repo::discover(root).expect("discovers");
+    repo.keep_walks();
+    let mut walks = repo.take_walks();
+    walks.take_stored(stored);
+    repo.give_walks(walks);
+    assert_eq!(repo.worktree_files_under("").expect("lists"), listed_by_git(root));
 }
 
 #[test]

@@ -2435,7 +2435,15 @@ impl Core {
             return Ok(files?);
         }
         let held = self.checkout(checkout)?;
-        let (root, walks) = (held.record.path.clone(), held.repo.take_walks());
+        let (root, folder, mut walks) = (held.record.path.clone(), held.repo.root().to_owned(), held.repo.take_walks());
+        // What the last daemon's walks found, so a restart reads only the
+        // directories that changed since (ADR 0158).
+        if walks.wants_stored() {
+            match self.store.folder_dirs(&folder).await {
+                Ok(stored) => walks.take_stored(stored),
+                Err(error) => warn!(%error, "could not read what earlier walks of {} found", folder.display()),
+            }
+        }
         let dir = relative.to_owned();
         let listing = tokio::task::spawn_blocking(move || match Repo::discover(&root) {
             Ok(repo) => {
@@ -2446,9 +2454,16 @@ impl Core {
             Err(_) => (None, walks),
         });
         let listed = self.answering_views(listing).await;
-        let (files, walks) = listed.unwrap_or((None, silt_git::Walks::default()));
+        let (files, mut walks) = listed.unwrap_or((None, silt_git::Walks::default()));
+        let changes = walks.take_changes();
+        self.checkout(checkout)?.repo.give_walks(walks);
+        // A first walk of a large tree stores a record per directory.
+        let store = self.store.clone();
+        let stored = self.answering_views_for(async { store.put_folder_dirs(&folder, &changes).await }).await;
+        if let Err(error) = stored {
+            warn!(%error, "could not store what the walk of {} found", folder.display());
+        }
         let held = self.checkout(checkout)?;
-        held.repo.give_walks(walks);
         let files = match files {
             Some(files) => files?,
             None => held.repo.worktree_listing_under(relative)?,

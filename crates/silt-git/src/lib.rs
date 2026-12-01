@@ -86,9 +86,35 @@ pub struct Repo {
 /// index's size.
 type FilterKey = (Option<std::time::SystemTime>, Option<(std::time::SystemTime, u64)>);
 
-/// What a [`Repo`] keeps of its walks of the worktree, to move to another.
+/// What a [`Repo`] keeps of its walks of the worktree, to move to another,
+/// and to store for the next process (ADR 0158).
 #[derive(Debug, Default)]
 pub struct Walks(Option<untracked::Cache>);
+
+pub use untracked::WalkChanges;
+
+impl Walks {
+    /// Whether they're kept and haven't been given what was stored yet.
+    pub fn wants_stored(&self) -> bool {
+        self.0.as_ref().is_some_and(untracked::Cache::wants_stored)
+    }
+
+    /// Takes on what an earlier process stored of the walks of this
+    /// worktree, by directory, as [`Walks::take_changes`] gave them. Each
+    /// is checked against the disk before it's used, and those that can't
+    /// be read are forgotten.
+    pub fn take_stored(&mut self, stored: impl IntoIterator<Item = (String, Vec<u8>)>) {
+        if let Some(cache) = &mut self.0 {
+            cache.take_stored(stored);
+        }
+    }
+
+    /// What changed since this was last asked, to store: each directory's
+    /// record, or `None` for one to forget.
+    pub fn take_changes(&mut self) -> WalkChanges {
+        self.0.as_mut().map(untracked::Cache::take_changes).unwrap_or_default()
+    }
+}
 
 /// Now, in nanoseconds since the epoch, as file modification times are.
 fn now_ns() -> i64 {

@@ -622,6 +622,21 @@ async fn an_agents_presence_and_messages_are_kept_once() {
 }
 
 #[tokio::test]
+async fn a_folders_directory_records_are_replaced_and_forgotten() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = Store::open(dir.path()).await.expect("opens");
+    let (folder, other) = (PathBuf::from("/repo"), PathBuf::from("/other"));
+    store.put_folder_dirs(&folder, &[(String::new(), Some(vec![1])), ("a".into(), Some(vec![2]))]).await.expect("put");
+    store.put_folder_dirs(&other, &[("a".into(), Some(vec![9]))]).await.expect("put");
+    store.put_folder_dirs(&folder, &[("a".into(), None), ("b".into(), Some(vec![3]))]).await.expect("put");
+    store.put_folder_dirs(&folder, &[(String::new(), Some(vec![4]))]).await.expect("put");
+    let mut found = store.folder_dirs(&folder).await.expect("reads");
+    found.sort();
+    assert_eq!(found, [(String::new(), vec![4]), ("b".to_owned(), vec![3])]);
+    assert_eq!(store.folder_dirs(&other).await.expect("reads"), [("a".to_owned(), vec![9])]);
+}
+
+#[tokio::test]
 async fn a_folders_files_keep_what_still_holds() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = Store::open(dir.path()).await.expect("opens");
