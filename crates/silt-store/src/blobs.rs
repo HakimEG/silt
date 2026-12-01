@@ -228,6 +228,12 @@ impl BlobStore {
         self.adoptions.as_ref().map_or_else(|| Ok(Vec::new()), |adoptions| adoptions.get(hash))
     }
 
+    /// How many blobs are adopted from working files, and their sizes,
+    /// which take no disk of their own here (ADR 0154). It blocks.
+    pub fn adopted_totals(&self) -> io::Result<(usize, u64)> {
+        self.adoptions.as_ref().map_or(Ok((0, 0)), Adoptions::totals)
+    }
+
     /// Whether the blob is held only by an adopted file, with no bytes of
     /// its own here.
     pub fn is_adopted(&self, hash: BlobHash) -> bool {

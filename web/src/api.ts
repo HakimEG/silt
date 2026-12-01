@@ -107,6 +107,9 @@ import type {
   BlobState,
   WaitingFile,
   HandoffView,
+  StorageView,
+  StorageKept,
+  Eviction,
 } from './api.generated'
 
 /** Who views a thread's pages: their id in page data, their level, and the names of the people the thread knows. */
@@ -664,6 +667,10 @@ export const api = {
     request<string>('POST', '/api/memory/move', change),
   networkSettings: () => request<NetworkView>('GET', '/api/network-settings'),
   setNetworkSettings: (settings: NetworkSettings) => request<string>('PUT', '/api/network-settings', settings),
+  storage: () => request<StorageView>('GET', '/api/storage'),
+  setStorageBudget: (gib: number) => request<StorageView>('PUT', '/api/storage', { blob_budget_gib: gib }),
+  storageKept: () => request<StorageKept>('GET', '/api/storage/kept'),
+  evict: () => request<Eviction>('POST', '/api/storage/evict'),
   artifactSettings: () => request<ArtifactSettings>('GET', '/api/artifact-settings'),
   setArtifactSettings: (settings: ArtifactSettings) => request<string>('PUT', '/api/artifact-settings', settings),
   projectDesignSystems: () => request<Record<string, string>>('GET', '/api/projects/design-systems'),
