@@ -22,7 +22,7 @@
 #                                 text after /claude is a question too
 #   /claude cancel                stop this issue's or PR's running Claude jobs
 #
-# merge and gate run the gate's three parts (scripts/gate.sh --part) as
+# merge and gate run the gate's four parts (scripts/gate.sh --part) as
 # parallel jobs, each on its own runner, with Claude's fix rounds between
 # them, unless CI's run already passed them on the same head and base; the other commands are one job. Comments are weighed by their
 # author's association: owner, then members, collaborators and contributors;
@@ -166,8 +166,10 @@ jobs:
       - name: Builds on the larger disk
         if: steps.target.outputs.ok == 'true' && steps.command.outputs.gated != 'true' && steps.command.outputs.build == 'true'
         run: |
-          if [ -d /mnt ] && [ ! -e target ]; then
-            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target && ln -s /mnt/target target
+          # Bind-mount rather than symlink, so rust-cache's tar archives target/'s contents rather than only the link.
+          if [ -d /mnt ] && ! mountpoint -q target; then
+            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+            mkdir -p target && sudo mount --bind /mnt/target target
           fi
       - name: Rust
         if: steps.target.outputs.ok == 'true' && steps.command.outputs.gated != 'true' && steps.command.outputs.build == 'true'
@@ -175,7 +177,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.target.outputs.ok == 'true' && steps.command.outputs.gated != 'true' && steps.command.outputs.build == 'true'
         with:
-          key: claude
+          key: claude-v2
           workspaces: |
             .
             plugins -> ../target/plugins
@@ -235,7 +237,7 @@ jobs:
         if: always() && steps.command.outputs.command != ''
         run: '"$HELPER" status final "${{ job.status }}"'
 
-  # merge and gate: the gate's three parts at once, then up to two rounds of
+  # merge and gate: the gate's four parts at once, then up to two rounds of
   # Claude's fixes, each gated again.
   gate1:
     name: Gate (${{ matrix.part }})
@@ -244,7 +246,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, tests, perf]
+        part: [checks, tests, perf, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -281,14 +283,16 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Builds on the larger disk
         run: |
-          if [ -d /mnt ] && [ ! -e target ]; then
-            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target && ln -s /mnt/target target
+          # Bind-mount rather than symlink, so rust-cache's tar archives target/'s contents rather than only the link.
+          if [ -d /mnt ] && ! mountpoint -q target; then
+            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+            mkdir -p target && sudo mount --bind /mnt/target target
           fi
       - name: Rust
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: gate-${{ matrix.part }}
+          key: gate-v2-${{ matrix.part }}
           workspaces: |
             .
             plugins -> ../target/plugins
@@ -303,7 +307,8 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest,cargo-deny
-      - name: Web dependencies and Playwright's browser
+      - name: Playwright's browser
+        if: matrix.part == 'perf' || matrix.part == 'e2e'
         run: |
           pnpm -C web install --frozen-lockfile
           pnpm -C web exec playwright install --with-deps chromium
@@ -366,14 +371,16 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Builds on the larger disk
         run: |
-          if [ -d /mnt ] && [ ! -e target ]; then
-            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target && ln -s /mnt/target target
+          # Bind-mount rather than symlink, so rust-cache's tar archives target/'s contents rather than only the link.
+          if [ -d /mnt ] && ! mountpoint -q target; then
+            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+            mkdir -p target && sudo mount --bind /mnt/target target
           fi
       - name: Rust
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: claude
+          key: claude-v2
           workspaces: |
             .
             plugins -> ../target/plugins
@@ -428,7 +435,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, tests, perf]
+        part: [checks, tests, perf, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -465,14 +472,16 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Builds on the larger disk
         run: |
-          if [ -d /mnt ] && [ ! -e target ]; then
-            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target && ln -s /mnt/target target
+          # Bind-mount rather than symlink, so rust-cache's tar archives target/'s contents rather than only the link.
+          if [ -d /mnt ] && ! mountpoint -q target; then
+            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+            mkdir -p target && sudo mount --bind /mnt/target target
           fi
       - name: Rust
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: gate-${{ matrix.part }}
+          key: gate-v2-${{ matrix.part }}
           workspaces: |
             .
             plugins -> ../target/plugins
@@ -487,7 +496,8 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest,cargo-deny
-      - name: Web dependencies and Playwright's browser
+      - name: Playwright's browser
+        if: matrix.part == 'perf' || matrix.part == 'e2e'
         run: |
           pnpm -C web install --frozen-lockfile
           pnpm -C web exec playwright install --with-deps chromium
@@ -550,14 +560,16 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Builds on the larger disk
         run: |
-          if [ -d /mnt ] && [ ! -e target ]; then
-            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target && ln -s /mnt/target target
+          # Bind-mount rather than symlink, so rust-cache's tar archives target/'s contents rather than only the link.
+          if [ -d /mnt ] && ! mountpoint -q target; then
+            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+            mkdir -p target && sudo mount --bind /mnt/target target
           fi
       - name: Rust
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: claude
+          key: claude-v2
           workspaces: |
             .
             plugins -> ../target/plugins
@@ -612,7 +624,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, tests, perf]
+        part: [checks, tests, perf, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -649,14 +661,16 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Builds on the larger disk
         run: |
-          if [ -d /mnt ] && [ ! -e target ]; then
-            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target && ln -s /mnt/target target
+          # Bind-mount rather than symlink, so rust-cache's tar archives target/'s contents rather than only the link.
+          if [ -d /mnt ] && ! mountpoint -q target; then
+            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+            mkdir -p target && sudo mount --bind /mnt/target target
           fi
       - name: Rust
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: gate-${{ matrix.part }}
+          key: gate-v2-${{ matrix.part }}
           workspaces: |
             .
             plugins -> ../target/plugins
@@ -671,7 +685,8 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest,cargo-deny
-      - name: Web dependencies and Playwright's browser
+      - name: Playwright's browser
+        if: matrix.part == 'perf' || matrix.part == 'e2e'
         run: |
           pnpm -C web install --frozen-lockfile
           pnpm -C web exec playwright install --with-deps chromium
