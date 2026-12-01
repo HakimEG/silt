@@ -562,11 +562,11 @@ fn render(log: &[Delta], thread: ThreadId, owner: &str, frozen_at: Option<i64>) 
     for (_, entry) in &entries {
         let rewound = if entry.rewound { " rewound" } else { "" };
         let class = match entry.kind.as_str() {
-            kind @ ("user" | "wake") => {
+            kind @ ("user" | "notice" | "wake") => {
                 turn += 1;
                 let note = if entry.rewound { " · rewound by a revert" } else { "" };
                 body.push_str(&format!("<div class=\"turn{rewound}\">Turn {turn}{note}</div>"));
-                if kind == "wake" { "compaction" } else { "user" }
+                if kind == "user" { "user" } else { "compaction" }
             }
             "tool_call" => "tool",
             "compaction" => "compaction",

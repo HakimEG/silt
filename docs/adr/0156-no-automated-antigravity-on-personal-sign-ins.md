@@ -1,8 +1,9 @@
 # 0156: No automated Antigravity runs on personal sign-ins
 
-- Status: accepted
+- Status: superseded by 0157
 - Date: 2026-11-30
 - Amends: [ADR 0095](0095-an-agent-s-plan-usage-in-the-composer.md) (Antigravity plan usage is not polled through `agy -p /usage`), [ADR 0120](0120-agents-ask-other-agents.md) (Antigravity is excluded from asks by default unless using a Gemini API key or opted in), [ADR 0132](0132-auto-for-agents-without-an-auto-mode.md) (Antigravity is not run as Auto's judge)
+- Reversed by: [ADR 0157](0157-re-enable-antigravity-asks-usage-and-auto-judge.md): Re-enable Antigravity asks, plan usage and Auto judge following Google's December 1, 2026 update to Clause 6 of the [Antigravity Additional Terms](https://antigravity.google/terms/)
 
 ## Context
 Google's Antigravity Additional Terms (Clause 6) and FAQ restrict using third-party tools or harnesses against personal Google sign-ins (Free, Google AI Pro and Ultra):

@@ -31,7 +31,7 @@ Who checks is set per workspace, as only agents a workspace allows may judge the
 
 An org can set who checks for its workspaces; the card then shows it locked. A thread can choose another of its workspace's agents under Auto in its permissions menu, as **Checked by**. If the rules change so the agent chosen is no longer allowed, the thread's own agent checks instead.
 
-Antigravity (`agy`) is not run as Auto's judge, to stay within Google's consumer Antigravity Terms ([ADR 0156](https://github.com/Urcra/silt/blob/main/docs/adr/0156-no-automated-antigravity-on-personal-sign-ins.md)). On an Antigravity thread on Auto, choose another allowed agent under **Checked by** or in Settings › Auto; otherwise commands wait for you as on Ask before commands.
+Running the unmodified Antigravity CLI (`agy`) over ACP as Auto's judge is permitted under Clause 6 of [Google's Antigravity Additional Terms](https://antigravity.google/terms/) ([ADR 0157](https://github.com/Urcra/silt/blob/main/docs/adr/0157-re-enable-antigravity-asks-usage-and-auto-judge.md)), so Antigravity threads judge their own commands by default and any thread can choose Antigravity as its judge.
 
 ## What it's not
 The judge reads what the agent wrote, which a prompt injection can shape, so it's a convenience that saves you answering, not a boundary. Silt's sandbox is the boundary: see [Silt's sandbox](sandbox.md). Auto's check only answers what you'd otherwise be asked, never lets the agent reach more than its sandbox does, and is the same step as Auto under a workspace's cap.

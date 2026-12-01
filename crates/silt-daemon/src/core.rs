@@ -89,7 +89,7 @@ pub enum Event {
     /// Whether a blob a checkout write waits for is now stored here.
     BlobFetched {
         hash: BlobHash,
-        result: Result<bool, String>,
+        result: Result<crate::sync::Fetch, String>,
     },
     Pulled {
         family: FamilyId,
@@ -341,6 +341,8 @@ pub struct Core {
     /// What each checkout's HEAD files looked like then.
     pub(crate) head_stamps: HashMap<CheckoutId, silt_git::HeadStamp>,
     pub(crate) kept: crate::memory::Kept,
+    /// When eviction last ran and what it freed, since the daemon started.
+    pub(crate) blob_check: crate::memory::BlobCheck,
     /// What the views across families read of those not held (ADR 0116).
     pub(crate) digests: HashMap<FamilyId, crate::digest::Digest>,
     pub(crate) waiting: crate::loading::Waiting,
@@ -827,6 +829,7 @@ impl Core {
             heads: HashMap::new(),
             head_stamps: HashMap::new(),
             kept: crate::memory::Kept::default(),
+            blob_check: Default::default(),
             digests: HashMap::new(),
             waiting: crate::loading::Waiting::default(),
             stale_digests: Vec::new(),
@@ -1471,6 +1474,12 @@ impl Core {
             Request::Ping => Response::ok("pong"),
             Request::Compact => to_response(self.compact().await),
             Request::Evict => to_response(self.evict().await),
+            Request::Storage => return answer_later(reply, Ok(self.storage_view())),
+            Request::SetStorage { blob_budget_gib } => match crate::storage::set_blob_budget(&self.data_dir, blob_budget_gib) {
+                Ok(()) => return answer_later(reply, Ok(self.storage_view())),
+                Err(error) => to_response::<()>(Err(error)),
+            },
+            Request::StorageKept => return answer_later(reply, Ok(self.storage_kept())),
             Request::DaemonBuild => Response::ok(self.daemon_build()),
             Request::RestartWhenIdle { exe } => {
                 self.restart_when_idle = Some(exe);
@@ -1626,7 +1635,7 @@ impl Core {
             Request::Pull { thread, cwd } => to_response(self.pull(thread.as_deref(), &cwd).await),
             Request::Revert { thread, cwd, turn } => to_response(self.revert(thread.as_deref(), &cwd, turn).await),
             Request::Unrestorable { thread, cwd, turn } => to_response(self.unrestorable(thread.as_deref(), &cwd, turn)),
-            Request::Record { thread, cwd, path } => to_response(self.record(thread.as_deref(), &cwd, &path).await),
+            Request::Record { thread, cwd, path } => return self.record(thread.as_deref(), &cwd, &path, reply),
             Request::Recording { thread, path } => to_response(self.recording(&thread, &path)),
             Request::StopRecording { thread, path } => to_response(self.stop_recording(&thread, &path)),
             Request::MrCreate { thread, cwd, title, summary } => {
@@ -1731,12 +1740,12 @@ impl Core {
                 return answer_later(reply, self.presence(&thread, file, line, draft, leaving));
             }
             Request::AcpAgents => Response::ok(self.acp_agents()),
-            Request::AgentUsage { agent, thread } => {
+            Request::AgentUsage { agent, thread, refresh } => {
                 // A thread's folder may be in a workspace whose agents sign in apart; a thread not here asks as this machine.
                 let cwd = thread.and_then(|thread| self.find_thread(&thread).and_then(|thread| self.clone_of(thread)).ok());
                 let usage = self.usage.clone();
                 let off = crate::network::allowed(&self.data_dir).no_plan_usage();
-                return answer_later(reply, Ok(async move { usage.of(&agent, cwd.as_deref(), off).await }));
+                return answer_later(reply, Ok(async move { usage.of(&agent, cwd.as_deref(), off, refresh).await }));
             }
             Request::AcpStart { thread, clone, agent, options } => {
                 to_response(self.acp_start(thread.as_deref(), clone.as_deref(), &agent, options).await)
@@ -2167,7 +2176,11 @@ impl Core {
             let relative = relative.to_string_lossy().replace('\\', "/");
             // Before any look at it: Windows holds a look at a file being
             // written up while it scans it.
-            if !relative.is_empty() && (disk::is_internal(&relative) || self.writing.holds_back(checkout_id, &relative)) {
+            if !relative.is_empty()
+                && (disk::is_internal(&relative)
+                    || self.writing.holds_back(checkout_id, &relative)
+                    || self.recording_holds_back(checkout_id, &relative))
+            {
                 continue;
             }
             probes.push(if path.is_dir() {
@@ -2503,20 +2516,11 @@ impl Core {
     /// meanwhile and need another pass. One file that can't be recorded
     /// doesn't keep the rest from being recorded.
     pub(crate) async fn ingest_files(&mut self, checkout_id: CheckoutId, paths: Vec<String>) -> Vec<String> {
-        self.ingest_files_recording(checkout_id, paths, None).await
-    }
-
-    /// [`Self::ingest_files`], reading the file `recording` names whatever
-    /// its size, its reads counted into its progress (ADR 0146).
-    pub(crate) async fn ingest_files_recording(
-        &mut self,
-        checkout_id: CheckoutId,
-        paths: Vec<String>,
-        recording: Option<(&str, std::sync::Arc<disk::Progress>)>,
-    ) -> Vec<String> {
         let mut paths = paths;
-        // Taken in once written, so the write isn't taken for an edit.
+        // Taken in once written, so the write isn't taken for an edit, and
+        // once recorded, so its recording reads it alone.
         self.writing.hold_back(checkout_id, &mut paths);
+        paths.retain(|path| !self.recording_holds_back(checkout_id, path));
         let Ok(limit) = self.checkout_record_limit(checkout_id).await else {
             return Vec::new();
         };
@@ -2540,13 +2544,9 @@ impl Core {
             };
             let unread = matches!(recorded, Some(silt_log::FileView::Unrecorded { .. }));
             let (root, blobs, entry) = (root.clone(), blobs.clone(), entries.get(&path).cloned());
-            let (limit, progress) = match &recording {
-                Some((asked, progress)) if *asked == path => (RecordLimit::from_bytes(u64::MAX), progress.clone()),
-                _ => (limit, std::sync::Arc::default()),
-            };
             move || {
                 let looking = Looking { modes_count, git, unread, limit };
-                let scan = look(&root, &path, entry.as_ref(), looking, &blobs, &progress);
+                let scan = look(&root, &path, entry.as_ref(), looking, &blobs, &disk::Progress::default());
                 (path, entry, scan)
             }
         });
@@ -2591,7 +2591,7 @@ impl Core {
     /// Applies what was read of one file to the family in memory, adding the
     /// deltas to `batch` for [`Self::flush`] to store. `stored` is the text
     /// base already stored as the file was read.
-    async fn stage(
+    pub(crate) async fn stage(
         &mut self,
         checkout_id: CheckoutId,
         path: &str,
@@ -2689,7 +2689,7 @@ impl Core {
 
     /// Stores what `batch` staged, in one transaction, then does what follows
     /// from it. Returns paths that changed again meanwhile.
-    async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
+    pub(crate) async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
         let Captured { deltas, actions, paths, touched, again, found, bases, .. } = std::mem::take(batch);
         if paths.is_empty() {
             return again;
@@ -3913,21 +3913,21 @@ fn on_blocking_threads<T: Send + 'static>(
 
 /// What the thread has of a file [`look`] looks at.
 #[derive(Clone, Copy)]
-struct Looking {
+pub(crate) struct Looking {
     /// Whether the checkout's file system keeps the executable bit.
-    modes_count: bool,
+    pub(crate) modes_count: bool,
     /// Git's blob, when the thread has the file as git has it.
-    git: Option<GitOid>,
+    pub(crate) git: Option<GitOid>,
     /// The thread has it unrecorded, over the record limit.
-    unread: bool,
-    limit: RecordLimit,
+    pub(crate) unread: bool,
+    pub(crate) limit: RecordLimit,
 }
 
 /// What capture finds at `path`, on a blocking thread: a file of the same
 /// size and modification time as recorded is unchanged, without reading
 /// it, which a rescan would do for every file. With it, the text base it
 /// stored, if it stored one.
-fn look(
+pub(crate) fn look(
     root: &Path,
     path: &str,
     entry: Option<&DiskEntry>,
@@ -3987,7 +3987,7 @@ const BATCH_BYTES: usize = 32 << 20;
 
 /// What a batch of files read for capture changed, until it's stored.
 #[derive(Default)]
-struct Captured {
+pub(crate) struct Captured {
     deltas: Vec<Delta>,
     actions: Vec<DiskAction>,
     /// The files whose records go with the deltas.

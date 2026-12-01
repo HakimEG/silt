@@ -53,14 +53,14 @@ The sandbox's bubblewrap and pasta can go beside `silt` (ADR 0093), as the relea
 4. the pure crates built for `wasm32`;
 5. the web UI's unit tests, then `cargo build` and the tests, with `cargo nextest` when it's installed and `cargo test` otherwise;
 6. `crates/silt-desktop` when WebKitGTK is installed, and `crates/silt-voice` on Linux unless `SILT_SKIP_VOICE=1`: build, clippy and tests;
-7. the performance budgets that are enforced, on an optimized build. Their limits are set for the machines Silt is developed on, with looser ones for a cloud session's and a GitHub Actions runner's, so on another slower one `SILT_BENCH_ENFORCE=0` only reports them, and the end-to-end timing too; a pass made that way isn't recorded;
-8. the Playwright end-to-end tests, two spec files at a time, then the timed one alone.
+7. the performance budgets that are enforced, on an optimized build, and the timed Playwright end-to-end tests (`web.thread`, `web.scroll`, `web.change`) alone against that build. Their limits are set for the machines Silt is developed on, with looser ones for a cloud session's and a GitHub Actions runner's, so on another slower one `SILT_BENCH_ENFORCE=0` only reports them; a pass made that way isn't recorded;
+8. the remaining Playwright end-to-end tests, two spec files at a time.
 
 Format the web UI with `pnpm -C web fmt`. A commit that only reformats goes in `.git-blame-ignore-revs`, which GitHub's blame skips; `git config blame.ignoreRevsFile .git-blame-ignore-revs` makes `git blame` skip it too.
 
 It names each step as it starts, with the time so far, and ends with how long each took. `scripts/gate.sh --quick` runs only steps 1 to 3, the web UI's unit tests and the tests, in a few minutes, for while you iterate.
 
-Commit however you like, maintainers included: a pull request's CI runs the whole gate, its three parts on runners of their own (`scripts/gate.sh --part`), forks' pull requests included (ADR 0130). Running it locally first is up to you ([ADR 0131](adr/0131-the-gate-runs-on-the-pull-request.md)). Messages are Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `perf:`, `chore:`, `build:`, with an optional scope such as `feat(crdt):`), and say what changed rather than which task it was.
+Commit however you like, maintainers included: a pull request's CI runs the whole gate, its four parts (`checks`, `tests`, `perf`, `e2e`) on runners of their own (`scripts/gate.sh --part`), forks' pull requests included (ADR 0130). Running it locally first is up to you ([ADR 0131](adr/0131-the-gate-runs-on-the-pull-request.md)). Messages are Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `perf:`, `chore:`, `build:`, with an optional scope such as `feat(crdt):`), and say what changed rather than which task it was.
 
 People with write access can have Claude work on an issue or pull request from a comment (`.github/workflows/claude.yml`). It runs in GitHub Actions, and what it writes comes from `claude[bot]`. Notes after the command steer it.
 

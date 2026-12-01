@@ -958,7 +958,7 @@ impl Core {
                 .entry(hit.thread.clone())
                 .or_insert_with(|| self.find_thread(&hit.thread).ok().and_then(|thread| self.timeline(thread)));
             if let Some(timeline) = timeline {
-                (hit.turn, hit.before_compaction) = timeline.place(*delta, at, hit.kind == "user");
+                (hit.turn, hit.before_compaction) = timeline.place(*delta, at, silt_proto::view::opens_turn(&hit.kind));
             }
         }
         hits

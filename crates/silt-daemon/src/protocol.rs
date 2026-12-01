@@ -1170,11 +1170,14 @@ pub enum Request {
     /// in.
     AcpAgents,
     /// How much of its plan `agent` has used, with the sign-in it would run
-    /// with in `thread`'s folder, else this machine's (ADR 0095).
+    /// with in `thread`'s folder, else this machine's (ADR 0095). With
+    /// `refresh`, asks the provider anew rather than reusing the cached answer.
     AgentUsage {
         agent: String,
         #[serde(default)]
         thread: Option<String>,
+        #[serde(default)]
+        refresh: bool,
     },
     /// Starts an ACP agent in `thread`, or in a new thread of `clone`
     /// (ADR 0014). Answers with the thread.
@@ -1472,6 +1475,14 @@ pub enum Request {
     /// Evicts files the server has, least recently read first, until the
     /// blobs fit their budget, as the daemon does now and then (ADR 0155).
     Evict,
+    /// How much the blobs take of their budget, for Settings › Storage.
+    Storage,
+    /// Sets the blob budget in `storage.json`, in GiB.
+    SetStorage {
+        blob_budget_gib: f64,
+    },
+    /// What the blobs kept as files are kept for.
+    StorageKept,
     Shutdown,
 }
 
@@ -2081,11 +2092,88 @@ pub struct Compaction {
 /// What eviction gave back, and how much the blobs kept as files take now
 /// of their budget (ADR 0155).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Eviction {
     pub blobs: usize,
     pub bytes: u64,
     pub used: u64,
     pub budget: u64,
+}
+
+/// Settings › Storage (ADR 0155): how much the blobs kept as files take of
+/// their budget, and the last check. Cheap: no delta is read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct StorageView {
+    pub used: u64,
+    pub files: usize,
+    pub budget: u64,
+    /// The budget as `storage.json` says it, in GiB.
+    pub budget_gib: f64,
+    /// The last check since the daemon started, if any.
+    pub checked: Option<StorageCheck>,
+}
+
+/// When eviction last ran, what it freed, and when it next runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct StorageCheck {
+    pub at_ms: i64,
+    pub freed: u64,
+    pub next_ms: Option<i64>,
+}
+
+/// Why a blob kept as a file is kept, as Settings › Storage counts it: each
+/// counts under the first that applies, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum KeptKind {
+    /// Held back for Hand off.
+    Held,
+    /// Refused by a server.
+    Refused,
+    /// Waiting to upload, or for its server's acknowledgement.
+    Pending,
+    /// Named only by families no server keeps.
+    Local,
+    /// A text base, attachment, artifact or the like, read from here.
+    Always,
+    /// Written or read in the last hour, shown now, or awaited by a write.
+    Recent,
+    /// On a server, so eviction may take it.
+    Server,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct KeptPart {
+    pub kind: KeptKind,
+    pub bytes: u64,
+    pub files: usize,
+}
+
+/// A thread whose current files name versions held back for Hand off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HeldThread {
+    pub thread: String,
+    pub title: Option<String>,
+    pub bytes: u64,
+    pub files: usize,
+}
+
+/// What the blobs kept as files are kept for, read on request: it reads
+/// every family's deltas, as eviction does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct StorageKept {
+    /// Only the kinds there are any of, in [`KeptKind`]'s order.
+    pub parts: Vec<KeptPart>,
+    pub held: Vec<HeldThread>,
+    /// Blobs adopted from working files, which aren't counted.
+    pub adopted_files: usize,
+    pub adopted_bytes: u64,
 }
 
 /// A page of a diff's files: `limit` of them from the `offset`th.
@@ -2526,6 +2614,11 @@ pub struct AgentStatus {
     /// What the agent is saying or thinking right now, not recorded yet.
     pub streaming: String,
     pub thinking: String,
+    /// How many entries the thread's history had when those words began:
+    /// their entry comes after these. A page can't tell from its own copy of
+    /// the history, which may already hold them when it hears them.
+    #[serde(default)]
+    pub said_after: Option<usize>,
     pub permissions: Vec<PermissionAsked>,
     /// Questions the agent asked and waits on.
     pub questions: Vec<QuestionAsked>,
@@ -3023,6 +3116,11 @@ pub enum BusEvent {
         tool_use_id: Option<String>,
         #[serde(default)]
         restart: bool,
+        /// What the agent says or thinks: how many entries the history had
+        /// when the words these pieces add to began, as `AgentStatus`'s
+        /// `said_after`.
+        #[serde(default)]
+        after: Option<usize>,
     },
     /// The inbox may have changed.
     Inbox,
@@ -3381,6 +3479,13 @@ mod tests {
             silt_proto::Snooze::decl(&config),
             StartOptions::decl(&config),
             ChatSettings::decl(&config),
+            StorageView::decl(&config),
+            StorageCheck::decl(&config),
+            KeptKind::decl(&config),
+            KeptPart::decl(&config),
+            HeldThread::decl(&config),
+            StorageKept::decl(&config),
+            Eviction::decl(&config),
             WorkspacesView::decl(&config),
             WorkspaceView::decl(&config),
             BackendView::decl(&config),

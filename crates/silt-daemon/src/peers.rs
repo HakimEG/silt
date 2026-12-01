@@ -21,6 +21,9 @@ pub(crate) const MESSAGE_CHARS: usize = 4000;
 
 /// What a prompt asks for, as a peer is told: its first line, clipped.
 pub(crate) fn doing_of(prompt: &str) -> Option<String> {
+    if silt_agents::notice_text(prompt).is_some() {
+        return None;
+    }
     let line = prompt.lines().map(str::trim).find(|line| !line.is_empty())?;
     Some(match line.char_indices().nth(DOING_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),

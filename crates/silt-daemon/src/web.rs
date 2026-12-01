@@ -291,6 +291,9 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/design-system", get(thread_design))
         .route("/api/artifact-settings", get(artifact_settings).put(set_artifact_settings))
         .route("/api/network-settings", get(network_settings).put(set_network_settings))
+        .route("/api/storage", get(storage).put(set_storage))
+        .route("/api/storage/kept", get(storage_kept))
+        .route("/api/storage/evict", post(evict))
         .route("/api/memory", get(memory_overview))
         .route("/api/memory/store", get(memory_of).put(set_memory).delete(forget_memory))
         .route("/api/memory/move", post(move_memory))
@@ -1347,6 +1350,28 @@ async fn set_network_settings(State(web): State<Web>, Json(settings): Json<crate
     ask(&web, Request::SetNetworkSettings { settings }).await
 }
 
+/// The budget asked for in Settings › Storage, in GiB.
+#[derive(Deserialize)]
+struct StorageBudget {
+    blob_budget_gib: f64,
+}
+
+async fn storage(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::Storage).await
+}
+
+async fn set_storage(State(web): State<Web>, Json(budget): Json<StorageBudget>) -> HttpResponse {
+    ask(&web, Request::SetStorage { blob_budget_gib: budget.blob_budget_gib }).await
+}
+
+async fn storage_kept(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::StorageKept).await
+}
+
+async fn evict(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::Evict).await
+}
+
 async fn artifact_settings(State(web): State<Web>) -> HttpResponse {
     ask(&web, Request::ArtifactSettings).await
 }
@@ -1860,10 +1885,12 @@ async fn agents(State(web): State<Web>) -> HttpResponse {
 struct UsageQuery {
     #[serde(default)]
     thread: Option<String>,
+    #[serde(default)]
+    refresh: bool,
 }
 
 async fn agent_usage(State(web): State<Web>, Path(agent): Path<String>, Query(query): Query<UsageQuery>) -> HttpResponse {
-    ask(&web, Request::AgentUsage { agent, thread: query.thread }).await
+    ask(&web, Request::AgentUsage { agent, thread: query.thread, refresh: query.refresh }).await
 }
 
 #[derive(Deserialize)]

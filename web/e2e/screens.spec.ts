@@ -522,6 +522,13 @@ test('Settings › Network, online and offline (ADR 0134)', async ({ page }) => 
   }
 })
 
+test('Settings › Storage (ADR 0155)', async ({ page }) => {
+  await open(page, '/settings/storage')
+  await shoot(page, 'storage', async (shown) => {
+    await expect(shown.getByLabel('budget in GB')).toHaveValue('20')
+  })
+})
+
 test('projects', async ({ page }) => {
   await open(page, '/settings/projects')
   await shoot(page, 'projects', async (shown) => {

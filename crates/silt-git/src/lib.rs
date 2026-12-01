@@ -27,6 +27,7 @@ pub use folder::{folder_git_dir, folders_dir, is_recorded_folder};
 pub use moves::{BadGitState, GitState};
 pub use notes::{BlamedLine, NOTES_REF, changed_lines};
 pub use remote::{is_folder_project, normalize_remote};
+pub use watching::WatchRulesStamp;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {

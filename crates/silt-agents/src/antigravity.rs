@@ -32,7 +32,7 @@ pub fn app_dir(gemini: &Path) -> PathBuf {
 }
 
 /// Whether Antigravity in `gemini` is configured to use a Gemini API key
-/// rather than a personal Google sign-in (`"modelProvider": "gemini"` in
+/// rather than a Google account plan (`"modelProvider": "gemini"` in
 /// `antigravity-cli/settings.json`).
 pub fn uses_api_key(gemini: &Path) -> bool {
     fs::read(app_dir(gemini).join("settings.json"))
@@ -40,18 +40,6 @@ pub fn uses_api_key(gemini: &Path) -> bool {
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| value.get("modelProvider")?.as_str().map(|provider| provider == "gemini"))
         .unwrap_or(false)
-}
-
-/// Whether Antigravity is configured to use a Gemini API key for a run with
-/// `env` (`HOME`/`USERPROFILE` in `env`, else this machine's `~/.gemini`).
-pub fn api_key_configured(env: &std::collections::BTreeMap<String, String>) -> bool {
-    let dir = env
-        .get("HOME")
-        .or_else(|| env.get("USERPROFILE"))
-        .filter(|home| !home.is_empty())
-        .map(|home| PathBuf::from(home).join(".gemini"))
-        .or_else(gemini_dir);
-    dir.is_some_and(|dir| uses_api_key(&dir))
 }
 
 fn transcript_in(app: &Path, id: &str) -> PathBuf {
@@ -261,7 +249,7 @@ impl Reader for AntigravityReader {
                 self.pending.clear();
                 self.stopped = false;
                 read.marks.push(Mark::PromptSubmitted);
-                read.entries.push(Entry::User { text: user_request(&text("content")) });
+                read.entries.push(Entry::user(user_request(&text("content"))));
             }
             "PLANNER_RESPONSE" => {
                 if self.stopped {
@@ -840,16 +828,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let gemini = dir.path().join(".gemini");
         assert!(!uses_api_key(&gemini));
-        let mut env = std::collections::BTreeMap::from([("HOME".to_owned(), dir.path().to_string_lossy().into_owned())]);
-        assert!(!api_key_configured(&env));
         fs::create_dir_all(app_dir(&gemini)).expect("dir");
         fs::write(app_dir(&gemini).join("settings.json"), r#"{"modelProvider":"google"}"#).expect("write");
         assert!(!uses_api_key(&gemini));
         fs::write(app_dir(&gemini).join("settings.json"), r#"{"modelProvider":"gemini"}"#).expect("write");
         assert!(uses_api_key(&gemini));
-        assert!(api_key_configured(&env));
-        env.clear();
-        env.insert("USERPROFILE".to_owned(), dir.path().to_string_lossy().into_owned());
-        assert!(api_key_configured(&env));
     }
 }
