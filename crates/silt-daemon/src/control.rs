@@ -458,6 +458,7 @@ impl Core {
             state: running.agent.state,
             streaming: String::new(),
             thinking: String::new(),
+            said_after: None,
             permissions: running
                 .agent
                 .permissions
