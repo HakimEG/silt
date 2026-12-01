@@ -526,6 +526,7 @@ export function ComposerBox({
   return (
     <div className={cx('flex flex-col', className)}>
       <div
+        data-snow-ground
         onDragOver={dragOver}
         onDragLeave={() => setDragging(false)}
         onDrop={drop}
