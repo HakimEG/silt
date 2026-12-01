@@ -301,7 +301,7 @@ impl GeminiReader {
                         read.entries.push(Entry::Compaction { summary: Some(text) });
                     } else {
                         read.marks.push(Mark::PromptSubmitted);
-                        read.entries.push(Entry::User { text });
+                        read.entries.push(Entry::user(text));
                     }
                 }
                 for (call, text) in responses {

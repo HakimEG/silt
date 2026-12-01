@@ -131,7 +131,7 @@ render_jobs() {
     jobs=$(gh api "repos/$repo/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" --jq '.jobs' 2>/dev/null || echo '[]')
     pick() { jq -c --arg name "$1" 'map(select(.name == $name)) | last // empty' <<<"$jobs"; }
     parts() {
-        # A gate's line, with its three parts under it.
+        # A gate's line, with its four parts under it.
         local label=$1 prefix=$2 found skipped
         found=$(jq -c --arg p "$prefix (" '[.[] | select(.name | startswith($p))]' <<<"$jobs")
         skipped=$(jq -r 'length > 0 and all(.conclusion == "skipped")' <<<"$found")
@@ -141,7 +141,7 @@ render_jobs() {
             printf -- '- ➖ ~~%s~~\n' "$label"
         else
             printf -- '- %s\n' "$label"
-            for part in checks tests perf; do
+            for part in checks tests perf e2e; do
                 job_line "$part" "$(pick "$prefix ($part)")" '  '
             done
         fi
@@ -498,7 +498,7 @@ check_target() {
 }
 
 # One part of the full gate (scripts/gate.sh --part) on `sha` merged with
-# `base_sha`, as one of three jobs at once. A failure leaves what Claude needs
+# `base_sha`, as one of four jobs at once. A failure leaves what Claude needs
 # in $RUNNER_TEMP/gate-failure, and a one-line annotation the status comment
 # shows.
 cmd_gate_part() {
@@ -566,7 +566,7 @@ ci_gated_run() {
     while read -r run url; do
         [ -n "$run" ] || continue
         jobs=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" --jq '.jobs') || continue
-        for part in checks tests perf; do
+        for part in checks tests perf e2e; do
             job=$(jq -c --arg name "Gate ($part)" 'map(select(.name == $name and .conclusion == "success")) | last // empty' <<<"$jobs")
             [ -n "$job" ] || continue 2
             note=$(gh api "repos/$repo/check-runs/$(jq -r .id <<<"$job")/annotations" \

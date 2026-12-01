@@ -341,6 +341,8 @@ pub struct Core {
     /// What each checkout's HEAD files looked like then.
     pub(crate) head_stamps: HashMap<CheckoutId, silt_git::HeadStamp>,
     pub(crate) kept: crate::memory::Kept,
+    /// When eviction last ran and what it freed, since the daemon started.
+    pub(crate) blob_check: crate::memory::BlobCheck,
     /// What the views across families read of those not held (ADR 0116).
     pub(crate) digests: HashMap<FamilyId, crate::digest::Digest>,
     pub(crate) waiting: crate::loading::Waiting,
@@ -828,6 +830,7 @@ impl Core {
             heads: HashMap::new(),
             head_stamps: HashMap::new(),
             kept: crate::memory::Kept::default(),
+            blob_check: Default::default(),
             digests: HashMap::new(),
             waiting: crate::loading::Waiting::default(),
             stale_digests: Vec::new(),
@@ -1472,6 +1475,12 @@ impl Core {
             Request::Ping => Response::ok("pong"),
             Request::Compact => to_response(self.compact().await),
             Request::Evict => to_response(self.evict().await),
+            Request::Storage => return answer_later(reply, Ok(self.storage_view())),
+            Request::SetStorage { blob_budget_gib } => match crate::storage::set_blob_budget(&self.data_dir, blob_budget_gib) {
+                Ok(()) => return answer_later(reply, Ok(self.storage_view())),
+                Err(error) => to_response::<()>(Err(error)),
+            },
+            Request::StorageKept => return answer_later(reply, Ok(self.storage_kept())),
             Request::DaemonBuild => Response::ok(self.daemon_build()),
             Request::RestartWhenIdle { exe } => {
                 self.restart_when_idle = Some(exe);

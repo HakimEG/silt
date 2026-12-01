@@ -74,6 +74,56 @@ async function unfold(page: Page) {
   }
 }
 
+/**
+ * Holds the daemon's events from the agent's first piece of `words` on, but for news of the history, until a history
+ * the page fetched has `words` and `next` after them: the page then hears the words it already has, as a busy browser
+ * can (#446).
+ */
+async function hearLate(page: Page, words: string, next: string) {
+  let fetched = false
+  let held: string[] | null = null
+  let toPage: (message: string) => void = () => undefined
+  const release = () => {
+    for (const message of held ?? []) toPage(message)
+    held = null
+  }
+  await page.routeWebSocket(/\/api\/events/, (socket) => {
+    const daemon = socket.connectToServer()
+    toPage = (message) => socket.send(message)
+    daemon.onMessage((message) => {
+      const event = String(message)
+      if (!fetched && !held && event.includes('"agent_text"') && event.includes(words)) held = []
+      if (held && !event.includes('"event":"thread"')) held.push(event)
+      else socket.send(event)
+    })
+  })
+  page.on('response', async (response) => {
+    if (fetched || !response.url().includes('/history')) return
+    const history = await response.text().catch(() => '')
+    if (history.includes(words) && history.indexOf(next) > history.indexOf(words)) {
+      fetched = true
+      // Once the page has drawn that history.
+      setTimeout(release, 50)
+    }
+  })
+}
+
+/** Counts, each frame from now, the paragraphs that say `words`; `most` answers the most seen at once. */
+async function countEachFrame(page: Page, words: string): Promise<{ most: () => Promise<number> }> {
+  await page.evaluate((said) => {
+    const seen: number[] = []
+    Object.assign(window, { seen })
+    const count = () => {
+      seen.push([...document.querySelectorAll('p')].filter((p) => p.textContent?.includes(said)).length)
+      requestAnimationFrame(count)
+    }
+    requestAnimationFrame(count)
+  }, words)
+  return {
+    most: () => page.evaluate(() => Math.max(0, ...(window as unknown as { seen: number[] }).seen)),
+  }
+}
+
 test('a refused command says why, under its row, and the agent is told', async ({ page }) => {
   const fixture = start()
   await page.goto(fixture.url)
@@ -96,6 +146,8 @@ test('a refused command says why, under its row, and the agent is told', async (
 
 test('the agent asks the person to allow what Auto refused, and goes on once they do', async ({ page }) => {
   const fixture = start()
+  // Silt hands Auto's refusal back as a prompt once the turn ends, right after the reply.
+  await hearLate(page, 'Ran it after all.', "Silt's Auto check refused")
   await page.goto(fixture.url)
   const thread = await startThread(page, fixture, 'Run `git push --force origin fix` and escalate if refused')
   await page.goto(`${new URL(fixture.url).origin}/t/${thread}`)
@@ -111,9 +163,11 @@ test('the agent asks the person to allow what Auto refused, and goes on once the
   await card.scrollIntoViewIfNeeded()
   await picture(page, '8-escalation-phone')
   await page.setViewportSize({ width: 1440, height: 900 })
+  const replies = await countEachFrame(page, 'Ran it after all.')
   await card.getByRole('button', { name: /Allow once/ }).click()
   await expect(page.getByText(/Ran it after all\./)).toBeVisible({ timeout: 30_000 })
   await unfold(page)
+  expect(await replies.most(), 'the reply shows once, though the page heard it after its history had it').toBe(1)
   await expect(page.getByText('allowed by you').first()).toBeVisible()
 })
 

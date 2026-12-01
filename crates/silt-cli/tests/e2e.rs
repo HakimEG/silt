@@ -3115,7 +3115,8 @@ fn a_sandboxed_agent_asks_for_a_folder_and_is_restarted_with_it() {
 
     let ask = format!("Folder {}", lib.display());
     api.ok("POST", &format!("/api/threads/{thread}/agent/prompt"), Some(serde_json::json!({"text": ask})));
-    // Restarted with it, the agent is told what's there and goes on.
+    // Restarted with it, the agent is told what's there, by Silt rather than
+    // as the person, and goes on.
     let told = format!(
         "{} is now in your sandbox, read-only, at that path. You were restarted for this; carry on where you left off.",
         lib.display()
@@ -3127,14 +3128,23 @@ fn a_sandboxed_agent_asks_for_a_folder_and_is_restarted_with_it() {
             .as_array()
             .expect("entries")
             .iter()
-            .map(|entry| entry["text"].as_str().unwrap_or_default().to_owned())
+            .map(|entry| {
+                (entry["kind"].as_str().unwrap_or_default().to_owned(), entry["text"].as_str().unwrap_or_default().to_owned())
+            })
             .collect();
         let idle = api.ok("GET", &format!("/api/threads/{thread}/live"), None)["agent"]["state"] == "idle";
         // The fake can't load its session in a new process, so the note goes with the conversation it's primed with.
-        idle && entries.iter().any(|text| text.starts_with("Done: ") && text.ends_with(&told))
+        idle && entries
+            .iter()
+            .any(|(_, text)| text.starts_with("Done: ") && text.contains(&told) && text.contains("from Silt, not from the user"))
     });
     assert!(restarted, "never restarted with the folder: {entries:?}");
-    assert!(entries.iter().any(|text| text == &format!("Done: {ask}")), "{entries:?}");
+    assert!(
+        entries.iter().any(|(kind, text)| kind == "notice" && text.contains(&told) && text.contains("folder request")),
+        "{entries:?}"
+    );
+    assert!(!entries.iter().any(|(kind, text)| kind == "user" && text.contains(&told)), "not the person's: {entries:?}");
+    assert!(entries.iter().any(|(_, text)| text == &format!("Done: {ask}")), "{entries:?}");
     let sent = api.ok("POST", &format!("/api/threads/{thread}/agent/prompt"), Some(serde_json::json!({"text": look})));
     assert!(sent == "sent" || sent == "queued", "{sent}");
     settled_history(&api, &thread, &format!("Done: {look}: notes.md"));
@@ -3232,14 +3242,16 @@ fn a_terminals_sandboxed_agent_is_restarted_with_the_folder_it_was_granted() {
     let ran = env.run_with(&["claude"], &[("FAKE_FOLDER", &lib.to_string_lossy())]);
     let said = String::from_utf8_lossy(&ran.stderr).into_owned();
     assert!(ran.status.success(), "{said}");
-    assert!(
-        said.contains(&format!("restarting Claude Code in its sandbox: {} is now in your sandbox, read-only", lib.display())),
-        "{said}"
-    );
+    let note = format!("{} is now in your sandbox, read-only", lib.display());
+    assert!(said.contains("restarting Claude Code in its sandbox: ") && said.contains(&note), "{said}");
     assert!(!env.repo.join("folder-not-restarted").exists(), "{said}");
     assert_eq!(fs::read_to_string(env.repo.join("folder-seen")).expect("resumed"), "notes.md", "{said}");
+    // Resumed with Silt's notice, not as if the person had said it.
     let told = fs::read_to_string(env.repo.join("folder-told")).expect("resumed");
-    assert!(told.starts_with(&format!("{} is now in your sandbox, read-only", lib.display())), "told: {told}");
+    assert!(
+        told.starts_with("<silt-notice>") && told.contains("from Silt, not from the user") && told.contains(&note),
+        "told: {told}"
+    );
     assert!(started.elapsed() < std::time::Duration::from_secs(25), "restarted at the turn's end, not after waiting");
 }
 

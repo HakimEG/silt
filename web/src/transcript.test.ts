@@ -66,6 +66,25 @@ test('an agent going on by itself starts a turn of its own, as a prompt does', (
   ])
 })
 
+test("Silt's notice to the agent starts a turn without being the person's prompt", () => {
+  const entries = [
+    entry(0, 'user', 'look in oxidraw'),
+    entry(1, 'assistant', 'Access granted; ending my turn so I restart with it.'),
+    entry(2, 'notice', 'It answers your folder request. /src/oxidraw is now in your sandbox, read-only, at that path.'),
+    entry(3, 'assistant', 'I can read it now.'),
+  ]
+  const rows = rowsOf(entries, [
+    { number: 1, entry: 0, prompt: 'look in oxidraw' },
+    { number: 2, entry: 2, prompt: '' },
+  ])
+  expect(
+    rows.map((row) => row.kind === 'turn' && [row.prompt?.kind, row.turn?.number, row.entries.map((entry) => entry.index)]),
+  ).toEqual([
+    ['user', 1, [1]],
+    ['notice', 2, [3]],
+  ])
+})
+
 const call = (index: number, id: string, kind: string, subject: string): HistoryEntry =>
   ({
     ...entry(index, 'tool_call', `${kind} {}`),

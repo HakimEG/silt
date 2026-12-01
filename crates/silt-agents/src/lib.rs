@@ -31,7 +31,7 @@ pub mod usage;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub use entry::{Entry, Task, TaskKind, TaskStatus};
+pub use entry::{Entry, Task, TaskKind, TaskStatus, notice, notice_text};
 pub use error::AgentError;
 pub use render::{Role, render_transcript, translated_text};
 pub use rewrite::{CheckedSession, RecordedSession, Rewrites, is_safe_id, is_side_file_name};

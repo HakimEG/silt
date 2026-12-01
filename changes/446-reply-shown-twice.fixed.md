@@ -1,0 +1,1 @@
+- An agent's reply no longer shows twice for a moment in the web UI when Silt sends the agent a note as soon as its turn ends, as Auto does once the person allowed a call it refused.

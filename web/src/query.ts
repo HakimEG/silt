@@ -66,6 +66,8 @@ export const keys = {
   // Under `memory`, so a change refreshes the overview's counts too.
   memoryOf: (clone: string | null) => ['memory', clone ?? ''] as const,
   networkSettings: ['network-settings'] as const,
+  storage: ['storage'] as const,
+  storageKept: ['storage', 'kept'] as const,
   themes: ['themes'] as const,
   themeDetail: (id: string) => ['themes', 'detail', id] as const,
   themeCss: ['themes', 'css'] as const,

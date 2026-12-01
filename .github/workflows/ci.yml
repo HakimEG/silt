@@ -1,9 +1,10 @@
-# The gate (scripts/gate.sh) on every pull request, its three parts at once,
+# The gate (scripts/gate.sh) on every pull request, its four parts at once,
 # as `/claude gate` runs them: checks (formatting, licences, lints, clippy,
 # the wasm32 build, the plugins' and web UI's tests), tests (the build and
-# the workspace's tests) and perf (the budgets, held to a runner's limits as
-# ADR 0126 says, and the end-to-end tests). The desktop app and the speech
-# helper are checked locally, as they are by `/claude gate`.
+# the workspace's tests), perf (the budgets, held to a runner's limits as
+# ADR 0126 says, and the timed end-to-end tests) and e2e (the rest of the
+# end-to-end tests). The desktop app and the speech helper are checked
+# locally, as they are by `/claude gate`.
 #
 # A fork's pull request runs here without approval: `pull_request` gives it
 # a read-only token and no secrets, and whatever it caches stays on its own
@@ -36,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, tests, perf]
+        part: [checks, tests, perf, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -60,14 +61,16 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Builds on the larger disk
         run: |
-          if [ -d /mnt ] && [ ! -e target ]; then
-            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target && ln -s /mnt/target target
+          # Bind-mount rather than symlink, so rust-cache's tar archives target/'s contents rather than only the link.
+          if [ -d /mnt ] && ! mountpoint -q target; then
+            sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+            mkdir -p target && sudo mount --bind /mnt/target target
           fi
       - name: Rust
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ci-${{ matrix.part }}
+          key: ci-v2-${{ matrix.part }}
           workspaces: |
             .
             plugins -> ../target/plugins
@@ -83,7 +86,7 @@ jobs:
         with:
           tool: cargo-nextest,cargo-deny
       - name: Playwright's browser
-        if: matrix.part == 'perf'
+        if: matrix.part == 'perf' || matrix.part == 'e2e'
         run: |
           pnpm -C web install --frozen-lockfile
           pnpm -C web exec playwright install --with-deps chromium

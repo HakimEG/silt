@@ -54,6 +54,11 @@ pub enum Entry {
     Woke {
         text: String,
     },
+    /// What Silt itself said to the agent in the user's turn, as when it
+    /// restarted it with other folders: it opens a turn, but nobody typed it.
+    Notice {
+        text: String,
+    },
     /// News of a subagent or a background command the agent started.
     Task(Task),
     /// What the agent showed the person through Silt (ADR 0068).
@@ -67,6 +72,14 @@ pub enum Entry {
 }
 
 impl Entry {
+    /// What a user's turn said: Silt's when it's a [`notice`].
+    pub fn user(text: String) -> Self {
+        match notice_text(&text) {
+            Some(said) => Self::Notice { text: said.to_owned() },
+            None => Self::User { text },
+        }
+    }
+
     /// A record that isn't the JSON its agent writes.
     pub fn unparseable() -> Self {
         Self::Other { kind: "unparseable".into() }
@@ -85,6 +98,7 @@ impl Entry {
             Self::Plan { .. } => "plan",
             Self::Compaction { .. } => "compaction",
             Self::Woke { .. } => "wake",
+            Self::Notice { .. } => "notice",
             Self::Task(_) => "task",
             Self::Artifact(_) => "artifact",
             Self::Auto(_) => "auto",
@@ -95,9 +109,11 @@ impl Entry {
     /// Text worth indexing for search, if any.
     pub fn searchable_text(&self) -> Option<String> {
         match self {
-            Self::User { text } | Self::Assistant { text } | Self::Thinking { text } | Self::ToolResult { text, .. } => {
-                Some(text.clone())
-            }
+            Self::User { text }
+            | Self::Notice { text }
+            | Self::Assistant { text }
+            | Self::Thinking { text }
+            | Self::ToolResult { text, .. } => Some(text.clone()),
             Self::ToolCall { name, input, .. } => Some(call_text(name, input)),
             Self::Plan { steps } => Some(plan_text(steps)),
             Self::Compaction { summary } => summary.clone(),
@@ -112,9 +128,11 @@ impl Entry {
     /// which for a tool's output can be long.
     pub fn into_searchable_text(self) -> Option<String> {
         match self {
-            Self::User { text } | Self::Assistant { text } | Self::Thinking { text } | Self::ToolResult { text, .. } => {
-                Some(text)
-            }
+            Self::User { text }
+            | Self::Notice { text }
+            | Self::Assistant { text }
+            | Self::Thinking { text }
+            | Self::ToolResult { text, .. } => Some(text),
             Self::ToolCall { name, input, .. } => Some(call_text(&name, &input)),
             Self::Plan { steps } => Some(plan_text(&steps)),
             Self::Compaction { summary } | Self::Task(Task { summary, .. }) => summary,
@@ -123,6 +141,23 @@ impl Entry {
             Self::Image { .. } | Self::Usage { .. } | Self::Woke { .. } | Self::Other { .. } => None,
         }
     }
+}
+
+const NOTICE_OPEN: &str = "<silt-notice>";
+const NOTICE_CLOSE: &str = "</silt-notice>";
+const NOTICE_FROM: &str = "This comes from Silt, not from the user.";
+
+/// `text` as Silt says it to an agent in the user's turn, marked so the
+/// agent doesn't take it for the person's words, and so its transcript
+/// reads back as a [`Entry::Notice`] rather than as their prompt.
+pub fn notice(text: &str) -> String {
+    format!("{NOTICE_OPEN}\n{NOTICE_FROM} {}\n{NOTICE_CLOSE}", text.trim())
+}
+
+/// What Silt said, when `said` is a [`notice`] and nothing else.
+pub fn notice_text(said: &str) -> Option<&str> {
+    let body = said.trim().strip_prefix(NOTICE_OPEN)?.strip_suffix(NOTICE_CLOSE)?.trim();
+    Some(body.strip_prefix(NOTICE_FROM).map_or(body, str::trim_start))
 }
 
 /// Work an agent started that runs beside its turn, as one record says it:
