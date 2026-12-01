@@ -760,6 +760,7 @@ mod tests {
             state,
             streaming: String::new(),
             thinking: String::new(),
+            said_after: None,
             permissions: Vec::new(),
             questions: Vec::new(),
             sign_in: None,

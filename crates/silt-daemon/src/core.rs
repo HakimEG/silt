@@ -1635,7 +1635,7 @@ impl Core {
             Request::Pull { thread, cwd } => to_response(self.pull(thread.as_deref(), &cwd).await),
             Request::Revert { thread, cwd, turn } => to_response(self.revert(thread.as_deref(), &cwd, turn).await),
             Request::Unrestorable { thread, cwd, turn } => to_response(self.unrestorable(thread.as_deref(), &cwd, turn)),
-            Request::Record { thread, cwd, path } => to_response(self.record(thread.as_deref(), &cwd, &path).await),
+            Request::Record { thread, cwd, path } => return self.record(thread.as_deref(), &cwd, &path, reply),
             Request::Recording { thread, path } => to_response(self.recording(&thread, &path)),
             Request::StopRecording { thread, path } => to_response(self.stop_recording(&thread, &path)),
             Request::MrCreate { thread, cwd, title, summary } => {
@@ -2176,7 +2176,11 @@ impl Core {
             let relative = relative.to_string_lossy().replace('\\', "/");
             // Before any look at it: Windows holds a look at a file being
             // written up while it scans it.
-            if !relative.is_empty() && (disk::is_internal(&relative) || self.writing.holds_back(checkout_id, &relative)) {
+            if !relative.is_empty()
+                && (disk::is_internal(&relative)
+                    || self.writing.holds_back(checkout_id, &relative)
+                    || self.recording_holds_back(checkout_id, &relative))
+            {
                 continue;
             }
             probes.push(if path.is_dir() {
@@ -2497,20 +2501,11 @@ impl Core {
     /// meanwhile and need another pass. One file that can't be recorded
     /// doesn't keep the rest from being recorded.
     pub(crate) async fn ingest_files(&mut self, checkout_id: CheckoutId, paths: Vec<String>) -> Vec<String> {
-        self.ingest_files_recording(checkout_id, paths, None).await
-    }
-
-    /// [`Self::ingest_files`], reading the file `recording` names whatever
-    /// its size, its reads counted into its progress (ADR 0146).
-    pub(crate) async fn ingest_files_recording(
-        &mut self,
-        checkout_id: CheckoutId,
-        paths: Vec<String>,
-        recording: Option<(&str, std::sync::Arc<disk::Progress>)>,
-    ) -> Vec<String> {
         let mut paths = paths;
-        // Taken in once written, so the write isn't taken for an edit.
+        // Taken in once written, so the write isn't taken for an edit, and
+        // once recorded, so its recording reads it alone.
         self.writing.hold_back(checkout_id, &mut paths);
+        paths.retain(|path| !self.recording_holds_back(checkout_id, path));
         let Ok(limit) = self.checkout_record_limit(checkout_id).await else {
             return Vec::new();
         };
@@ -2534,13 +2529,9 @@ impl Core {
             };
             let unread = matches!(recorded, Some(silt_log::FileView::Unrecorded { .. }));
             let (root, blobs, entry) = (root.clone(), blobs.clone(), entries.get(&path).cloned());
-            let (limit, progress) = match &recording {
-                Some((asked, progress)) if *asked == path => (RecordLimit::from_bytes(u64::MAX), progress.clone()),
-                _ => (limit, std::sync::Arc::default()),
-            };
             move || {
                 let looking = Looking { modes_count, git, unread, limit };
-                let scan = look(&root, &path, entry.as_ref(), looking, &blobs, &progress);
+                let scan = look(&root, &path, entry.as_ref(), looking, &blobs, &disk::Progress::default());
                 (path, entry, scan)
             }
         });
@@ -2585,7 +2576,7 @@ impl Core {
     /// Applies what was read of one file to the family in memory, adding the
     /// deltas to `batch` for [`Self::flush`] to store. `stored` is the text
     /// base already stored as the file was read.
-    async fn stage(
+    pub(crate) async fn stage(
         &mut self,
         checkout_id: CheckoutId,
         path: &str,
@@ -2683,7 +2674,7 @@ impl Core {
 
     /// Stores what `batch` staged, in one transaction, then does what follows
     /// from it. Returns paths that changed again meanwhile.
-    async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
+    pub(crate) async fn flush(&mut self, checkout_id: CheckoutId, batch: &mut Captured) -> Vec<String> {
         let Captured { deltas, actions, paths, touched, again, found, bases, .. } = std::mem::take(batch);
         if paths.is_empty() {
             return again;
@@ -3907,21 +3898,21 @@ fn on_blocking_threads<T: Send + 'static>(
 
 /// What the thread has of a file [`look`] looks at.
 #[derive(Clone, Copy)]
-struct Looking {
+pub(crate) struct Looking {
     /// Whether the checkout's file system keeps the executable bit.
-    modes_count: bool,
+    pub(crate) modes_count: bool,
     /// Git's blob, when the thread has the file as git has it.
-    git: Option<GitOid>,
+    pub(crate) git: Option<GitOid>,
     /// The thread has it unrecorded, over the record limit.
-    unread: bool,
-    limit: RecordLimit,
+    pub(crate) unread: bool,
+    pub(crate) limit: RecordLimit,
 }
 
 /// What capture finds at `path`, on a blocking thread: a file of the same
 /// size and modification time as recorded is unchanged, without reading
 /// it, which a rescan would do for every file. With it, the text base it
 /// stored, if it stored one.
-fn look(
+pub(crate) fn look(
     root: &Path,
     path: &str,
     entry: Option<&DiskEntry>,
@@ -3981,7 +3972,7 @@ const BATCH_BYTES: usize = 32 << 20;
 
 /// What a batch of files read for capture changed, until it's stored.
 #[derive(Default)]
-struct Captured {
+pub(crate) struct Captured {
     deltas: Vec<Delta>,
     actions: Vec<DiskAction>,
     /// The files whose records go with the deltas.

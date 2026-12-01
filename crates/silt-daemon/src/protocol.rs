@@ -2611,6 +2611,11 @@ pub struct AgentStatus {
     /// What the agent is saying or thinking right now, not recorded yet.
     pub streaming: String,
     pub thinking: String,
+    /// How many entries the thread's history had when those words began:
+    /// their entry comes after these. A page can't tell from its own copy of
+    /// the history, which may already hold them when it hears them.
+    #[serde(default)]
+    pub said_after: Option<usize>,
     pub permissions: Vec<PermissionAsked>,
     /// Questions the agent asked and waits on.
     pub questions: Vec<QuestionAsked>,
@@ -3108,6 +3113,11 @@ pub enum BusEvent {
         tool_use_id: Option<String>,
         #[serde(default)]
         restart: bool,
+        /// What the agent says or thinks: how many entries the history had
+        /// when the words these pieces add to began, as `AgentStatus`'s
+        /// `said_after`.
+        #[serde(default)]
+        after: Option<usize>,
     },
     /// The inbox may have changed.
     Inbox,
