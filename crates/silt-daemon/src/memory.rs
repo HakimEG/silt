@@ -475,7 +475,7 @@ impl Core {
             self.threads.values().map(|record| record.family).chain(self.homes.keys().copied()).collect();
         let servered: HashMap<FamilyId, bool> =
             families.into_iter().map(|family| (family, self.remote_of(family).is_some())).collect();
-        let servered_otherwise = self.remotes.first().is_some();
+        let servered_otherwise = !self.remotes.is_empty();
         async move {
             let kept = kept_kinds(&store, evicting, |family| servered.get(family).copied().unwrap_or(servered_otherwise)).await?;
             let mut threads: HashMap<ThreadId, (u64, usize)> = HashMap::new();
