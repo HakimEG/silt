@@ -450,6 +450,12 @@ pub struct Core {
     /// race rule: read as listed, it's the thread's base; changed since,
     /// it's an edit.
     pub(crate) as_listed: HashMap<CheckoutId, HashMap<String, Option<silt_os::FileStat>>>,
+    /// What each checkout's current scan took in (#221).
+    pub(crate) large_scans: HashMap<CheckoutId, crate::large_scan::Tally>,
+    /// The directories each project is meant to record, which never warn,
+    /// loaded from the store when first asked.
+    pub(crate) large_scan_dismissed: Option<HashMap<String, HashSet<String>>>,
+    pub(crate) large_scan_limits: crate::large_scan::Limits,
 }
 
 /// Pulled deltas whose search rows are written in one turn of the daemon.
@@ -880,6 +886,9 @@ impl Core {
             listed_unchanged: None,
             first_captures: HashMap::new(),
             as_listed: HashMap::new(),
+            large_scans: HashMap::new(),
+            large_scan_dismissed: None,
+            large_scan_limits: crate::large_scan::Limits::from_env(),
         };
         for thread in core.store.threads().await? {
             core.threads.insert(thread.id, thread);
@@ -1481,6 +1490,10 @@ impl Core {
                 Err(error) => to_response::<()>(Err(error)),
             },
             Request::StorageKept => return answer_later(reply, Ok(self.storage_kept())),
+            Request::LargeScans => to_response(self.large_scans_view().await),
+            Request::IgnoreLargeScan { thread, dir, place } => to_response(self.ignore_large_scan(&thread, &dir, place).await),
+            Request::DismissLargeScan { repo, dir } => to_response(self.dismiss_large_scan(&repo, dir.as_deref()).await),
+            Request::WarnAgain { repo, dir } => to_response(self.warn_again(&repo, &dir).await),
             Request::DaemonBuild => Response::ok(self.daemon_build()),
             Request::RestartWhenIdle { exe } => {
                 self.restart_when_idle = Some(exe);
@@ -2228,6 +2241,7 @@ impl Core {
         // file in turn. Only a match is trusted, to leave a file out.
         let mut recorded = Recorded::new(entries);
         let mut unsettled = HashSet::new();
+        let mut new_sizes: HashMap<String, u64> = HashMap::new();
         let maybe_changed = |file: &ListedFile| {
             if newly_under.contains(file.path.as_str()) {
                 return true;
@@ -2246,6 +2260,10 @@ impl Core {
                         unsettled.insert(file.path.clone());
                     }
                     recent
+                }
+                (None, Some(stat)) => {
+                    new_sizes.insert(file.path.clone(), stat.size);
+                    true
                 }
                 _ => true,
             }
@@ -2266,6 +2284,7 @@ impl Core {
         for path in self.ingest_renames(checkout_id, &worklist, &listed).await? {
             worklist.retain(|candidate| *candidate != path);
         }
+        self.tally_scan(checkout_id, &worklist, &new_sizes).await?;
         Ok(Planned { worklist, ignores_changed, unsettled })
     }
 

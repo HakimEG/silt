@@ -82,6 +82,7 @@ impl Request {
             | Self::ArtifactSettings { .. }
             | Self::NetworkSettings { .. }
             | Self::Storage
+            | Self::LargeScans
             | Self::StorageKept
             | Self::Memory
             | Self::MemoryOf { .. }
@@ -294,6 +295,9 @@ impl Request {
             | Self::Compact { .. }
             | Self::Evict { .. }
             | Self::SetStorage { .. }
+            | Self::IgnoreLargeScan { .. }
+            | Self::DismissLargeScan { .. }
+            | Self::WarnAgain { .. }
             | Self::Shutdown { .. }
             | Self::LanStatus { .. }
             | Self::LanTurn { .. }

@@ -2305,6 +2305,46 @@ budget_gib: number,
  */
 checked: StorageCheck | null, };
 
+export type IgnorePlace = "gitignore" | "exclude";
+
+export type LargeScan = { 
+/**
+ * The project.
+ */
+repo: string, thread: string, files: number, 
+/**
+ * Bytes of the new files small enough to be copied or merged as text.
+ */
+bytes: number, 
+/**
+ * The directory most of them came from, when one holds most.
+ */
+dir: string | null, dir_files: number, dir_bytes: number, 
+/**
+ * The checkout is a folder without git (ADR 0147), so only Silt's
+ * exclude file for it can ignore.
+ */
+folder: boolean, };
+
+export type RecordedDir = { repo: string, dir: string, };
+
+export type LargeScans = { scans: Array<LargeScan>, dismissed: Array<RecordedDir>, };
+
+export type LargeScanIgnored = { 
+/**
+ * The rule written, as `/web/node_modules/`.
+ */
+rule: string, 
+/**
+ * The file it went in, as the person knows it: `.gitignore`,
+ * `.git/info/exclude`, or none for a folder's own excludes.
+ */
+file: string | null, 
+/**
+ * The files taken out of the thread.
+ */
+files: number, };
+
 export type StorageCheck = { at_ms: number, freed: number, next_ms: number | null, };
 
 export type KeptKind = "held" | "refused" | "pending" | "local" | "always" | "recent" | "server";

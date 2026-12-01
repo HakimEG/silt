@@ -14,6 +14,7 @@ import { ImportOffer } from './ImportOffer'
 import { Mock } from './Mock'
 import { Page } from './Page'
 import { ProjectRecordLimit, ProjectsRecordLimitNote } from './RecordLimit'
+import { ProjectLargeScan } from './LargeScan'
 import { WorkspaceBadge } from './WorkspaceSwitcher'
 
 /** Where a clone of `project` might go: next to this machine's other clones. */
@@ -638,6 +639,7 @@ export function Projects() {
                       />
                     )}
                   </div>
+                  {!hosted() && <ProjectLargeScan repo={project.repo} />}
                   {open ? (
                     <div className="mt-1 md:pl-5">
                       <ProjectDefaults project={project} />

@@ -1901,6 +1901,28 @@ impl Store {
             .collect()
     }
 
+    /// The directories each project is meant to record, by project, which a
+    /// large scan never warns about (#221).
+    pub async fn large_scan_dismissals(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let rows =
+            sqlx::query!("SELECT project, dir FROM large_scan_dismissals ORDER BY project, dir").fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|row| (row.project, row.dir)).collect())
+    }
+
+    /// Notes that `project` is meant to record `dir`.
+    pub async fn dismiss_large_scan(&self, project: &str, dir: &str) -> Result<(), StoreError> {
+        sqlx::query!("INSERT OR IGNORE INTO large_scan_dismissals (project, dir) VALUES (?, ?)", project, dir)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Lets a large scan of `project` warn about `dir` again.
+    pub async fn undismiss_large_scan(&self, project: &str, dir: &str) -> Result<(), StoreError> {
+        sqlx::query!("DELETE FROM large_scan_dismissals WHERE project = ? AND dir = ?", project, dir).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Forgets the writes waiting for blob `blob`, now here.
     pub async fn unpark_writes(&self, blob: BlobHash) -> Result<(), StoreError> {
         let blob = blob.0.as_slice();

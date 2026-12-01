@@ -39,6 +39,7 @@ mod homes;
 mod import;
 mod judges;
 pub mod lan;
+mod large_scan;
 mod large_writes;
 mod lifecycle;
 mod live;

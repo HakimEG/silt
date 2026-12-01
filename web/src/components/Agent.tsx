@@ -43,6 +43,7 @@ import { ATTACH, useAttachments } from '../attachments'
 import { AttachedFiles } from './Attachments'
 import { ChipSelect } from './ChipSelect'
 import { ComposerBox, RoundButton } from './Composer'
+import { LargeScanCard } from './LargeScan'
 import { Markdown, StreamingMarkdown } from './Markdown'
 import { PromptQueue } from './Queue'
 import { dropSending } from '../sending'
@@ -1111,6 +1112,7 @@ export function AgentDock({
 
   return (
     <section aria-label="agent at work" className="flex flex-col gap-2">
+      <LargeScanCard thread={thread} />
       <ComposerBox
         id={`draft-${thread}`}
         label="draft"

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO large_scan_dismissals (project, dir) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c57efcc890a3923a15c0c25114ea304f2831e5ae32a9f81c955ae5ac99d3f6ca"
+}

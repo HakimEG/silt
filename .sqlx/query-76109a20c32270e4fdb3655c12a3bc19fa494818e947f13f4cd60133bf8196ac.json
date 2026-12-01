@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM large_scan_dismissals WHERE project = ? AND dir = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "76109a20c32270e4fdb3655c12a3bc19fa494818e947f13f4cd60133bf8196ac"
+}

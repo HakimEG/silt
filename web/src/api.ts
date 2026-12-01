@@ -110,6 +110,9 @@ import type {
   StorageView,
   StorageKept,
   Eviction,
+  LargeScans,
+  LargeScanIgnored,
+  IgnorePlace,
 } from './api.generated'
 
 /** Who views a thread's pages: their id in page data, their level, and the names of the people the thread knows. */
@@ -671,6 +674,13 @@ export const api = {
   setStorageBudget: (gib: number) => request<StorageView>('PUT', '/api/storage', { blob_budget_gib: gib }),
   storageKept: () => request<StorageKept>('GET', '/api/storage/kept'),
   evict: () => request<Eviction>('POST', '/api/storage/evict'),
+  /** Scans that took in so much that a directory most likely isn't ignored yet, and what projects are meant to record (#221). */
+  largeScans: () => request<LargeScans>('GET', '/api/large-scans'),
+  ignoreLargeScan: (thread: string, dir: string, place: IgnorePlace) =>
+    request<LargeScanIgnored>('POST', '/api/large-scans/ignore', { thread, dir, place }),
+  /** With `dir`, the project is meant to record it and isn't warned about it again; without, hides the warning. */
+  dismissLargeScan: (repo: string, dir: string | null) => request<null>('POST', '/api/large-scans/dismiss', { repo, dir }),
+  warnAgain: (repo: string, dir: string) => request<null>('POST', '/api/large-scans/warn-again', { repo, dir }),
   artifactSettings: () => request<ArtifactSettings>('GET', '/api/artifact-settings'),
   setArtifactSettings: (settings: ArtifactSettings) => request<string>('PUT', '/api/artifact-settings', settings),
   projectDesignSystems: () => request<Record<string, string>>('GET', '/api/projects/design-systems'),
