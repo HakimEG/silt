@@ -111,7 +111,7 @@ The server keeps every version it received (#336 adds retention). So "not kept" 
 | Import (`import.rs`) | unchanged: git's files stay `GitText` | — | — |
 | Writing checkouts (`reconcile`, `current_content`, `perform_action`, resume's `materialize`) | written from the base | not written, no entry | left as on disk, shown as not kept |
 | Revert (`revert.rs`) | written from the base | can't be restored | can't be restored |
-| Fork from a turn (`write_turn_files`) | written from the base | left as now | left as now |
+| Fork from a turn (`fork`, `bring_unread`) | written from the base | copied from the source's checkout here when the same version, unchanged on disk since; else named, and left out | left as now |
 | Permalinks (`file_for_link`) | the text | "Not recorded: 76 GB, over the record limit" | "Not kept: it changed on desktop before it was uploaded" |
 | Diffs (`diff_against_git`, `changes_in`) | text | a whole-file change, marked unrecorded, with sizes | a whole-file change, marked binary |
 | Merge-request conflicts (`forks.rs` `conflicts`) | lines, as text | both sides replacing it is a conflict, as for binaries (#329) | the same |

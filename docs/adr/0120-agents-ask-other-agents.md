@@ -2,6 +2,8 @@
 
 - Status: accepted
 - Date: 2026-11-24
+- Amended by: [ADR 0156](0156-no-automated-antigravity-on-personal-sign-ins.md): Antigravity was temporarily excluded by default unless configured with a Gemini API key or explicitly opted in
+- Amended by: [ADR 0157](0157-re-enable-antigravity-asks-usage-and-auto-judge.md): Antigravity is allowed in `silt_ask` by default again following Google's December 1, 2026 update to the [Antigravity Additional Terms](https://antigravity.google/terms/)
 - Builds on: [ADR 0010](0010-forks-pulls-and-merge-requests.md) (forks and pulls), [ADR 0051](0051-subagents-and-background-tasks.md) (subagent cards), [ADR 0089](0089-a-checkout-per-thread-in-a-shared-clone.md) (a checkout per thread), [ADR 0090](0090-agents-aware-of-each-other.md) (agents message each other), [ADR 0114](0114-one-set-of-permissions-and-agents-by-their-marks.md) (one set of presets)
 
 ## Context

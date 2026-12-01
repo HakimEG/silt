@@ -78,7 +78,15 @@ pub enum Body {
 /// or a path Silt never writes.
 pub fn is_internal(path: &str) -> bool {
     let first = path.split('/').next().unwrap_or(path);
-    first == ".silt" || !silt_checkout::is_writable(path)
+    first == ".silt" || is_temporary(path) || !silt_checkout::is_writable(path)
+}
+
+/// Whether `path` is a write's new content before it takes its file's
+/// place ([`temporary`]): a large one is there while the core goes on, and
+/// must not be taken for a file of the thread.
+fn is_temporary(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.starts_with('.') && name.ends_with(TEMPORARY)
 }
 
 /// The full path of `path` in the checkout at `root`, refusing paths Silt
@@ -180,6 +188,51 @@ pub fn scan(
     limit: RecordLimit,
     blobs: &BlobStore,
 ) -> io::Result<Scan> {
+    scan_with(root, path, known, git, limit, blobs, &Progress::default())
+}
+
+/// How much of a file [`scan_with`] has read, and whether to stop reading
+/// it, for a file recorded on request (ADR 0146).
+#[derive(Debug, Default)]
+pub struct Progress {
+    pub read: std::sync::atomic::AtomicU64,
+    pub stop: std::sync::atomic::AtomicBool,
+}
+
+impl Progress {
+    pub fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// A file read with its reads counted into a [`Progress`], failing once
+/// it's told to stop.
+struct Progressing<'a, R = fs::File> {
+    file: &'a mut R,
+    progress: &'a Progress,
+}
+
+impl<R: io::Read> io::Read for Progressing<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.progress.stopped() {
+            return Err(io::Error::other("stopped"));
+        }
+        let read = self.file.read(buffer)?;
+        self.progress.read.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(read)
+    }
+}
+
+/// [`scan`], counting what it reads into `progress`.
+pub fn scan_with(
+    root: &Path,
+    path: &str,
+    known: Option<BlobHash>,
+    git: Option<GitOid>,
+    limit: RecordLimit,
+    blobs: &BlobStore,
+    progress: &Progress,
+) -> io::Result<Scan> {
     use std::io::{Read as _, Seek as _};
     let observed_ns = now_ns();
     let Some((full, metadata)) = regular(root, path)? else {
@@ -198,7 +251,7 @@ pub fn scan(
     // As read, not as stat'ed: the file may have changed size since.
     let limit = TEXT_LIMIT as u64 + 1;
     let mut head = Vec::with_capacity(usize::try_from(metadata.len().min(limit)).unwrap_or(TEXT_LIMIT));
-    io::Read::by_ref(&mut file).take(limit).read_to_end(&mut head)?;
+    Progressing { file: &mut file, progress }.take(limit).read_to_end(&mut head)?;
     let stat = silt_os::FileStat::of(&metadata);
     let found = |hash, size, body| Scan::Found(Scanned { hash, size, mtime_ns, executable, body, stat, observed_ns });
     if head.len() <= TEXT_LIMIT {
@@ -236,7 +289,7 @@ pub fn scan(
         drop(head);
         let mut block = vec![0; 1 << 20];
         loop {
-            match file.read(&mut block) {
+            match (Progressing { file: &mut file, progress }).read(&mut block) {
                 Ok(0) => break,
                 Ok(read) => feed(&block[..read]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -253,22 +306,59 @@ pub fn scan(
             return Ok(found(hash, size, Body::Git(git)));
         }
         file.rewind()?;
-        let (hash, size) = store_found(blobs, &full, file, &[])?;
+        let (hash, size) = store_found(blobs, &full, &metadata, file, &[], Some((hash, size)), progress)?;
         return Ok(found(hash, size, Body::Stored));
     }
-    let (hash, size) = store_found(blobs, &full, file, &head)?;
+    let (hash, size) = store_found(blobs, &full, &metadata, file, &head, None, progress)?;
     Ok(found(hash, size, Body::Stored))
 }
 
-/// Stores a found file: a clone of it where it and the store share a volume
-/// that clones, else a copy of the `head` read already and the rest of
-/// `file` (ADR 0146). Adopting a large file on a volume without clones goes
-/// between the two.
-fn store_found(blobs: &BlobStore, full: &Path, file: fs::File, head: &[u8]) -> io::Result<(BlobHash, u64)> {
+/// Stores a found file, `metadata` as it was opened (ADR 0146): a clone of
+/// it where it and the store share a volume that clones; else, over
+/// [`silt_proto::BLOB_CHUNK`], adopted, held by reference to it after one
+/// hash, `hashed` when it was hashed already; else a copy of the `head` read
+/// already and the rest of `file`. What it reads is counted into `progress`.
+fn store_found(
+    blobs: &BlobStore,
+    full: &Path,
+    metadata: &fs::Metadata,
+    mut file: fs::File,
+    head: &[u8],
+    hashed: Option<(BlobHash, u64)>,
+    progress: &Progress,
+) -> io::Result<(BlobHash, u64)> {
+    use std::io::Seek as _;
+    // A pass that reads it again: the count is of that pass.
+    let again = || progress.read.store(0, std::sync::atomic::Ordering::Relaxed);
     if let Some(cloned) = blobs.put_clone(&file, full, None)? {
+        // Cloned whole, without reading it here.
+        progress.read.store(cloned.1, std::sync::atomic::Ordering::Relaxed);
         return Ok(cloned);
     }
-    blobs.put_reader(io::Read::chain(head, file))
+    if metadata.len() <= silt_proto::BLOB_CHUNK || !blobs.adopts() {
+        if hashed.is_some() {
+            again();
+        }
+        return blobs.put_reader(io::Read::chain(head, Progressing { file: &mut file, progress }));
+    }
+    let (hash, size) = match hashed {
+        Some(hashed) => hashed,
+        None => {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(head);
+            hasher.update_reader(Progressing { file: &mut file, progress })?;
+            (BlobHash(*hasher.finalize().as_bytes()), hasher.count())
+        }
+    };
+    let (before, after) = (silt_os::FileStat::of(metadata), silt_os::FileStat::of(&file.metadata()?));
+    let unchanged = size == before.size && (after.size, after.mtime_ns, after.ino) == (before.size, before.mtime_ns, before.ino);
+    if unchanged && blobs.adopt(hash, full, &before)? {
+        return Ok((hash, size));
+    }
+    // Changed as it was hashed, or not adoptable: copied as it is now.
+    file.rewind()?;
+    again();
+    blobs.put_reader(Progressing { file: &mut file, progress })
 }
 
 /// A regular file's hash and size, read a block at a time; `None` as for
@@ -316,6 +406,57 @@ fn regular(root: &Path, path: &str) -> io::Result<Option<(PathBuf, fs::Metadata)
     }
 }
 
+/// Copies the file at `from` in the checkout at `from_root` to `to` in the
+/// one at `to_root`, as a new file: a copy-on-write clone where the volume
+/// can, else a copy, unread otherwise (ADR 0146). Only while `from` still
+/// has the stat `expect` (size and modification time), and only where `to`
+/// has no file. Returns the new file's size and modification time, or
+/// `None` when it left things as they are.
+pub fn copy_unread(from_root: &Path, from: &str, expect: (u64, i64), to_root: &Path, to: &str) -> io::Result<Option<(u64, i64)>> {
+    let Some((source, metadata)) = regular(from_root, from)? else {
+        return Ok(None);
+    };
+    if (metadata.len(), mtime_ns(&metadata)) != expect || regular(to_root, to)?.is_some() {
+        return Ok(None);
+    }
+    let full = inside(to_root, to, true)?;
+    let dir = full.parent().unwrap_or(to_root);
+    let temporary = Temporary::Core.of(&full);
+    let _ = fs::remove_file(&temporary);
+    let mut file = fs::File::open(&source)?;
+    let copied = (|| {
+        if silt_os::clone_file(&file, &temporary).is_err() {
+            io::copy(&mut file, &mut fs::File::create_new(&temporary)?)?;
+        }
+        let copy = fs::File::options().write(true).open(&temporary)?;
+        #[cfg(unix)]
+        copy.set_permissions(metadata.permissions())?;
+        copy.sync_all()?;
+        // Changed while it was copied: the copy isn't the version asked for.
+        let now = fs::metadata(&source)?;
+        if (now.len(), mtime_ns(&now)) != expect || regular(to_root, to)?.is_some() {
+            return Ok(false);
+        }
+        fs::rename(&temporary, &full)?;
+        silt_os::sync_dir(dir)?;
+        Ok(true)
+    })();
+    match copied {
+        Ok(true) => {
+            let written = fs::metadata(&full)?;
+            Ok(Some((written.len(), mtime_ns(&written))))
+        }
+        Ok(false) => {
+            let _ = fs::remove_file(&temporary);
+            Ok(None)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            Err(error)
+        }
+    }
+}
+
 /// What [`replace`] wrote: its hash and metadata, the bytes not kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hashed {
@@ -347,7 +488,7 @@ pub fn replace(
     executable: bool,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
 ) -> io::Result<Option<Hashed>> {
-    replace_with(root, path, |temporary| copy_into(temporary, source), executable, unchanged)
+    replace_with(root, path, Temporary::Core, |temporary| copy_into(temporary, source), executable, unchanged)
 }
 
 /// [`replace`] with blob `hash`: a copy-on-write clone of it where the
@@ -359,6 +500,7 @@ pub fn replace_from_blob(
     blobs: &BlobStore,
     hash: BlobHash,
     executable: bool,
+    writing: Temporary<'_>,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
 ) -> io::Result<Option<Hashed>> {
     let fill = |temporary: &Path| {
@@ -372,11 +514,18 @@ pub fn replace_from_blob(
             // hash without reading it all back.
             let file = fs::File::options().write(true).open(temporary)?;
             let size = file.metadata()?.len();
+            if let Temporary::OffCore(progress) = writing {
+                progress.read.store(size, std::sync::atomic::Ordering::Relaxed);
+            }
             return Ok((file, hash, size));
         }
-        copy_into(temporary, &mut blobs.open(hash)?)
+        let mut blob = blobs.open(hash)?;
+        match writing {
+            Temporary::Core => copy_into(temporary, &mut blob),
+            Temporary::OffCore(progress) => copy_into(temporary, &mut Progressing { file: &mut blob, progress }),
+        }
     };
-    replace_with(root, path, fill, executable, unchanged)
+    replace_with(root, path, writing, fill, executable, unchanged)
 }
 
 /// Copies `source` into a new file at `temporary`, hashing it as it goes.
@@ -392,14 +541,14 @@ fn copy_into(temporary: &Path, source: &mut dyn io::Read) -> io::Result<(fs::Fil
 fn replace_with(
     root: &Path,
     path: &str,
+    temporary: Temporary<'_>,
     fill: impl FnOnce(&Path) -> io::Result<(fs::File, BlobHash, u64)>,
     executable: bool,
     unchanged: impl FnOnce(Option<BlobHash>) -> bool,
 ) -> io::Result<Option<Hashed>> {
     let full = inside(root, path, true)?;
     let dir = full.parent().unwrap_or(root);
-    let file_name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let temporary = dir.join(format!(".{file_name}.silt-tmp"));
+    let temporary = temporary.of(&full);
     let (file, written, size) = match fill(&temporary) {
         Ok(filled) => filled,
         Err(error) => {
@@ -439,6 +588,28 @@ fn replace_with(
     let metadata = fs::metadata(&full)?;
     Ok(Some(Hashed { hash: written, size, mtime_ns: mtime_ns(&metadata), executable }))
 }
+
+/// Which temporary file a write fills: the core's writes take turns, while
+/// one off the core needs its own, as the core may write the same file
+/// meanwhile, as a revert does. One off the core counts what it copies
+/// into its [`Progress`], which can stop it.
+#[derive(Debug, Clone, Copy)]
+pub enum Temporary<'a> {
+    Core,
+    OffCore(&'a Progress),
+}
+
+impl Temporary<'_> {
+    pub fn of(self, full: &Path) -> PathBuf {
+        let file_name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        match self {
+            Self::Core => full.with_file_name(format!(".{file_name}{TEMPORARY}")),
+            Self::OffCore(_) => full.with_file_name(format!(".{file_name}.off-core{TEMPORARY}")),
+        }
+    }
+}
+
+const TEMPORARY: &str = ".silt-tmp";
 
 /// Writes to a file and hashes what it wrote.
 struct Tee<'a> {
@@ -626,6 +797,69 @@ mod tests {
     /// temporary folder itself, which clones only on some file systems (APFS
     /// on macOS, not ext4 or tmpfs), and tmpfs where there is one, another
     /// volume, so never cloned.
+    #[test]
+    fn an_unread_file_is_copied_only_while_it_is_as_recorded_and_never_over_another() {
+        let (from, to) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+        fs::create_dir(from.path().join("data")).expect("mkdir");
+        fs::write(from.path().join("data/levels.pak"), noise(4096)).expect("writes");
+        let (size, mtime, _) = stat(from.path(), "data/levels.pak").expect("stats").expect("a file");
+        let stale = copy_unread(from.path(), "data/levels.pak", (size, mtime - 1), to.path(), "data/levels.pak");
+        assert_eq!(stale.expect("no error"), None, "changed since recorded");
+        let copied = copy_unread(from.path(), "data/levels.pak", (size, mtime), to.path(), "data/levels.pak").expect("copies");
+        assert_eq!(copied.map(|(size, _)| size), Some(4096));
+        assert_eq!(fs::read(to.path().join("data/levels.pak")).expect("reads"), noise(4096));
+        fs::write(to.path().join("data/levels.pak"), b"its own").expect("writes");
+        let again = copy_unread(from.path(), "data/levels.pak", (size, mtime), to.path(), "data/levels.pak");
+        assert_eq!(again.expect("no error"), None);
+        assert_eq!(fs::read(to.path().join("data/levels.pak")).expect("reads"), b"its own", "left as it was");
+        assert!(copy_unread(from.path(), "data/levels.pak", (size, mtime), to.path(), ".git/levels.pak").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_scan_counts_what_it_reads_and_stops_when_told() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = silt_store::Store::open(data.path()).await.expect("opens");
+        let folder = tempfile::tempdir().expect("temp dir");
+        let bytes = noise(TEXT_LIMIT + 4096);
+        fs::write(folder.path().join("big.bin"), &bytes).expect("writes");
+        let progress = Progress::default();
+        let read = |progress: &Progress| {
+            scan_with(folder.path(), "big.bin", Some(BlobStore::hash(b"x")), None, RecordLimit::DEFAULT, store.blobs(), progress)
+        };
+        assert!(matches!(read(&progress).expect("scans"), Scan::Found(_)));
+        assert_eq!(progress.read.load(std::sync::atomic::Ordering::Relaxed), bytes.len() as u64);
+        let stopped = Progress::default();
+        stopped.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(read(&stopped).is_err(), "nothing is read once stopped");
+    }
+
+    #[tokio::test]
+    async fn recording_a_file_that_is_adopted_counts_its_one_read_and_stops_when_told() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = silt_store::Store::open(data.path()).await.expect("opens");
+        let blobs = store.blobs().clone();
+        let bytes = noise(silt_proto::BLOB_CHUNK as usize + 4096);
+        for folder in checkout_folders() {
+            if silt_os::clones_between(folder.path(), data.path()) {
+                continue;
+            }
+            fs::write(folder.path().join("level.pak"), &bytes).expect("writes");
+            let unlimited = RecordLimit::from_bytes(u64::MAX);
+            let stopped = Progress::default();
+            stopped.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(scan_with(folder.path(), "level.pak", None, None, unlimited, &blobs, &stopped).is_err());
+            assert!(!blobs.is_adopted(BlobStore::hash(&bytes)), "nothing is kept once stopped");
+            let progress = Progress::default();
+            let Scan::Found(found) =
+                scan_with(folder.path(), "level.pak", None, None, unlimited, &blobs, &progress).expect("scans")
+            else {
+                panic!("found")
+            };
+            assert!(blobs.is_adopted(found.hash));
+            assert_eq!(progress.read.load(std::sync::atomic::Ordering::Relaxed), bytes.len() as u64, "read once, whole");
+        }
+    }
+
     fn checkout_folders() -> Vec<tempfile::TempDir> {
         let mut folders = vec![tempfile::tempdir().expect("temp dir")];
         if Path::new("/dev/shm").is_dir() {
@@ -649,7 +883,7 @@ mod tests {
             };
             assert_eq!((found.hash, found.body), (BlobStore::hash(&bytes), Body::Stored));
             assert_eq!(blobs.read(found.hash).expect("stored"), bytes);
-            let written = replace_from_blob(folder.path(), "copy.bin", &blobs, found.hash, false, |_| true)
+            let written = replace_from_blob(folder.path(), "copy.bin", &blobs, found.hash, false, Temporary::Core, |_| true)
                 .expect("writes")
                 .expect("an unconditional write happens");
             assert_eq!((written.hash, written.size), (found.hash, bytes.len() as u64));
@@ -658,6 +892,76 @@ mod tests {
             assert_eq!(blobs.clone_to(found.hash, &into).expect("tries"), cloned, "cloned only where the volume clones");
             assert_eq!(into.exists(), cloned);
         }
+    }
+
+    /// Files under `dir`, in its subfolders too.
+    /// The blobs' files under `dir`, past the notes of what's held back and
+    /// what wasn't kept.
+    fn files_in(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| ![".held", ".not-kept"].contains(&entry.file_name().to_string_lossy().as_ref()))
+            .map(|entry| if entry.path().is_dir() { files_in(&entry.path()) } else { 1 })
+            .sum()
+    }
+
+    #[tokio::test]
+    async fn a_large_binary_is_adopted_where_the_volume_does_not_clone() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = silt_store::Store::open(data.path()).await.expect("opens");
+        let blobs = store.blobs().clone();
+        let bytes = noise(silt_proto::BLOB_CHUNK as usize + 4096);
+        for folder in checkout_folders() {
+            if silt_os::clones_between(folder.path(), data.path()) {
+                continue;
+            }
+            fs::write(folder.path().join("level.pak"), &bytes).expect("writes");
+            let other = BlobStore::hash(b"what it was before");
+            for known in [None, Some(other)] {
+                let Scan::Found(found) =
+                    scan(folder.path(), "level.pak", known, None, RecordLimit::DEFAULT, &blobs).expect("scans")
+                else {
+                    panic!("found")
+                };
+                assert_eq!((found.hash, found.body), (BlobStore::hash(&bytes), Body::Stored));
+                assert_eq!(files_in(&data.path().join("blobs")), 0, "recorded with no bytes in blobs/");
+                assert!(blobs.is_adopted(found.hash));
+            }
+            let hash = BlobStore::hash(&bytes);
+            assert_eq!(blobs.read(hash).expect("read from the working file"), bytes);
+            let written = replace_from_blob(folder.path(), "copy.pak", &blobs, hash, false, Temporary::Core, |_| true)
+                .expect("writes")
+                .expect("an unconditional write happens");
+            assert_eq!(written.hash, hash);
+            assert_eq!(fs::read(folder.path().join("copy.pak")).expect("reads"), bytes);
+
+            // Changed in place: the blob's bytes are gone from here.
+            let mut file = fs::File::options().write(true).open(folder.path().join("level.pak")).expect("opens");
+            io::Write::write_all(&mut file, b"patched").expect("writes");
+            drop(file);
+            let error = blobs.read(hash).expect_err("not kept");
+            assert_eq!(silt_store::not_kept(&error), Some(hash));
+            assert!(!blobs.contains(hash) && blobs.adopted(hash).expect("rows").is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_binary_up_to_a_chunk_is_still_copied() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = silt_store::Store::open(data.path()).await.expect("opens");
+        let blobs = store.blobs().clone();
+        let bytes = noise(silt_proto::BLOB_CHUNK as usize);
+        let folder = tempfile::tempdir().expect("temp dir");
+        fs::write(folder.path().join("small.pak"), &bytes).expect("writes");
+        let Scan::Found(found) = scan(folder.path(), "small.pak", None, None, RecordLimit::DEFAULT, &blobs).expect("scans")
+        else {
+            panic!("found")
+        };
+        assert!(!blobs.is_adopted(found.hash) && blobs.contains(found.hash));
+        fs::write(folder.path().join("small.pak"), b"changed").expect("writes");
+        assert_eq!(blobs.read(found.hash).expect("its own copy"), bytes);
     }
 
     /// Bytes on the volume `dir` is on, as `df` counts them once written out.
@@ -696,7 +1000,7 @@ mod tests {
             panic!("found")
         };
         assert_eq!((found.hash, found.size), (BlobStore::hash(&bytes), SIZE as u64));
-        let written = replace_from_blob(&checkout, "model.bin", &blobs, found.hash, false, |_| true)
+        let written = replace_from_blob(&checkout, "model.bin", &blobs, found.hash, false, Temporary::Core, |_| true)
             .expect("writes")
             .expect("an unconditional write happens");
         assert_eq!(written.hash, found.hash);
@@ -717,6 +1021,8 @@ mod tests {
         assert!(!is_text(&read(dir.path(), "img.bin").expect("reads").expect("exists").bytes));
         assert!(is_internal(".git/HEAD") && is_internal(".silt/checkouts/x/a") && !is_internal("src/.gitignore"));
         assert!(is_internal("vendor/.GIT/config"));
+        assert!(is_internal("assets/.model.bin.silt-tmp") && !is_internal("assets/model.bin.silt-tmp"));
+        assert!(is_internal(&Temporary::OffCore(&Progress::default()).of(Path::new("assets/model.bin")).to_string_lossy()));
     }
 
     #[test]

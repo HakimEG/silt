@@ -1,7 +1,7 @@
 import { type ReactNode, type RefObject, useContext, useRef } from 'react'
 import { useDragWidth } from '../dragWidth'
 import { WIDE, useMedia } from '../media'
-import { MainScroll } from '../scroll'
+import { MainScroll, useStickyTop } from '../scroll'
 import { InSettings, SETTINGS_HEADING } from '../settingsContext'
 import { Drawer } from '../shell'
 import { IconButton, cx } from '../ui'
@@ -87,6 +87,7 @@ export function Page({
   const outer = useContext(MainScroll)
   const fallback = useRef<HTMLDivElement>(null)
   const own = columnRef ?? fallback
+  const stickyHeader = useStickyTop()
   // Beside an inspector the body scrolls in its own column, so each side has its own scroll bar by it.
   const split = Boolean(inspector) && desktop
   if (embedded)
@@ -108,11 +109,19 @@ export function Page({
       <div className={cx('flex shrink-0 grow flex-col lg:flex-row', split ? 'h-full min-h-0 overflow-hidden' : 'min-h-full')}>
         <div
           ref={own}
-          className={cx('flex min-w-0 flex-1 flex-col', split && 'relative overflow-y-auto', split && full && 'lg:hidden')}
+          className={cx(
+            'flex min-w-0 flex-1 flex-col',
+            Boolean(title || actions) && '[--sticky-top:3rem]',
+            split && 'relative overflow-y-auto',
+            split && full && 'lg:hidden',
+          )}
           data-page={label}
         >
           {(title || actions) && (
-            <header className="sticky top-0 z-10 flex min-h-12 shrink-0 items-center bg-bg gap-x-2.5 gap-y-0.5 border-b border-line-subtle px-4 max-md:flex-wrap max-md:py-1.5 md:h-12 md:pr-3 md:pl-5">
+            <header
+              ref={stickyHeader}
+              className="sticky top-0 z-10 flex min-h-12 shrink-0 items-center bg-bg gap-x-2.5 gap-y-0.5 border-b border-line-subtle px-4 max-md:flex-wrap max-md:py-1.5 md:h-12 md:pr-3 md:pl-5"
+            >
               <DrawerButton />
               {title && <h1 className="max-w-[60%] min-w-0 shrink-0 truncate text-heading font-medium">{title}</h1>}
               {meta && (

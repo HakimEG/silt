@@ -115,7 +115,7 @@ fn settings_turn_connections_off_while_the_daemon_runs() {
         "/api/network-settings",
         Some(json!({"offline": false, "update_checks": true, "plan_usage": false, "agent_registry": true})),
     );
-    let usage = laptop.web("GET", "/api/agents/claude-code/usage", None);
+    let usage = laptop.web("GET", "/api/agents/claude-code/usage?refresh=true", None);
     assert!(usage["unavailable"].as_str().is_some_and(|why| why.contains("Settings › Network")), "{usage}");
     assert_eq!(asked.load(Ordering::SeqCst), 0, "the provider was asked with plan usage off");
 

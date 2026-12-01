@@ -188,3 +188,49 @@ fn a_thread_chooses_another_agent_to_check_for_it() {
     assert!(["Fake other on Smart", "Fake other on smart"].contains(&judge), "{judged:#?}");
     assert!(judged[0]["reason"].as_str().is_some_and(|reason| reason.contains("judged on smart")), "on the model chosen");
 }
+
+#[test]
+fn antigravity_runs_as_auto_s_judge_for_itself_and_other_threads() {
+    let world = world();
+    let laptop = &world.laptop;
+    let fake = laptop.fake.with_file_name(format!("silt-fake-agent{}", std::env::consts::EXE_SUFFIX));
+    let agents = serde_json::json!([
+        {"id": "agy", "name": "Antigravity", "command": fake},
+        {"id": "other", "name": "Fake other", "command": fake}
+    ]);
+    fs::write(laptop.silt_home.join("agents.json"), agents.to_string()).expect("write agents.json");
+
+    // Start an Antigravity thread on Auto; its default Judge::Thread judges commands with agy.
+    let started = laptop.web(
+        "POST",
+        "/api/agents/start",
+        Some(serde_json::json!({"clone": laptop.repo, "agent": "agy", "prompt": "Run `cargo build`", "preset": "auto"})),
+    );
+    let thread = started.as_str().map(str::to_owned).unwrap_or_else(|| started["thread"].as_str().expect("thread").to_owned());
+    let entries = wait_for(laptop, &thread, "Ran cargo build.");
+    let judged = verdicts(&entries);
+    assert_eq!(judged.len(), 1, "{judged:#?}");
+    assert_eq!(judged[0]["verdict"], "allow");
+    assert!(judged[0]["judge"].as_str().is_some_and(|judge| judge.starts_with("Antigravity")), "{judged:#?}");
+
+    // Another thread can also choose Antigravity explicitly as its Auto judge.
+    let other_started = laptop.web(
+        "POST",
+        "/api/agents/start",
+        Some(serde_json::json!({"clone": laptop.repo, "agent": "other", "prompt": "Hello", "preset": "auto"})),
+    );
+    let other =
+        other_started.as_str().map(str::to_owned).unwrap_or_else(|| other_started["thread"].as_str().expect("thread").to_owned());
+    wait_for(laptop, &other, "Hello");
+    laptop.web(
+        "POST",
+        &format!("/api/threads/{other}/agent/judge"),
+        Some(serde_json::json!({"judge": {"kind": "agent", "agent": "agy", "model": "smart"}})),
+    );
+    prompt(laptop, &other, "Run `cargo test`");
+    let entries = wait_for(laptop, &other, "Ran cargo test.");
+    let judged = verdicts(&entries);
+    assert_eq!(judged.len(), 1, "{judged:#?}");
+    assert_eq!(judged[0]["verdict"], "allow");
+    assert!(judged[0]["judge"].as_str().is_some_and(|judge| judge.starts_with("Antigravity")), "{judged:#?}");
+}

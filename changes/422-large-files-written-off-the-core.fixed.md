@@ -1,0 +1,1 @@
+- A large file arriving from another machine is written into its checkout without holding up the daemon: pages, other threads, `silt log` and `silt daemon stop` answer while it's copied, and the thread shows it arriving until it's there. A restart while it's written writes it again.

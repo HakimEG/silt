@@ -1,0 +1,1 @@
+- Recording a file over the record limit (`silt record`, or Record on the file's page) no longer holds up the daemon: agents' hooks and every other request are answered while the file is read. A change to the file meanwhile is taken in once the recording ends, and `silt daemon stop` ends a recording at once, leaving the file to be recorded again.

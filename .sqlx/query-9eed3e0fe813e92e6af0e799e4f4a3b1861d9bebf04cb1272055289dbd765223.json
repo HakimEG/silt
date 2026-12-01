@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM parked_writes WHERE checkout_id = ? AND inode = ? AND blob = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "9eed3e0fe813e92e6af0e799e4f4a3b1861d9bebf04cb1272055289dbd765223"
+}

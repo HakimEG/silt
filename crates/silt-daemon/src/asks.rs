@@ -786,4 +786,23 @@ mod tests {
         assert_eq!(loaded.list[0].state, AskState::Stopped);
         assert_eq!(loaded.list[0].ended_ms, Some(5));
     }
+
+    #[test]
+    fn antigravity_is_allowed_in_asks_by_default_and_respects_workspace_rules() {
+        let agy = AgentKey::new("agy");
+        let codex = AgentKey::new("codex");
+        let default = AskRules { agents: None, asks: AskPolicy::default() };
+        assert!(default.allows(&agy));
+        assert!(default.allows(&codex));
+        let excluded_from_asks = AskRules {
+            agents: None,
+            asks: AskPolicy { agents: Some(std::collections::BTreeSet::from([codex.clone()])), ..AskPolicy::default() },
+        };
+        assert!(!excluded_from_asks.allows(&agy));
+        let blocked_by_workspace = AskRules {
+            agents: Some(std::collections::BTreeSet::from([codex])),
+            asks: AskPolicy { agents: Some(std::collections::BTreeSet::from([agy.clone()])), ..AskPolicy::default() },
+        };
+        assert!(!blocked_by_workspace.allows(&agy));
+    }
 }

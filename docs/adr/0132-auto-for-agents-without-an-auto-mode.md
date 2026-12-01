@@ -3,6 +3,8 @@
 - Status: accepted
 - Date: 2026-11-25
 - Amends: [ADR 0114](0114-one-set-of-permissions-and-agents-by-their-marks.md) (Auto moves an agent into its own auto mode)
+- Amended by: [ADR 0156](0156-no-automated-antigravity-on-personal-sign-ins.md): Antigravity was temporarily not run as Auto's judge
+- Amended by: [ADR 0157](0157-re-enable-antigravity-asks-usage-and-auto-judge.md): Antigravity is allowed as Auto's judge again following Google's December 1, 2026 update to the [Antigravity Additional Terms](https://antigravity.google/terms/)
 - Builds on: [ADR 0022](0022-agent-runtime.md) (the daemon answers permission requests by the preset), [ADR 0106](0106-silt-s-sandbox-guards-against-an-eager-agent.md) (what the sandbox guards against), [ADR 0111](0111-steering-without-stopping.md) (steering), [ADR 0120](0120-agents-ask-other-agents.md) (asked agents, and reports handed over later)
 
 ## Context

@@ -212,3 +212,53 @@ fn the_person_stops_an_ask_and_its_caller_is_told() {
         "its caller hears how it ended: {said:#?}"
     );
 }
+
+#[test]
+fn antigravity_can_be_asked_by_default_and_respects_workspace_rules() {
+    let world = world();
+    let laptop = &world.laptop;
+    let fake = laptop.fake.with_file_name(format!("silt-fake-agent{}", std::env::consts::EXE_SUFFIX));
+    let agents = serde_json::json!([
+        {"id": "v1", "name": "Fake v1", "command": fake},
+        {"id": "agy", "name": "Antigravity", "command": fake}
+    ]);
+    fs::write(laptop.silt_home.join("agents.json"), agents.to_string()).expect("write agents.json");
+
+    // Default (no Gemini API key setting): agy can be asked directly.
+    let caller = start(laptop, "Ask agent agy: Review src/main.rs.");
+    let mut said = Vec::new();
+    assert!(
+        eventually(|| {
+            said = history(laptop, &caller);
+            said.iter().any(|entry| entry["text"].as_str().is_some_and(|text| text.contains("reported back on ask")))
+                && idle(laptop, &caller)
+        }),
+        "agy can be asked by default: {said:#?}\n{}",
+        laptop.daemon_log()
+    );
+    assert_eq!(asks(laptop).len(), 1);
+    assert_eq!(asks(laptop)[0]["agent"], "agy");
+
+    // Workspace ask rules can still exclude agy explicitly.
+    let mut workspaces = laptop.web("GET", "/api/workspaces", None);
+    let default_id = workspaces["default"].as_str().expect("default").to_owned();
+    let list = workspaces["workspaces"].as_array_mut().expect("workspaces");
+    for entry in list.iter_mut() {
+        if entry["workspace"]["id"] == default_id {
+            entry["workspace"]["policy"]["asks"] = serde_json::json!({"agents": ["v1"]});
+        }
+    }
+    let saved: Vec<serde_json::Value> = list.iter().map(|entry| entry["workspace"].clone()).collect();
+    laptop.web("PUT", "/api/workspaces", Some(serde_json::json!({"default": default_id, "workspaces": saved})));
+    let excluded = start(laptop, "Ask agent agy: Review src/main.rs.");
+    assert!(
+        eventually(|| {
+            said = history(laptop, &excluded);
+            said.iter().any(|entry| entry["text"].as_str().is_some_and(|text| text.contains("let agents ask only v1")))
+                && idle(laptop, &excluded)
+        }),
+        "workspace ask rules can still exclude agy: {said:#?}\n{}",
+        laptop.daemon_log()
+    );
+    assert_eq!(asks(laptop).len(), 1, "no new ask started when workspace excludes agy");
+}

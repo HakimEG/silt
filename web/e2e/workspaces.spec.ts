@@ -433,8 +433,9 @@ test('an agent asks for a folder on a card, and goes on with it once approved (A
   await card.getByRole('button', { name: /^Approve/ }).click()
 
   // The agent is restarted in a sandbox with it, told what's there, and goes on.
-  // The note it was sent comes first; its answer quotes it.
-  await expect(page.getByText(/is now in your sandbox, read-only, at that path/).first()).toBeVisible({ timeout: 60_000 })
+  // Silt's note isn't the person's, so it isn't drawn, though the fake's answer quotes it.
+  await expect(page.getByText(/^Done: /).nth(1)).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText(/is now in your sandbox/)).toHaveCount(0)
   await page.getByRole('tab', { name: 'Details' }).click()
   const folders = page.getByRole('region', { name: 'folders' })
   await expect(folders).toContainText(shared)

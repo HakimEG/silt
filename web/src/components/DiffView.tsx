@@ -1,9 +1,10 @@
 import { type ReactNode, createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { CommentView } from '../api'
-import { type CodeLine, type DiffFile, type Hunk, LARGE_DIFF, diffSize, parseFiles, splitRows } from '../diffParse'
+import { type CodeLine, type DiffFile, type Hunk, LARGE_DIFF, badgeOf, diffSize, parseFiles, splitRows } from '../diffParse'
 import { type Token, languageOf, useHighlighted } from '../highlight'
 import { appHref, filePath } from '../permalink'
 import { message } from '../query'
+import { hosted } from '../served'
 import { type Draft, type Lines, type ReviewState, type Side, linesOf, quoteOf, sideOf } from '../review'
 import { useTextSettings } from '../text'
 import { Button, Counts, DiffBlock, Icon, Textarea, cx } from '../ui'
@@ -408,7 +409,7 @@ const HunkView = memo(function HunkView({
         aria-hidden="true"
         tabIndex={-1}
         title="Comment on this line; drag for more"
-        className="absolute top-0.5 -left-2 z-10 hidden h-4 w-4 items-center justify-center rounded-sm bg-accent text-on-accent shadow-sm group-hover:flex pointer-coarse:!hidden"
+        className="absolute top-0.5 -left-2 z-[1] hidden h-4 w-4 items-center justify-center rounded-sm bg-accent text-on-accent shadow-sm group-hover:flex pointer-coarse:!hidden"
         onMouseDown={(event) => {
           if (event.button !== 0) return
           event.preventDefault()
@@ -591,7 +592,7 @@ const HunkView = memo(function HunkView({
         <div
           data-hunk={`${file.path}#${index}`}
           className={cx(
-            'flex items-center gap-3 bg-info-tint/50 px-3 font-mono text-2xs leading-6 text-info',
+            'flex scroll-mt-[calc(var(--sticky-top,0px)+2.25rem)] items-center gap-3 bg-info-tint/50 px-3 font-mono text-2xs leading-6 text-info',
             current && 'ring-2 ring-accent ring-inset',
           )}
         >
@@ -739,7 +740,11 @@ export function DiffView({
             }
             actions={
               <>
-                <Counts added={file.added} removed={file.removed} binary={file.binary && binaryKind(file.path)} />
+                <Counts
+                  added={file.added}
+                  removed={file.removed}
+                  binary={badgeOf(file.binary && binaryKind(file.path), file.unrecorded, file.notKept)}
+                />
                 {viewFiles && (
                   <a
                     aria-label="view file"
@@ -786,6 +791,25 @@ export function DiffView({
                 )}
               </div>
             </div>
+            {file.unrecorded && (
+              <p className="flex items-start gap-2 border-t border-line px-3 py-2 text-xs text-fg-2">
+                <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0">
+                  Over the record limit.{' '}
+                  {viewFiles && !hosted() && file.note !== 'deleted' && (
+                    <a className="text-accent-fg hover:text-fg-1" href={appHref(filePath(viewFiles, file.path))}>
+                      Record this file
+                    </a>
+                  )}
+                </span>
+              </p>
+            )}
+            {file.notKept && (
+              <p className="flex items-start gap-2 border-t border-line px-3 py-2 text-xs text-fg-2">
+                <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0">Not kept: it changed on {file.notKept.machine} before it was uploaded.</span>
+              </p>
+            )}
           </DiffBlock>
         ))}
       </div>

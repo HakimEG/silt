@@ -31,6 +31,17 @@ pub fn app_dir(gemini: &Path) -> PathBuf {
     gemini.join("antigravity-cli")
 }
 
+/// Whether Antigravity in `gemini` is configured to use a Gemini API key
+/// rather than a Google account plan (`"modelProvider": "gemini"` in
+/// `antigravity-cli/settings.json`).
+pub fn uses_api_key(gemini: &Path) -> bool {
+    fs::read(app_dir(gemini).join("settings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| value.get("modelProvider")?.as_str().map(|provider| provider == "gemini"))
+        .unwrap_or(false)
+}
+
 fn transcript_in(app: &Path, id: &str) -> PathBuf {
     app.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl")
 }
@@ -238,7 +249,7 @@ impl Reader for AntigravityReader {
                 self.pending.clear();
                 self.stopped = false;
                 read.marks.push(Mark::PromptSubmitted);
-                read.entries.push(Entry::User { text: user_request(&text("content")) });
+                read.entries.push(Entry::user(user_request(&text("content"))));
             }
             "PLANNER_RESPONSE" => {
                 if self.stopped {
@@ -810,5 +821,17 @@ mod tests {
     fn a_transcript_names_its_conversation() {
         let transcript = transcript_in(Path::new("/h/.gemini/antigravity-cli"), "6fa48f18-aae5-426b-82a7-92400134ab4f");
         assert_eq!(transcript_id(&transcript).as_deref(), Some("6fa48f18-aae5-426b-82a7-92400134ab4f"));
+    }
+
+    #[test]
+    fn recognises_gemini_api_key_mode_in_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gemini = dir.path().join(".gemini");
+        assert!(!uses_api_key(&gemini));
+        fs::create_dir_all(app_dir(&gemini)).expect("dir");
+        fs::write(app_dir(&gemini).join("settings.json"), r#"{"modelProvider":"google"}"#).expect("write");
+        assert!(!uses_api_key(&gemini));
+        fs::write(app_dir(&gemini).join("settings.json"), r#"{"modelProvider":"gemini"}"#).expect("write");
+        assert!(uses_api_key(&gemini));
     }
 }

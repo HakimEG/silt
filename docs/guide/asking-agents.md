@@ -52,4 +52,6 @@ A workspace's rules, in Settings › Workspaces, decide what agents may ask. An 
 | Asks at once, per thread | 2 |
 | Asked agents may ask further | No: one level |
 
+Calling the unmodified Antigravity CLI (`agy`) as a subagent from another harness is explicitly permitted under Clause 6 of [Google's Antigravity Additional Terms](https://antigravity.google/terms/) ([ADR 0157](https://github.com/Urcra/silt/blob/main/docs/adr/0157-re-enable-antigravity-asks-usage-and-auto-judge.md)), so Antigravity is allowed by default like any other workspace agent. Do not share or pool personal Google accounts across users or rotate multiple consumer accounts on one machine.
+
 A refused ask fails at once, with the reason, and nothing is started. The agent can then ask another agent or do the work itself.

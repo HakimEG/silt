@@ -2,7 +2,7 @@
 //! limits, Codex's, Copilot's monthly premium requests, and Antigravity's
 //! rolling and weekly buckets. Each is read the way the agent's own CLI reads
 //! it, without refreshing a sign-in or reading Antigravity's OAuth tokens
-//! directly (ADR 0095).
+//! directly (ADR 0095, ADR 0157).
 //!
 //! Sans-I/O: [`Provider::ask`] says what to fetch, [`Provider::read`] reads
 //! the answer; the daemon fetches.
@@ -425,9 +425,7 @@ fn copilot_usage(value: &Value) -> Option<PlanUsage> {
 /// Whether Antigravity is configured to use a Gemini API key rather than a
 /// Google account plan.
 pub fn antigravity_api_key(home: &Path) -> bool {
-    read_json(&home.join("antigravity-cli/settings.json"))
-        .and_then(|settings| settings.get("modelProvider")?.as_str().map(|provider| provider == "gemini"))
-        .unwrap_or(false)
+    crate::antigravity::uses_api_key(home)
 }
 
 /// The first `agy` that answers `-p /usage` itself rather than sending it to
