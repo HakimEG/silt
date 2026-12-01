@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT dir, walked FROM folder_dirs WHERE folder = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "dir",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "folder_dirs",
+            "name": "dir"
+          }
+        }
+      },
+      {
+        "name": "walked",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "folder_dirs",
+            "name": "walked"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "76b5dfacec6e341fab4201aa8cb443852f85b96c998b0ab6ba98826de83db9d5"
+}

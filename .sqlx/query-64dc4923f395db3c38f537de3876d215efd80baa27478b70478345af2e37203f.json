@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM folder_dirs WHERE folder = ? AND dir = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "64dc4923f395db3c38f537de3876d215efd80baa27478b70478345af2e37203f"
+}
