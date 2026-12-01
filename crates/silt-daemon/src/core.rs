@@ -89,7 +89,7 @@ pub enum Event {
     /// Whether a blob a checkout write waits for is now stored here.
     BlobFetched {
         hash: BlobHash,
-        result: Result<bool, String>,
+        result: Result<crate::sync::Fetch, String>,
     },
     Pulled {
         family: FamilyId,
