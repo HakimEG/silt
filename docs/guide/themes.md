@@ -137,7 +137,9 @@ From 31 December to 6 January the same places celebrate New Year instead: stream
 
 They take their colours from the theme you use, so the theme stays as it is, and nothing under them moves or stops working. Snow and confetti fall only on screens with nothing to read yet, and with less motion the lights and sparkles stay lit and nothing falls or bursts. On a phone-sized window the tree and the fireworks are left out.
 
-**Settings › Appearance › Seasonal touches** chooses when they show: **Auto**, the default, Christmas from 1 to 30 December and New Year from 31 December to 6 January; **Always**, which follows the same dates and shows Christmas the rest of the year; or **Off**. **Falling snow and confetti** keeps the rest without anything falling. The browser and the hosted app don't show them. See [ADR 0133](https://github.com/Urcra/silt/blob/main/docs/adr/0133-december-decorations-in-the-desktop-app.md) and [ADR 0153](https://github.com/Urcra/silt/blob/main/docs/adr/0153-new-year-touches-in-the-desktop-app.md).
+At Christmas a thread left alone snows too. After three minutes without using Silt, while no agent is working on the thread, snow falls over the conversation and piles up on the composer. When you come back, the first move of the pointer, key or scroll wipes it off. With less motion the snow piles up without falling and goes without the wipe.
+
+**Settings › Appearance › Seasonal touches** chooses when they show: **Auto**, the default, Christmas from 1 to 30 December and New Year from 31 December to 6 January; **Always**, which follows the same dates and shows Christmas the rest of the year; or **Off**. **Falling snow and confetti** keeps the rest without anything falling. The browser and the hosted app don't show them. See [ADR 0133](https://github.com/Urcra/silt/blob/main/docs/adr/0133-december-decorations-in-the-desktop-app.md), [ADR 0153](https://github.com/Urcra/silt/blob/main/docs/adr/0153-new-year-touches-in-the-desktop-app.md) and [ADR 0162](https://github.com/Urcra/silt/blob/main/docs/adr/0162-snow-on-a-quiet-thread.md).
 
 The choice is kept in `appearance.json` beside the theme you picked:
 

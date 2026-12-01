@@ -93,19 +93,26 @@ const INPUT = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'] a
 export function useAway(ms: number): boolean {
   const [away, setAway] = useState(false)
   useEffect(() => {
+    let last = Date.now()
+    let gone = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    let armed = 0
-    const later = () => {
-      clearTimeout(timer)
-      armed = Date.now()
-      timer = setTimeout(() => setAway(true), ms)
+    // The timer isn't set again on every input, as a moving pointer sends many: when it fires, it waits out what's left.
+    const wait = (left: number) => {
+      timer = setTimeout(() => {
+        const since = Date.now() - last
+        if (since < ms) return wait(ms - since)
+        gone = true
+        setAway(true)
+      }, left)
     }
     const input = () => {
+      last = Date.now()
+      if (!gone) return
+      gone = false
       setAway(false)
-      // A moving pointer sends many events; the timer only needs setting again now and then.
-      if (Date.now() - armed > 1000) later()
+      wait(ms)
     }
-    later()
+    wait(ms)
     for (const kind of INPUT) window.addEventListener(kind, input, { capture: true, passive: true })
     return () => {
       clearTimeout(timer)
