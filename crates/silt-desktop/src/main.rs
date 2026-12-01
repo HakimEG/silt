@@ -16,8 +16,10 @@ mod local_files;
 mod machines;
 #[cfg(target_os = "linux")]
 mod microphone;
+mod remembered;
 mod ssh;
 mod theme;
+mod timeline;
 mod zoom;
 
 use std::collections::{BTreeMap, HashMap};
@@ -27,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use exn::Exn;
@@ -57,6 +60,9 @@ impl Backends {
     }
 }
 
+/// A look for a backend's UI, under way.
+type Finding = JoinHandle<Result<Url, Exn<DesktopError>>>;
+
 /// What the window's handlers share.
 struct State {
     /// Where the daemon's UI is, once known.
@@ -82,6 +88,12 @@ struct State {
     poke: AtomicBool,
     /// The files pasted or dropped from a file manager, as offered to the page (ADR 0141).
     local_files: Arc<LocalFiles>,
+    /// Each distribution's UI as last found, kept across launches.
+    remembered: OnceLock<remembered::Remembered>,
+    /// The UI looked for at launch while the window starts, and for which target.
+    early: Mutex<Option<(Target, Finding)>>,
+    /// Whether the time the UI first showed was noted.
+    timed: AtomicBool,
 }
 
 impl State {
@@ -224,6 +236,7 @@ impl State {
 }
 
 fn main() {
+    timeline::begin();
     // WSL's distributions are listed while the window's own start goes on:
     // `wsl.exe` can take a second, before anything showed.
     let finding = std::thread::spawn(known_backends);
@@ -241,6 +254,9 @@ fn main() {
         uis: Mutex::default(),
         poke: AtomicBool::new(false),
         local_files: Arc::default(),
+        remembered: OnceLock::new(),
+        early: Mutex::default(),
+        timed: AtomicBool::new(false),
     });
     let (linked, closing, serving) = (state.clone(), state.clone(), state.local_files.clone());
     tauri::Builder::default()
@@ -260,11 +276,18 @@ fn main() {
         .setup(move |app| {
             let _ = state.app.set(app.handle().clone());
             let dir = app.path().app_data_dir().ok();
+            let local_dir = app.path().app_local_data_dir().ok();
+            if let Some(local_dir) = &local_dir {
+                timeline::write_to(local_dir);
+            }
+            let _ = state.remembered.set(remembered::Remembered::load(local_dir.map(|dir| dir.join(remembered::FILE))));
+            timeline::mark("Tauri set up");
             if let Some(file) = dir.as_ref().map(|dir| dir.join(elsewhere::VIEW)) {
                 *state.view.lock().expect("lock") = fs::read_to_string(&file).map(|text| View::parse(&text)).unwrap_or_default();
                 let _ = state.view_file.set(file);
             }
             let fixed = finding.join().unwrap_or_else(|_| vec![Backend::Native]);
+            timeline::mark(format_args!("{} backends known", fixed.len()));
             let machines = Arc::new(ssh::Machines::load(dir.as_deref()));
             let told = state.clone();
             machines.on_event(move |event| told.on_machines(event));
@@ -285,11 +308,15 @@ fn main() {
             let silts = Arc::new(Silts::load(dir.as_ref().map(|dir| dir.join(WSL_SILTS))));
             app.manage(silts.clone());
             let shown = state.target.lock().expect("lock").backend.clone();
+            let shown_label = shown.label();
             let (starting, fixed) = (silts.clone(), state.backends.get().expect("set").fixed.clone());
             std::thread::spawn(move || start_the_others(&fixed, &shown, &native_silt(), &starting));
             let (gathering, finding) = (state.clone(), silts.clone());
             std::thread::spawn(move || gather(&gathering, &finding));
+            look_early(&state, &silts);
+            timeline::mark(format_args!("building the window, to show {}", shown_label));
             open_window(app.handle(), state, silts, dir)?;
+            timeline::mark("the window is built");
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -364,6 +391,7 @@ fn known_backends() -> Vec<Backend> {
         let mut list = Command::new("wsl.exe");
         list.args(["--list", "--quiet"]);
         let found = daemon::output_of(list).map(|output| backends::distributions(&output)).unwrap_or_default();
+        timeline::mark(format_args!("WSL listed {} distributions", found.len()));
         known.extend(found.into_iter().map(Backend::Wsl));
     }
     known
@@ -433,6 +461,10 @@ fn open_window(app: &AppHandle, state: Arc<State>, silts: Arc<Silts>, dir: Optio
     }
     let window = builder
         .on_navigation(move |to| {
+            if let Some(shown) = timeline::shown_of(to) {
+                timeline::mark(shown);
+                return false;
+            }
             // The page's way to finish an update that changed this app (ADR 0100).
             if backends::is_relaunch(to) {
                 relaunching.request_restart();
@@ -527,8 +559,16 @@ fn open_window(app: &AppHandle, state: Arc<State>, silts: Arc<Silts>, dir: Optio
         })
         // Once the starting page has loaded, so it can show what went wrong.
         .on_page_load(move |window, payload| {
+            let page = payload.url().origin().ascii_serialization();
             if payload.event() != PageLoadEvent::Finished {
+                timeline::mark(format_args!("the page at {page} starts loading"));
                 return;
+            }
+            timeline::mark(format_args!("the page at {page} has loaded"));
+            if daemon::may_listen(loading.ui.lock().expect("lock").as_ref(), payload.url())
+                && !loading.timed.swap(true, Ordering::SeqCst)
+            {
+                let _ = window.eval(timeline::SHOWN_SCRIPT);
             }
             let shown = loading.shown.lock().expect("lock").clone();
             let shown = shown.unwrap_or_else(|| loading.target.lock().expect("lock").backend.clone());
@@ -666,7 +706,17 @@ fn keep_ui(window: &WebviewWindow, state: &State, silts: &Silts, dir: Option<&Pa
         }
         // Another backend or project starts on its own page.
         let carried = if showing.as_ref() == Some(&wanted) { known.as_ref() } else { None };
-        let opened = open_ui(&wanted, &program, silts, state).and_then(|new| {
+        let finding = Instant::now();
+        let found = found_early(state, &wanted).unwrap_or_else(|| {
+            timeline::mark(format_args!("finding {}'s UI", wanted.backend.label()));
+            open_ui(&wanted, &program, silts, state)
+        });
+        let opened = found.and_then(|new| {
+            timeline::mark(format_args!(
+                "found {}'s UI, after waiting {} ms",
+                wanted.backend.label(),
+                finding.elapsed().as_millis()
+            ));
             let mut moved = daemon::same_page_on(Some(&shown), carried, &new);
             // A thread or New thread asked for on another machine (ADR 0136).
             if let Some(page) = wanted.page.as_ref().filter(|_| carried.is_none()) {
@@ -674,7 +724,7 @@ fn keep_ui(window: &WebviewWindow, state: &State, silts: &Silts, dir: Option<&Pa
                 moved.set_path(&path);
                 moved.set_query(query.as_deref());
             }
-            eprintln!("silt-desktop: showing {}{}", new.origin().ascii_serialization(), moved.path());
+            timeline::mark(format_args!("showing {}{}", new.origin().ascii_serialization(), moved.path()));
             *state.ui.lock().expect("lock") = Some(new);
             *state.shown.lock().expect("lock") = Some(wanted.backend.clone());
             let reload = daemon::only_the_fragment_moves(&shown, &moved);
@@ -705,7 +755,11 @@ fn keep_ui(window: &WebviewWindow, state: &State, silts: &Silts, dir: Option<&Pa
                 failures = 0;
             }
             Err(error) => {
-                eprintln!("silt-desktop: {}", explain(&error));
+                timeline::mark(format_args!(
+                    "could not find the UI after {} ms: {}",
+                    finding.elapsed().as_millis(),
+                    explain(&error)
+                ));
                 if known.is_none() {
                     let message = serde_json::Value::String(explain(&error));
                     let elsewhere = wanted.backend != Backend::Native;
@@ -888,7 +942,41 @@ fn open_ui(target: &Target, program: &Path, silts: &Silts, state: &State) -> Res
         let backends = state.backends.get().expect("known before the window shows");
         return backends.machines.connect(name).map_err(|reason| Exn::new(DesktopError::Machine { name: name.clone(), reason }));
     }
-    command_for(target, program, silts).and_then(daemon::open_web)
+    let remembered = state.remembered.get();
+    if let Some(ui) = remembered.and_then(|remembered| remembered.answering(target)) {
+        timeline::mark(format_args!("{}'s UI answers where it last was", target.backend.label()));
+        return Ok(ui);
+    }
+    let ui = command_for(target, program, silts).and_then(daemon::open_web)?;
+    if let Some(remembered) = remembered {
+        remembered.keep(target, &ui);
+    }
+    Ok(ui)
+}
+
+/// Starts looking for the UI the window will show while the window itself
+/// starts, rather than once its starting page loaded. A machine over SSH is
+/// left to the window, which says it's connecting meanwhile.
+fn look_early(state: &Arc<State>, silts: &Arc<Silts>) {
+    let target = state.target.lock().expect("lock").clone();
+    if matches!(target.backend, Backend::Ssh(_)) {
+        return;
+    }
+    let (looking, silts, wanted) = (state.clone(), silts.clone(), target.clone());
+    let found = std::thread::spawn(move || {
+        timeline::mark(format_args!("finding {}'s UI", wanted.backend.label()));
+        open_ui(&wanted, &native_silt(), &silts, &looking)
+    });
+    *state.early.lock().expect("lock") = Some((target, found));
+}
+
+/// The UI looked for at launch, if it was for `wanted`.
+fn found_early(state: &State, wanted: &Target) -> Option<Result<Url, Exn<DesktopError>>> {
+    let (target, found) = state.early.lock().expect("lock").take()?;
+    if target != *wanted {
+        return None;
+    }
+    Some(found.join().unwrap_or_else(|_| Err(Exn::new(DesktopError::Run("the look for the UI".into())))))
 }
 
 /// The command that asks the target's `silt` for its UI, for this computer
@@ -921,8 +1009,11 @@ fn start_the_others(known: &[Backend], shown: &Backend, program: &Path, silts: &
                 let Some(command) = backends::start_daemon(backend, program, &wsl_silt) else {
                     return;
                 };
+                let starting = Instant::now();
                 match daemon::run(command) {
-                    Ok(()) => eprintln!("silt-desktop: started {}", backend.label()),
+                    Ok(()) => {
+                        timeline::mark(format_args!("started {} in {} ms", backend.label(), starting.elapsed().as_millis()))
+                    }
                     Err(error) => {
                         if let Backend::Wsl(distribution) = backend {
                             silts.forget(distribution);

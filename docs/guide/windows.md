@@ -26,4 +26,6 @@ The desktop app on Windows shows this computer's Silt, and in the machine menu a
 
 When the app launches, it starts Silt on Windows and in every distribution that has it, through `wsl.exe`, so each one records, watches its checkouts and syncs without a `silt open` in PowerShell and another in WSL. The window shows one at a time.
 
+Silt in a distribution runs in your login shell, so it finds the agents your terminal does, and a slow shell profile slows the app's first look for it. After that, the app keeps where each distribution's web UI was, in `%LOCALAPPDATA%\dev.silt.desktop\uis.json`, and goes straight there while it still answers. How long each step of the last launch took is in `startup.log` beside it.
+
 `silt open` in a WSL shell opens the Windows app on that distribution and the folder you ran it in, when the app is installed; without it, `silt open` opens your browser as before. On Windows, `silt open` in a `\\wsl.localhost\<distribution>\…` folder opens it in that distribution's Silt the same way. Other commands there say which distribution to run them in, since its files belong to its own Silt.
