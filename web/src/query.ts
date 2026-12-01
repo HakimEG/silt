@@ -67,6 +67,7 @@ export const keys = {
   memoryOf: (clone: string | null) => ['memory', clone ?? ''] as const,
   networkSettings: ['network-settings'] as const,
   storage: ['storage'] as const,
+  largeScans: ['large-scans'] as const,
   storageKept: ['storage', 'kept'] as const,
   themes: ['themes'] as const,
   themeDetail: (id: string) => ['themes', 'detail', id] as const,
