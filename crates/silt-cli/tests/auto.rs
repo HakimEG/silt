@@ -190,7 +190,7 @@ fn a_thread_chooses_another_agent_to_check_for_it() {
 }
 
 #[test]
-fn antigravity_never_runs_as_auto_s_judge_and_falls_back_to_asking_the_person() {
+fn antigravity_runs_as_auto_s_judge_for_itself_and_other_threads() {
     let world = world();
     let laptop = &world.laptop;
     let fake = laptop.fake.with_file_name(format!("silt-fake-agent{}", std::env::consts::EXE_SUFFIX));
@@ -200,57 +200,37 @@ fn antigravity_never_runs_as_auto_s_judge_and_falls_back_to_asking_the_person() 
     ]);
     fs::write(laptop.silt_home.join("agents.json"), agents.to_string()).expect("write agents.json");
 
-    // Start an Antigravity thread on Auto; its default Judge::Thread must not spawn agy as a judge.
+    // Start an Antigravity thread on Auto; its default Judge::Thread judges commands with agy.
     let started = laptop.web(
         "POST",
         "/api/agents/start",
         Some(serde_json::json!({"clone": laptop.repo, "agent": "agy", "prompt": "Run `cargo build`", "preset": "auto"})),
     );
     let thread = started.as_str().map(str::to_owned).unwrap_or_else(|| started["thread"].as_str().expect("thread").to_owned());
-
-    let mut live = serde_json::Value::Null;
-    assert!(
-        eventually(|| {
-            live = agent(laptop, &thread);
-            live["permissions"].as_array().is_some_and(|permissions| !permissions.is_empty())
-        }),
-        "command falls back to asking the person rather than spawning agy as a judge: {live:#?}\n{}",
-        laptop.daemon_log()
-    );
-    let asking = &live["permissions"][0];
-    assert!(
-        asking["unchecked"].as_str().is_some_and(|why| why.contains("Antigravity can't run as Auto's judge")),
-        "permission card explains why Auto didn't check: {asking:#?}"
-    );
-    assert!(verdicts(&history(laptop, &thread)).is_empty(), "no judge ran");
-
-    // Picking Antigravity explicitly as a judge is refused too.
-    let (status, refused) = laptop.web_answer(
-        "POST",
-        &format!("/api/threads/{thread}/agent/judge"),
-        Some(serde_json::json!({"judge": {"kind": "agent", "agent": "antigravity-acp"}})),
-    );
-    assert_ne!(status, "200");
-    assert!(refused.contains("Antigravity can't run as Auto's judge"), "{refused}");
-
-    // Answering the pending permission and choosing another agent lets Auto judge subsequent commands.
-    let perm_id = asking["id"].as_u64().expect("permission id");
-    let option_id = asking["options"][0][0].as_str().expect("option id");
-    laptop.web(
-        "POST",
-        &format!("/api/threads/{thread}/agent/answer"),
-        Some(serde_json::json!({"id": perm_id, "option": option_id})),
-    );
-    wait_for(laptop, &thread, "Ran cargo build.");
-
-    laptop.web(
-        "POST",
-        &format!("/api/threads/{thread}/agent/judge"),
-        Some(serde_json::json!({"judge": {"kind": "agent", "agent": "other", "model": "smart"}})),
-    );
-    prompt(laptop, &thread, "Run `cargo test`");
-    let entries = wait_for(laptop, &thread, "Ran cargo test.");
+    let entries = wait_for(laptop, &thread, "Ran cargo build.");
     let judged = verdicts(&entries);
     assert_eq!(judged.len(), 1, "{judged:#?}");
     assert_eq!(judged[0]["verdict"], "allow");
+    assert!(judged[0]["judge"].as_str().is_some_and(|judge| judge.starts_with("Antigravity")), "{judged:#?}");
+
+    // Another thread can also choose Antigravity explicitly as its Auto judge.
+    let other_started = laptop.web(
+        "POST",
+        "/api/agents/start",
+        Some(serde_json::json!({"clone": laptop.repo, "agent": "other", "prompt": "Hello", "preset": "auto"})),
+    );
+    let other =
+        other_started.as_str().map(str::to_owned).unwrap_or_else(|| other_started["thread"].as_str().expect("thread").to_owned());
+    wait_for(laptop, &other, "Hello");
+    laptop.web(
+        "POST",
+        &format!("/api/threads/{other}/agent/judge"),
+        Some(serde_json::json!({"judge": {"kind": "agent", "agent": "agy", "model": "smart"}})),
+    );
+    prompt(laptop, &other, "Run `cargo test`");
+    let entries = wait_for(laptop, &other, "Ran cargo test.");
+    let judged = verdicts(&entries);
+    assert_eq!(judged.len(), 1, "{judged:#?}");
+    assert_eq!(judged[0]["verdict"], "allow");
+    assert!(judged[0]["judge"].as_str().is_some_and(|judge| judge.starts_with("Antigravity")), "{judged:#?}");
 }

@@ -1,0 +1,1 @@
+- A machine waiting for a file the server refused (over its `max_file_mib`) no longer asks the server for it every two seconds. The file is still listed as waiting, and the machine asks again when the thread changes that file, when its daemon restarts, or every 15 minutes.

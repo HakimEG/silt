@@ -47,11 +47,11 @@ A workspace's rules, in Settings › Workspaces, decide what agents may ask. An 
 | Rule | By default |
 |---|---|
 | Agents asking other agents: Never or Allowed | Allowed |
-| Agents they may ask | Any agent the workspace allows, except Antigravity unless it uses a Gemini API key |
+| Agents they may ask | Any agent the workspace allows |
 | Most an asked agent may do | What its caller may |
 | Asks at once, per thread | 2 |
 | Asked agents may ask further | No: one level |
 
-Antigravity (`agy`) is excluded by default on a personal Google sign-in because Google's consumer Antigravity Terms prohibit external coding agents from delegating tasks to `agy` ([ADR 0156](https://github.com/Urcra/silt/blob/main/docs/adr/0156-no-automated-antigravity-on-personal-sign-ins.md)). To ask Antigravity safely, configure `agy` with a Gemini API key (`"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`, `GEMINI_API_KEY` set, and `/logout` in `agy` so cached consumer OAuth isn't reused). For Gemini Enterprise or Vertex AI, you can also allow `agy` explicitly under **Agents they may ask** in Settings › Workspaces.
+Calling the unmodified Antigravity CLI (`agy`) as a subagent from another harness is explicitly permitted under Clause 6 of [Google's Antigravity Additional Terms](https://antigravity.google/terms/) ([ADR 0157](https://github.com/Urcra/silt/blob/main/docs/adr/0157-re-enable-antigravity-asks-usage-and-auto-judge.md)), so Antigravity is allowed by default like any other workspace agent. Do not share or pool personal Google accounts across users or rotate multiple consumer accounts on one machine.
 
 A refused ask fails at once, with the reason, and nothing is started. The agent can then ask another agent or do the work itself.

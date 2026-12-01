@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use silt_types::ThreadId;
 
-use super::{AcpEvent, AcpRun, send, spawn_agent};
+use super::{AcpEvent, AcpRun, RunStart, send, spawn_agent};
 use crate::core::{Core, CoreError, Event};
 
 /// How much of a sign-in's output is kept, from its end.
@@ -318,6 +318,24 @@ impl Core {
         }
     }
 
+    /// How the thread's agent starts again: as its run first started, with
+    /// its token, its workspace's environment and its local model.
+    async fn start_again(&self, thread: ThreadId, load: Option<String>) -> Result<silt_acp::Start, CoreError> {
+        let run = &self.acp[&thread];
+        let workspace = self
+            .workspaces()
+            .get(&run.workspace)
+            .cloned()
+            .ok_or_else(|| CoreError::Invalid(format!("its workspace {} is gone", run.workspace)))?;
+        let local_model = match &run.local_model {
+            Some(model) => Some(self.models.installed(model).await?),
+            None => None,
+        };
+        let started_as =
+            RunStart { agent: &run.info.id, token: &run.token, workspace: &workspace, local_model: local_model.as_ref() };
+        self.agent_start(thread, &run.checkout, load, started_as).await
+    }
+
     /// Starts the thread's agent again, loading its session, now that it
     /// signed in, or asking it to sign in by `method` first.
     async fn restart_agent(&mut self, thread: ThreadId, method: Option<String>) {
@@ -329,9 +347,19 @@ impl Core {
             handle.send(silt_acp::Command::Stop);
         }
         let agent = run.info.id.clone();
-        let checkout = run.checkout.clone();
         let load = self.earlier_session(thread, &agent);
-        let mut start = self.agent_start(thread, &checkout, load.as_ref().map(|(_, native)| native.clone()));
+        let mut start = match self.start_again(thread, load.as_ref().map(|(_, native)| native.clone())).await {
+            Ok(start) => start,
+            Err(error) => {
+                let error = crate::protocol::error_chain(&error);
+                let run = self.acp.get_mut(&thread).expect("caller checked");
+                run.error = Some(error.clone());
+                run.state = AgentState::Error;
+                self.ask_ended_early(thread, format!("it couldn't start again: {error}")).await;
+                self.agent_changed(thread).await;
+                return;
+            }
+        };
         start.sign_in_first = method;
         self.next_token += 1;
         let token = self.next_token;
