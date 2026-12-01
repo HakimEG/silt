@@ -227,7 +227,13 @@ agent_id: string, state: AgentState,
 /**
  * What the agent is saying or thinking right now, not recorded yet.
  */
-streaming: string, thinking: string, permissions: Array<PermissionAsked>, 
+streaming: string, thinking: string, 
+/**
+ * How many entries the thread's history had when those words began:
+ * their entry comes after these. A page can't tell from its own copy of
+ * the history, which may already hold them when it hears them.
+ */
+said_after: number | null, permissions: Array<PermissionAsked>, 
 /**
  * Questions the agent asked and waits on.
  */
@@ -369,7 +375,13 @@ export type ChoiceAsked = {
  */
 value: string, label: string, description: string | null, };
 
-export type BusEvent = { "event": "threads" } | { "event": "thread", thread: string, deltas: number, } | { "event": "agent", thread: string, status: AgentStatus | null, } | { "event": "queue", thread: string, } | { "event": "agent_text", thread: string, kind: TextKind, text: string, tool_use_id: string | null, restart: boolean, } | { "event": "inbox" } | { "event": "mrs" } | { "event": "agents" } | { "event": "asks" } | { "event": "importing", done: number, total: number, } | { "event": "sample", ask: string, text: string, } | { "event": "sample_tool", ask: string, call: number, name: string, input: unknown, } | { "event": "room", deliveries: unknown, } | { "event": "approvals" } | { "event": "appearance" } | { "event": "lan" } | { "event": "lagged" } | { "event": "beat" };
+export type BusEvent = { "event": "threads" } | { "event": "thread", thread: string, deltas: number, } | { "event": "agent", thread: string, status: AgentStatus | null, } | { "event": "queue", thread: string, } | { "event": "agent_text", thread: string, kind: TextKind, text: string, tool_use_id: string | null, restart: boolean, 
+/**
+ * What the agent says or thinks: how many entries the history had
+ * when the words these pieces add to began, as `AgentStatus`'s
+ * `said_after`.
+ */
+after: number | null, } | { "event": "inbox" } | { "event": "mrs" } | { "event": "agents" } | { "event": "asks" } | { "event": "importing", done: number, total: number, } | { "event": "sample", ask: string, text: string, } | { "event": "sample_tool", ask: string, call: number, name: string, input: unknown, } | { "event": "room", deliveries: unknown, } | { "event": "approvals" } | { "event": "appearance" } | { "event": "lan" } | { "event": "lagged" } | { "event": "beat" };
 
 export type DataClass = "location";
 

@@ -131,6 +131,9 @@ pub(crate) struct AcpRun {
     own_turn: bool,
     /// When the agent last said something.
     said_at: Option<Instant>,
+    /// How many entries the history had when what `text` or `thought` holds
+    /// began.
+    said_after: Option<usize>,
     /// When browsers were last told how the agent stands in full, which
     /// words streamed tell them only now and then.
     status_told_at: Option<Instant>,
@@ -901,6 +904,7 @@ impl Core {
                 reports_work: false,
                 own_turn: false,
                 said_at: None,
+                said_after: None,
                 status_told_at: None,
                 calls_running: HashSet::new(),
                 edited: std::collections::BTreeSet::new(),
@@ -1781,6 +1785,7 @@ impl Core {
             state: run.shown(),
             streaming: run.text.clone(),
             thinking: run.thought.clone(),
+            said_after: run.said_after.filter(|_| !run.text.is_empty() || !run.thought.is_empty()),
             permissions: run
                 .asking
                 .iter()
@@ -2146,7 +2151,8 @@ impl Core {
                 if !run.thought.is_empty() {
                     self.flush_acp(thread).await?;
                 }
-                self.announce_text(thread, TextKind::Message, &text);
+                let after = self.said_after(thread, |run| &run.text);
+                self.announce_text(thread, TextKind::Message, &text, after);
                 let run = self.acp.get_mut(&thread).expect("caller checked");
                 run.text.push_str(&text);
                 run.last_said.push_str(&text);
@@ -2155,7 +2161,8 @@ impl Core {
                 if !run.text.is_empty() {
                     self.flush_acp(thread).await?;
                 }
-                self.announce_text(thread, TextKind::Thought, &text);
+                let after = self.said_after(thread, |run| &run.thought);
+                self.announce_text(thread, TextKind::Thought, &text, after);
                 let run = self.acp.get_mut(&thread).expect("caller checked");
                 if run.thought.is_empty() {
                     run.thought_ms = now_ms();
@@ -2232,6 +2239,18 @@ impl Core {
             Update::Within { parent, update } => self.acp_within(thread, parent, *update).await?,
         }
         Ok(())
+    }
+
+    /// How many entries the history had when the words `held` holds began,
+    /// counted as they begin.
+    fn said_after(&mut self, thread: ThreadId, held: fn(&AcpRun) -> &String) -> Option<usize> {
+        let run = self.acp.get(&thread).expect("caller checked");
+        if !held(run).is_empty() {
+            return run.said_after;
+        }
+        let after = Some(self.history_entries(thread).len());
+        self.acp.get_mut(&thread).expect("caller checked").said_after = after;
+        after
     }
 
     /// The agent went on by itself, without a prompt: what it said before
