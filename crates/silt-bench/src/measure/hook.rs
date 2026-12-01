@@ -100,7 +100,7 @@ async fn time_hooks(home: &Home, repo: &Path, session: &str, way: &Way<'_>) -> R
 }
 
 /// Runs `silt hook <event>` as Claude Code does, with the input on stdin.
-fn run_hook(home: &Home, repo: &Path, event: &str, input: &serde_json::Value) -> Result<(), Exn<BenchError>> {
+pub(super) fn run_hook(home: &Home, repo: &Path, event: &str, input: &serde_json::Value) -> Result<(), Exn<BenchError>> {
     let failed = || BenchError(format!("silt hook {event} failed"));
     let mut child =
         home.command(repo).args(["hook", event]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().or_raise(failed)?;

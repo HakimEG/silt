@@ -18,8 +18,10 @@ use silt_daemon::client;
 use silt_daemon::protocol::Request;
 
 use super::daemon::cpu_ns;
+use super::hook::run_hook;
 use crate::budgets::{
-    FOLDER_DISK, FOLDER_MEMORY, FOLDER_START, FOLDER_VIEW, Measured, REPO_DISK, REPO_MEMORY, REPO_START, REPO_VIEW,
+    FOLDER_DISK, FOLDER_MEMORY, FOLDER_RESTART, FOLDER_START, FOLDER_VIEW, Measured, REPO_DISK, REPO_MEMORY, REPO_RESTART,
+    REPO_START, REPO_VIEW,
 };
 use crate::daemon::{Daemon, Home};
 use crate::fixtures::{Fixtures, TreeSize, clone_repo, dirty, sparse_folder};
@@ -34,12 +36,16 @@ const QUIET_WINDOWS: usize = 3;
 const ASKED_EVERY: Duration = Duration::from_millis(10);
 /// Disk the run keeps free beyond what capture may copy.
 const SPARE_DISK: u64 = 1 << 30;
+/// How long a restart waits for the tree to look as one left alone does:
+/// a directory changed in the last 2 s is read again whatever was kept.
+const LEFT_ALONE: Duration = Duration::from_millis(2_500);
 
 struct Names {
     start: &'static str,
     memory: &'static str,
     disk: &'static str,
     view: &'static str,
+    restart: &'static str,
 }
 
 pub fn repo(
@@ -53,14 +59,15 @@ pub fn repo(
     let checkout = root.join("repo");
     clone_repo(&repo, &checkout).or_raise(|| BenchError("cannot clone the large repository".into()))?;
     dirty(&checkout, &shape).or_raise(|| BenchError("cannot change the large repository".into()))?;
-    let names = Names { start: REPO_START, memory: REPO_MEMORY, disk: REPO_DISK, view: REPO_VIEW };
+    let names = Names { start: REPO_START, memory: REPO_MEMORY, disk: REPO_DISK, view: REPO_VIEW, restart: REPO_RESTART };
     measure(silt, root, &checkout, &names)
 }
 
 pub fn folder(silt: &Path, root: &Path, size: TreeSize) -> Result<Vec<(&'static str, Measured)>, Exn<BenchError>> {
     let folder = root.join("folder");
     sparse_folder(&folder, &size.shape()).or_raise(|| BenchError("cannot write the folder of sparse files".into()))?;
-    let names = Names { start: FOLDER_START, memory: FOLDER_MEMORY, disk: FOLDER_DISK, view: FOLDER_VIEW };
+    let names =
+        Names { start: FOLDER_START, memory: FOLDER_MEMORY, disk: FOLDER_DISK, view: FOLDER_VIEW, restart: FOLDER_RESTART };
     measure(silt, root, &folder, &names)
 }
 
@@ -87,7 +94,7 @@ fn measure(silt: &Path, root: &Path, tree: &Path, names: &Names) -> Result<Vec<(
     let request = Request::StartSession {
         cwd: tree.clone(),
         agent: "claude".into(),
-        session_id: Some(session),
+        session_id: Some(session.clone()),
         isolated: false,
         existing: false,
         cloud: None,
@@ -114,7 +121,54 @@ fn measure(silt: &Path, root: &Path, tree: &Path, names: &Names) -> Result<Vec<(
         measured.push((names.view, Measured::Time(waited)));
     }
     eprintln!("silt-bench: {} of {} took {} more in the data dir", tree.display(), Measured::Bytes(size), Measured::Bytes(added));
+
+    // The first restart finds the tree as capture left it; the second, as
+    // the first did, which is what a restart costs from then on.
+    std::thread::sleep(LEFT_ALONE);
+    let first = restart(&home, &tree, &session, 0)?;
+    let again = restart(&home, &tree, &session, 1)?;
+    for (which, restarted) in [("first", &first), ("second", &again)] {
+        eprintln!(
+            "silt-bench: {} restarted ({which}): ready {}, first view {}, the unchanged tree compared at the first Bash call {}",
+            tree.display(),
+            Measured::Time(restarted.ready),
+            Measured::Time(restarted.view),
+            Measured::Time(restarted.compared)
+        );
+    }
+    measured.push((names.restart, Measured::Time(again.compared)));
     Ok(measured)
+}
+
+struct Restarted {
+    ready: Duration,
+    view: Duration,
+    compared: Duration,
+}
+
+/// Starts the daemon again on the unchanged tree: how long until it
+/// answers, shows the thread list, and has compared the checkout, as the
+/// agent's first Bash call after the restart has it do.
+fn restart(home: &Home, tree: &Path, session: &str, run: usize) -> Result<Restarted, Exn<BenchError>> {
+    let start = Instant::now();
+    let mut daemon = home.spawn()?;
+    daemon.ready()?;
+    let ready = start.elapsed();
+    home.request(&Request::Threads)?;
+    let view = start.elapsed();
+    for event in ["PreToolUse", "PostToolUse"] {
+        let input = serde_json::json!({
+            "session_id": session,
+            "hook_event_name": event,
+            "tool_name": "Bash",
+            "tool_use_id": format!("toolu_restart_{run}"),
+            "tool_input": { "command": "true" },
+        });
+        run_hook(home, tree, event, &input)?;
+    }
+    let compared = start.elapsed();
+    daemon.stop()?;
+    Ok(Restarted { ready, view, compared })
 }
 
 /// Asks for the thread list over and over, from before `StartSession` to
