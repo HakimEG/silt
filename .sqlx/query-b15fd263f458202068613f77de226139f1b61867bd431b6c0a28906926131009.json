@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT project, dir FROM large_scan_dismissals ORDER BY project, dir",
+  "describe": {
+    "columns": [
+      {
+        "name": "project",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "large_scan_dismissals",
+            "name": "project"
+          }
+        }
+      },
+      {
+        "name": "dir",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "large_scan_dismissals",
+            "name": "dir"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "b15fd263f458202068613f77de226139f1b61867bd431b6c0a28906926131009"
+}

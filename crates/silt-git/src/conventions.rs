@@ -111,7 +111,7 @@ fn seed(from: &Path, target: &Path) -> io::Result<bool> {
 /// rule such as `node_modules/` that only matches directories misses it.
 /// A gitignore rule matching exactly `path` from the repository's root:
 /// wildcards, backslashes and trailing spaces in the name are escaped.
-fn ignore_rule(path: &str) -> String {
+pub fn ignore_rule(path: &str) -> String {
     let mut rule = String::from("/");
     for ch in path.chars() {
         if matches!(ch, '*' | '?' | '[' | '\\') {
@@ -127,14 +127,20 @@ fn ignore_rule(path: &str) -> String {
 }
 
 fn exclude(checkout: &Repo, paths: &[String]) -> Result<(), GitError> {
-    if paths.is_empty() {
+    let rules: Vec<String> = paths.iter().map(|path| ignore_rule(path)).collect();
+    exclude_rules(checkout, &rules)
+}
+
+/// Adds `rules` to the checkout's own exclude file, `info/exclude` in its
+/// git directory, which only this clone reads; a rule there already is left.
+pub fn exclude_rules(checkout: &Repo, rules: &[String]) -> Result<(), GitError> {
+    if rules.is_empty() {
         return Ok(());
     }
     let exclude = String::from_utf8_lossy(&checkout.git(&["rev-parse", "--git-path", "info/exclude"], None)?).trim().to_owned();
     let exclude = checkout.root().join(exclude);
     let existing = fs::read_to_string(&exclude).unwrap_or_default();
-    let missing: Vec<String> =
-        paths.iter().map(|path| ignore_rule(path)).filter(|rule| !existing.lines().any(|line| line == rule)).collect();
+    let missing: Vec<&String> = rules.iter().filter(|rule| !existing.lines().any(|line| line == rule.as_str())).collect();
     if missing.is_empty() {
         return Ok(());
     }
@@ -143,7 +149,7 @@ fn exclude(checkout: &Repo, paths: &[String]) -> Result<(), GitError> {
         text.push('\n');
     }
     for rule in missing {
-        text.push_str(&rule);
+        text.push_str(rule);
         text.push('\n');
     }
     fs::create_dir_all(exclude.parent().expect("info/exclude has a parent"))?;

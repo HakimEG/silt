@@ -23,6 +23,7 @@ impl Request {
                 | Request::Commits { .. }
                 | Request::Unwritten { .. }
                 | Request::Waiting { .. }
+                | Request::LargeScans
                 | Request::Handoff { .. }
                 | Request::Comments { .. }
                 | Request::Queue { .. }
@@ -1480,7 +1481,90 @@ pub enum Request {
     },
     /// What the blobs kept as files are kept for.
     StorageKept,
+    /// Each checkout's scan that took in so much that a directory most
+    /// likely isn't ignored yet, and the directories projects are meant to
+    /// record (#221).
+    LargeScans,
+    /// Ignores the directory `dir` a large scan of `thread`'s checkout here
+    /// named, in its `.gitignore` or in this clone only, and takes its files
+    /// out of the thread.
+    IgnoreLargeScan {
+        thread: String,
+        dir: String,
+        place: IgnorePlace,
+    },
+    /// Notes that project `repo` is meant to record `dir`, so no scan warns
+    /// about it again; without `dir`, only hides the current warning.
+    DismissLargeScan {
+        repo: String,
+        dir: Option<String>,
+    },
+    /// Lets scans of `repo` warn about `dir` again.
+    WarnAgain {
+        repo: String,
+        dir: String,
+    },
     Shutdown,
+}
+
+/// Where a directory is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum IgnorePlace {
+    /// The repository's root `.gitignore`, a change in the thread.
+    Gitignore,
+    /// The clone's own `info/exclude`; for a folder without git, the one
+    /// Silt keeps for it.
+    Exclude,
+}
+
+/// A scan of a checkout that took in at least `large_scan::FILES` new
+/// files or `large_scan::BYTES` of new bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LargeScan {
+    /// The project.
+    pub repo: String,
+    pub thread: String,
+    pub files: u64,
+    /// Bytes of the new files small enough to be copied or merged as text.
+    pub bytes: u64,
+    /// The directory most of them came from, when one holds most.
+    pub dir: Option<String>,
+    pub dir_files: u64,
+    pub dir_bytes: u64,
+    /// The checkout is a folder without git (ADR 0147), so only Silt's
+    /// exclude file for it can ignore.
+    pub folder: bool,
+}
+
+/// A directory a project is meant to record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RecordedDir {
+    pub repo: String,
+    pub dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LargeScans {
+    pub scans: Vec<LargeScan>,
+    pub dismissed: Vec<RecordedDir>,
+}
+
+/// What ignoring a large scan's directory did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LargeScanIgnored {
+    /// The rule written, as `/web/node_modules/`.
+    pub rule: String,
+    /// The file it went in, as the person knows it: `.gitignore`,
+    /// `.git/info/exclude`, or none for a folder's own excludes.
+    pub file: Option<String>,
+    /// The files taken out of the thread.
+    pub files: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3477,6 +3561,11 @@ mod tests {
             StartOptions::decl(&config),
             ChatSettings::decl(&config),
             StorageView::decl(&config),
+            IgnorePlace::decl(&config),
+            LargeScan::decl(&config),
+            RecordedDir::decl(&config),
+            LargeScans::decl(&config),
+            LargeScanIgnored::decl(&config),
             StorageCheck::decl(&config),
             KeptKind::decl(&config),
             KeptPart::decl(&config),

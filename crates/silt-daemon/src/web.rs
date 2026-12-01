@@ -269,6 +269,10 @@ fn api_routes() -> Router<Web> {
         .route("/api/folders", get(subfolders))
         .route("/api/projects/home", axum::routing::put(project_home))
         .route("/api/projects/record-limit", get(record_limit).put(set_record_limit))
+        .route("/api/large-scans", get(large_scans))
+        .route("/api/large-scans/ignore", post(ignore_large_scan))
+        .route("/api/large-scans/dismiss", post(dismiss_large_scan))
+        .route("/api/large-scans/warn-again", post(warn_again))
         .route("/api/chats/settings", get(chat_settings).put(set_chat_settings))
         .route("/api/models", get(models))
         .route("/api/models/pull", post(model_pull))
@@ -2268,6 +2272,42 @@ async fn record_limit(State(web): State<Web>, Query(query): Query<RecordLimitQue
 
 async fn set_record_limit(State(web): State<Web>, Json(body): Json<silt_proto::view::SetRecordLimit>) -> HttpResponse {
     ask(&web, Request::SetRecordLimit(body)).await
+}
+
+async fn large_scans(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::LargeScans).await
+}
+
+#[derive(Deserialize)]
+struct IgnoreLargeScan {
+    thread: String,
+    dir: String,
+    place: crate::protocol::IgnorePlace,
+}
+
+async fn ignore_large_scan(State(web): State<Web>, Json(body): Json<IgnoreLargeScan>) -> HttpResponse {
+    ask(&web, Request::IgnoreLargeScan { thread: body.thread, dir: body.dir, place: body.place }).await
+}
+
+#[derive(Deserialize)]
+struct DismissLargeScan {
+    repo: String,
+    #[serde(default)]
+    dir: Option<String>,
+}
+
+async fn dismiss_large_scan(State(web): State<Web>, Json(body): Json<DismissLargeScan>) -> HttpResponse {
+    ask(&web, Request::DismissLargeScan { repo: body.repo, dir: body.dir }).await
+}
+
+#[derive(Deserialize)]
+struct WarnAgain {
+    repo: String,
+    dir: String,
+}
+
+async fn warn_again(State(web): State<Web>, Json(body): Json<WarnAgain>) -> HttpResponse {
+    ask(&web, Request::WarnAgain { repo: body.repo, dir: body.dir }).await
 }
 
 async fn project_home(State(web): State<Web>, Json(body): Json<ProjectHome>) -> HttpResponse {
