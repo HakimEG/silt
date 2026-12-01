@@ -238,3 +238,60 @@ fn reverts_and_forks_go_on_past_an_unrecorded_file_a_fork_copies_one_unchanged_a
     let again = laptop.run(&["record", "levels.pak"]);
     assert!(String::from_utf8_lossy(&again.stderr).contains("recorded already"));
 }
+
+#[test]
+fn the_daemon_takes_hooks_while_a_large_file_is_recorded_and_stop_ends_it() {
+    let world = world();
+    let laptop = &world.laptop;
+    laptop.stdout(&["workspace", "record-limit", "--set", "1"]);
+    // Sparse: as large as reading takes seconds, without taking the disk.
+    let size: u64 = 8 << 30;
+    let file = laptop.repo.join("disk.img");
+    fs::File::create(&file).and_then(|created| created.set_len(size)).expect("a sparse file");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(laptop);
+    assert_eq!(content_of(laptop, &thread, "disk.img"), Some(Content::Unrecorded { size }));
+
+    let recording = format!("/api/threads/{thread}/recording?path=disk.img");
+    let read_so_far = || laptop.web("GET", &recording, None)["read"].as_u64();
+    let mut record = laptop
+        .command(&["record", "disk.img"], &[])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("silt runs");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !read_so_far().is_some_and(|read| read > 0) {
+        assert!(record.try_wait().expect("waits").is_none(), "the file is still being read: {}", laptop.daemon_log());
+        assert!(std::time::Instant::now() < deadline, "the file is being read: {}", laptop.daemon_log());
+    }
+
+    let asked = std::time::Instant::now();
+    laptop.next_turn();
+    let took = asked.elapsed();
+    let read = read_so_far();
+    eprintln!("a hook took {took:?} while {size} bytes were recorded; {read:?} read after");
+    assert!(read.is_some_and(|read| read < size), "the hook was answered while the file was read: {}", laptop.daemon_log());
+    assert!(took < Duration::from_secs(1), "the hook took {took:?}: {}", laptop.daemon_log());
+
+    let asked = std::time::Instant::now();
+    laptop.web("POST", &format!("/api/threads/{thread}/record/stop"), Some(serde_json::json!({ "path": "disk.img" })));
+    let stopped = record.wait_with_output().expect("silt record ends");
+    eprintln!("Stop ended the recording in {:?}", asked.elapsed());
+    assert!(!stopped.status.success());
+    assert!(String::from_utf8_lossy(&stopped.stderr).contains("stopped; nothing was recorded"), "{stopped:?}");
+    assert_eq!(read_so_far(), None);
+    assert_eq!(content_of(laptop, &thread, "disk.img"), Some(Content::Unrecorded { size }));
+
+    // Recorded again, and ended as the daemon stops.
+    let mut record = laptop.command(&["record", "disk.img"], &[]).spawn().expect("silt runs");
+    while !read_so_far().is_some_and(|read| read > 0) {
+        assert!(record.try_wait().expect("waits").is_none(), "the file is still being read: {}", laptop.daemon_log());
+    }
+    let asked = std::time::Instant::now();
+    laptop.silt(&["daemon", "stop"]);
+    eprintln!("the daemon stopped in {:?}, mid-recording", asked.elapsed());
+    assert!(asked.elapsed() < Duration::from_secs(10));
+    assert!(!record.wait().expect("silt record ends").success());
+    assert_eq!(content_of(laptop, &thread, "disk.img"), Some(Content::Unrecorded { size }));
+}
