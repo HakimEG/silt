@@ -455,6 +455,7 @@ pub struct Core {
     /// The directories each project is meant to record, which never warn,
     /// loaded from the store when first asked.
     pub(crate) large_scan_dismissed: Option<HashMap<String, HashSet<String>>>,
+    pub(crate) large_scan_limits: crate::large_scan::Limits,
 }
 
 /// Pulled deltas whose search rows are written in one turn of the daemon.
@@ -886,6 +887,7 @@ impl Core {
             as_listed: HashMap::new(),
             large_scans: HashMap::new(),
             large_scan_dismissed: None,
+            large_scan_limits: crate::large_scan::Limits::from_env(),
         };
         for thread in core.store.threads().await? {
             core.threads.insert(thread.id, thread);

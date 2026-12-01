@@ -19,6 +19,33 @@ pub(crate) const SMALL: u64 = silt_proto::BLOB_CHUNK;
 /// How long without new files ends a scan the watcher's batches make up.
 pub(crate) const QUIET: Duration = Duration::from_secs(10 * 60);
 
+/// What one scan takes in before it warns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limits {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { files: FILES, bytes: BYTES }
+    }
+}
+
+impl Limits {
+    /// [`FILES`] and [`BYTES`]; a debug build takes `SILT_LARGE_SCAN_FILES`
+    /// instead of [`FILES`], so tests trip the warning with a few files.
+    pub(crate) fn from_env() -> Self {
+        let mut limits = Self::default();
+        if cfg!(debug_assertions)
+            && let Some(files) = std::env::var("SILT_LARGE_SCAN_FILES").ok().and_then(|files| files.parse().ok())
+        {
+            limits.files = files;
+        }
+        limits
+    }
+}
+
 /// Files and bytes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Count {
@@ -37,8 +64,8 @@ impl Count {
         self.bytes = self.bytes.saturating_sub(other.bytes);
     }
 
-    fn over(self) -> bool {
-        self.files >= FILES || self.bytes >= BYTES
+    fn over(self, limits: Limits) -> bool {
+        self.files >= limits.files || self.bytes >= limits.bytes
     }
 }
 
@@ -52,6 +79,7 @@ pub(crate) struct Heaviest {
 /// What a checkout's current scan took in.
 #[derive(Debug, Default)]
 pub(crate) struct Tally {
+    limits: Limits,
     total: Count,
     /// Every directory a new file is under, at each depth, by its path
     /// without a trailing `/`.
@@ -60,11 +88,15 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
+    pub(crate) fn new(limits: Limits) -> Self {
+        Self { limits, ..Self::default() }
+    }
+
     /// Counts a new file at `path`, of `size` bytes, starting a new scan
     /// when the last file came longer than [`QUIET`] ago.
     pub(crate) fn add(&mut self, path: &str, size: u64, now: Instant) {
         if self.last.is_some_and(|last| now.duration_since(last) > QUIET) {
-            *self = Self::default();
+            *self = Self::new(self.limits);
         }
         self.last = Some(now);
         let bytes = if size <= SMALL { size } else { 0 };
@@ -83,7 +115,7 @@ impl Tally {
 
     /// Whether this scan took in enough to warn.
     pub(crate) fn over(&self) -> bool {
-        self.total.over()
+        self.total.over(self.limits)
     }
 
     /// Leaves out what came from `dir`, which was ignored or is meant to be
@@ -111,7 +143,7 @@ impl Tally {
     /// are spread out. Measured in bytes when only bytes are over, else in
     /// files.
     pub(crate) fn heaviest(&self) -> Option<Heaviest> {
-        let by_bytes = self.total.files < FILES && self.total.bytes >= BYTES;
+        let by_bytes = self.total.files < self.limits.files && self.total.bytes >= self.limits.bytes;
         let measure = |count: &Count| if by_bytes { count.bytes } else { count.files };
         let mut children: HashMap<&str, Vec<(&str, Count)>> = HashMap::new();
         for (path, count) in &self.dirs {
@@ -202,6 +234,20 @@ mod tests {
         assert_eq!(tally.total(), Count { files: 1_201, bytes: 200 * (6 << 20) + 10_000 });
         assert!(tally.over());
         assert_eq!(tally.heaviest().map(|heaviest| heaviest.dir), Some(".cache/hub".to_owned()));
+    }
+
+    #[test]
+    fn lower_limits_warn_sooner_and_survive_a_new_scan() {
+        let limits = Limits { files: 50, ..Limits::default() };
+        let (mut tally, now) = (Tally::new(limits), Instant::now());
+        for n in 0..49 {
+            tally.add(&format!("node_modules/f{n}"), 1, now);
+        }
+        assert!(!tally.over());
+        tally.add("node_modules/f49", 1, now);
+        assert!(tally.over());
+        tally.add("node_modules/late", 1, now + QUIET + Duration::from_secs(1));
+        assert_eq!(tally.limits, limits, "a new scan keeps the limits");
     }
 
     #[test]
@@ -312,7 +358,8 @@ mod core_side {
             let new: Vec<(String, u64)> = new.into_iter().map(|(path, size)| (path.clone(), size)).collect();
             let project = self.project_of(checkout_id).unwrap_or_default();
             let dismissed = self.dismissed_dirs().await?.get(&project).cloned().unwrap_or_default();
-            let (tally, now) = (self.large_scans.entry(checkout_id).or_default(), Instant::now());
+            let limits = self.large_scan_limits;
+            let (tally, now) = (self.large_scans.entry(checkout_id).or_insert_with(|| super::Tally::new(limits)), Instant::now());
             for (path, size) in new {
                 if !dismissed.iter().any(|dir| under(&path, dir)) {
                     tally.add(&path, size, now);
