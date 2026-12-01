@@ -3242,14 +3242,16 @@ fn a_terminals_sandboxed_agent_is_restarted_with_the_folder_it_was_granted() {
     let ran = env.run_with(&["claude"], &[("FAKE_FOLDER", &lib.to_string_lossy())]);
     let said = String::from_utf8_lossy(&ran.stderr).into_owned();
     assert!(ran.status.success(), "{said}");
-    assert!(
-        said.contains(&format!("restarting Claude Code in its sandbox: {} is now in your sandbox, read-only", lib.display())),
-        "{said}"
-    );
+    let note = format!("{} is now in your sandbox, read-only", lib.display());
+    assert!(said.contains("restarting Claude Code in its sandbox: ") && said.contains(&note), "{said}");
     assert!(!env.repo.join("folder-not-restarted").exists(), "{said}");
     assert_eq!(fs::read_to_string(env.repo.join("folder-seen")).expect("resumed"), "notes.md", "{said}");
+    // Resumed with Silt's notice, not as if the person had said it.
     let told = fs::read_to_string(env.repo.join("folder-told")).expect("resumed");
-    assert!(told.starts_with(&format!("{} is now in your sandbox, read-only", lib.display())), "told: {told}");
+    assert!(
+        told.starts_with("<silt-notice>") && told.contains("from Silt, not from the user") && told.contains(&note),
+        "told: {told}"
+    );
     assert!(started.elapsed() < std::time::Duration::from_secs(25), "restarted at the turn's end, not after waiting");
 }
 
