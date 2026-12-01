@@ -29,13 +29,6 @@ const REFUSALS_KEPT: usize = 20;
 const JUDGES_FILE: &str = "judges.json";
 /// Who a note from Silt itself is by.
 pub(crate) const SILT: &str = "Silt";
-/// Why Antigravity isn't run as Auto's judge (ADR 0156).
-const AGY_JUDGE_REFUSAL: &str =
-    "Antigravity can't run as Auto's judge; choose another agent in Settings › Auto or under Auto in the permissions menu";
-
-fn is_agy(agent_id: &str) -> bool {
-    silt_workspace::agent_key(agent_id).as_str() == "agy"
-}
 
 /// What Auto's check holds for one run of a thread's agent.
 #[derive(Default)]
@@ -257,9 +250,6 @@ impl Core {
                 own
             }
         };
-        if is_agy(&info.id) {
-            return Err(CoreError::Invalid(AGY_JUDGE_REFUSAL.into()));
-        }
         let name = self.judge_name(&info, model.as_deref());
         let run = self.acp.get(&thread).expect("checked above");
         let mut start = Start {
@@ -290,9 +280,6 @@ impl Core {
 
     /// Whether the workspace lets `info`'s agent run, and so judge.
     fn judge_allowed(&self, workspace: &silt_workspace::Workspace, info: &AgentInfo) -> bool {
-        if is_agy(&info.id) {
-            return false;
-        }
         let custom = registry::custom(&self.data_dir).iter().any(|own| own.id == info.id);
         let choice = if custom {
             silt_workspace::AgentChoice::Custom { name: info.name.clone() }
@@ -544,9 +531,6 @@ impl Core {
             return Err(CoreError::Invalid(format!("{source} set who checks in {}", workspace.name)));
         }
         if let Some(Judge::Agent { agent, .. }) = &judge {
-            if is_agy(agent) {
-                return Err(CoreError::Invalid(AGY_JUDGE_REFUSAL.into()));
-            }
             let info = std::iter::once(registry::local_agent(&crate::acp::silt_exe()))
                 .chain(registry::all(&self.data_dir))
                 .find(|info| info.id == *agent)
