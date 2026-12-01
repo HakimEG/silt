@@ -19,6 +19,9 @@ echo "pnpm -C web build"
 echo "cargo install --locked --path crates/silt-cli" >&2
 echo "   Compiling silt-types v0.0.1"
 echo "   Compiling silt-cli v0.0.1"
+if [ -n "${SLEEP_THE_BUILD:-}" ]; then
+    sleep "$SLEEP_THE_BUILD"
+fi
 if [ -n "${FAIL_THE_BUILD:-}" ]; then
     echo "error: could not compile silt-cli" >&2
     exit 101
@@ -272,6 +275,10 @@ impl Setup {
 /// waiting on a permission, and `silt update` from that copy started: the
 /// update installs and waits for the agent to restart the daemon.
 fn an_update_waiting_on_an_agent(setup: &Setup) -> (u32, String, std::process::Child) {
+    an_update_waiting_on_an_agent_with(setup, &[])
+}
+
+fn an_update_waiting_on_an_agent_with(setup: &Setup, extra_envs: &[(&str, &str)]) -> (u32, String, std::process::Child) {
     let fake = Path::new(env!("CARGO_BIN_EXE_silt")).with_file_name("silt-fake-agent");
     assert!(fake.is_file(), "{} isn't built; run `cargo build -p silt-fake-agent`", fake.display());
     fs::create_dir_all(setup.home.join("silt")).expect("dir");
@@ -298,7 +305,8 @@ fn an_update_waiting_on_an_agent(setup: &Setup) -> (u32, String, std::process::C
 
     let source = env!("CARGO_BIN_EXE_silt");
     let installed_text = installed.to_string_lossy().into_owned();
-    let envs = [("SILT_TEST_SOURCE", source), ("SILT_TEST_INSTALLED", installed_text.as_str())];
+    let mut envs = vec![("SILT_TEST_SOURCE", source), ("SILT_TEST_INSTALLED", installed_text.as_str())];
+    envs.extend_from_slice(extra_envs);
     let runner = setup
         .silt_at(&installed, &["update"], &envs)
         .stdout(std::process::Stdio::null())
@@ -344,6 +352,27 @@ fn an_update_restarts_the_daemon_once_the_agent_mid_turn_finishes() {
 fn restart_now_ends_the_wait_for_an_agent() {
     let setup = Setup::new();
     let (before, _thread, mut runner) = an_update_waiting_on_an_agent(&setup);
+
+    let (status, said) = setup.web("POST", "/api/update/restart");
+    assert_eq!(status, "200", "{said}");
+    assert!(common::eventually(|| setup.state()["outcome"]["kind"] == "done"), "the update finishes: {}", setup.state());
+    assert!(runner.wait().expect("the update ends").success());
+    assert_ne!(setup.daemon_pid(), before, "the daemon runs the new build");
+}
+
+#[test]
+fn an_update_waiting_after_a_build_stays_live_in_the_web_api() {
+    let setup = Setup::new();
+    // Longer than the old 2s process-start-time window so `silt update restart`
+    // starts well after `state.started_ms` and proves the lock keeps it live.
+    let (before, _thread, mut runner) = an_update_waiting_on_an_agent_with(&setup, &[("SLEEP_THE_BUILD", "3")]);
+
+    let (status, view) = setup.web("GET", "/api/update");
+    assert_eq!(status, "200", "{view}");
+    assert_eq!(view["run"]["outcome"]["kind"], "waiting", "still live through the restart handoff: {view}");
+    assert_eq!(view["run"]["outcome"]["agents"], 1, "{view}");
+    let (start_status, start_body) = setup.web("POST", "/api/update/start");
+    assert_eq!(start_status, "400", "a second update is refused while the lock is held: {start_body}");
 
     let (status, said) = setup.web("POST", "/api/update/restart");
     assert_eq!(status, "200", "{said}");

@@ -78,7 +78,10 @@ pub fn run(echo: bool) -> Result<(), Exn<CliError>> {
     // build found at the same path.
     let exe = env::current_exe().or_raise(|| CliError("cannot find the silt executable".into()))?;
     let before = run::read_state(&data);
-    if before.as_ref().is_some_and(|before| before.in_flight() && before.pid != std::process::id() && run::runner_alive(before)) {
+    if before
+        .as_ref()
+        .is_some_and(|before| before.in_flight() && before.pid != std::process::id() && run::runner_alive(&data, before))
+    {
         return Err(fail("an update is already running; Settings › Updates shows how far it got"));
     }
     match build.channel {
@@ -93,9 +96,16 @@ pub fn run(echo: bool) -> Result<(), Exn<CliError>> {
     let (source, built) = check::updatable(&build)
         .map(|(source, built)| (source.clone(), built.clone()))
         .map_err(|reason| fail(format!("no update: {}", reason.explain())))?;
+    // Held through `silt update restart` so the daemon never thinks the
+    // runner died if wall-clock boot time drifts or the restart waits on agents.
+    let Some(_lock) = run::RunnerLock::acquire(&data).or_raise(|| CliError("cannot lock the update directory".into()))? else {
+        return Err(fail("an update is already running; Settings › Updates shows how far it got"));
+    };
+    let before = run::read_state(&data);
     let desktop = exe.with_file_name(if cfg!(windows) { "silt-desktop.exe" } else { "silt-desktop" }).is_file();
     let windows = matches!(source, Source::Wsl { .. }) || silt_os::in_wsl().is_some();
-    let state = RunState::new(std::process::id(), now_ms(), Some(built), run::expected(desktop, windows), before.as_ref());
+    let mut state = RunState::new(std::process::id(), now_ms(), Some(built), run::expected(desktop, windows), before.as_ref());
+    state.locked = true;
     let mut runner = Runner::start(&data, state, echo)?;
     if let Err(message) = runner.install(&build, &source) {
         runner.state.finish(Outcome::Failed { message: message.clone() }, now_ms());
@@ -133,6 +143,17 @@ pub fn restart() -> Result<(), Exn<CliError>> {
     let mut state = run::read_state(&data)
         .filter(RunState::in_flight)
         .unwrap_or_else(|| RunState::new(std::process::id(), now_ms(), None, vec![Phase::Restart], None));
+    // `silt update run` holds the lock until we return; take it ourselves when
+    // run standalone or spawned by an older build that didn't lock.
+    let _lock = if state.locked && run::lock_held(&data) {
+        None
+    } else {
+        let acquired = run::RunnerLock::acquire(&data).ok().flatten();
+        if acquired.is_some() {
+            state.locked = true;
+        }
+        acquired
+    };
     // This process carries the run on from here.
     state.pid = std::process::id();
     state.begin(Phase::Restart, now_ms());
