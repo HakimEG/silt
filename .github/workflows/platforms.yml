@@ -10,6 +10,10 @@
 #
 # As in ci.yml, a fork's pull request runs here without approval, so
 # nothing here may need a secret or a write permission.
+#
+# macOS tries arm64 first. When no arm64 runner takes the job within
+# ARM64_WAIT_MINUTES, the same steps run on Intel, and the queued arm64 job is
+# cancelled through the concurrency group both share (ADR 0159).
 name: platforms
 
 on:
@@ -33,6 +37,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # The tests don't need the web UI, and building it needs Node.js and pnpm.
   SILT_SKIP_WEB_BUILD: "1"
+  # Most arm64 jobs that get a runner at all get it within 10 minutes; the
+  # ones that don't are dropped by GitHub after about 25.
+  ARM64_WAIT_MINUTES: 10
 
 jobs:
   check:
@@ -46,11 +53,16 @@ jobs:
           - name: Windows
             runner: windows-2025
     runs-on: ${{ matrix.runner }}
+    # macOS Intel (advisory) joins this group to cancel a job still waiting
+    # for an arm64 runner. No secret or write permission needed.
+    concurrency:
+      group: platforms-${{ github.run_id }}-${{ matrix.name }}
+      cancel-in-progress: true
     timeout-minutes: 150
-    defaults:
+    defaults: &bash
       run:
         shell: bash
-    steps:
+    steps: &check-steps
       # Tests compare files byte for byte, and migrations are checksummed.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,6 +100,69 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
+
+  # Whether an arm64 runner took the macOS job within ARM64_WAIT_MINUTES of
+  # its queueing. Only reads the run's jobs, as a fork's token can.
+  macos-runner:
+    name: macOS arm64 runner (advisory)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+    outputs:
+      fallback: ${{ steps.wait.outputs.fallback }}
+    steps:
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
+        run: |
+          set -u
+          seen=
+          while :; do
+            if job=$(gh api "$JOBS" --jq '[.jobs[] | select(.name == "macOS (advisory)")] | last // empty'); then
+              if [ -n "$job" ]; then
+                seen=$(jq -r '[.status, .runner_name // "", .created_at] | join("|")' <<<"$job")
+              fi
+            else
+              echo "::warning::Couldn't list this run's jobs"
+            fi
+            IFS='|' read -r status runner created <<<"$seen"
+            if [ -n "${runner:-}" ] || [ "${status:-}" = in_progress ]; then
+              echo "arm64 runner: ${runner:-assigned}"
+              echo fallback=false >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "${status:-}" = completed ]; then
+              # Dropped by GitHub before any runner took it.
+              break
+            fi
+            if [ -n "${created:-}" ] && [ $(( $(date +%s) - $(date -d "$created" +%s) )) -ge $(( ARM64_WAIT_MINUTES * 60 )) ]; then
+              break
+            fi
+            if [ -z "$seen" ] && [ "$SECONDS" -ge $(( ARM64_WAIT_MINUTES * 60 + 300 )) ]; then
+              echo "::warning::Never saw the macOS job; not falling back"
+              echo fallback=false >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 30
+          done
+          msg="No arm64 runner took macOS (advisory) within $ARM64_WAIT_MINUTES minutes: macOS Intel (advisory) is this run's macOS result."
+          echo "::notice title=macOS on Intel::$msg"
+          echo "$msg" >>"$GITHUB_STEP_SUMMARY"
+          echo fallback=true >>"$GITHUB_OUTPUT"
+
+  macos-intel:
+    name: macOS Intel (advisory)
+    needs: macos-runner
+    if: needs.macos-runner.outputs.fallback == 'true'
+    runs-on: macos-15-intel
+    concurrency:
+      group: platforms-${{ github.run_id }}-macOS
+      cancel-in-progress: true
+    timeout-minutes: 150
+    defaults: *bash
+    steps: *check-steps
 
   # The Linux `silt` the WSL distribution runs in `wsl`.
   linux-binaries:

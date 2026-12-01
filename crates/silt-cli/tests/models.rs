@@ -207,7 +207,7 @@ fn releases() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
     drop(listener);
-    let assets: Vec<serde_json::Value> = ["macos-arm64", "ubuntu-vulkan-x64", "ubuntu-vulkan-arm64"]
+    let assets: Vec<serde_json::Value> = ["macos-arm64", "macos-x64", "ubuntu-vulkan-x64", "ubuntu-vulkan-arm64"]
         .iter()
         .map(|kind| {
             json!({"name": format!("llama-b9999-bin-{kind}.tar.gz"), "browser_download_url": format!("{url}/download/build.tar.gz"),
