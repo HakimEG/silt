@@ -20,6 +20,7 @@ mod remembered;
 mod ssh;
 mod theme;
 mod timeline;
+mod wsl;
 mod zoom;
 
 use std::collections::{BTreeMap, HashMap};
@@ -94,9 +95,40 @@ struct State {
     early: Mutex<Option<(Target, Finding)>>,
     /// Whether the time the UI first showed was noted.
     timed: AtomicBool,
+    /// How each WSL distribution's daemon stands (ADR 0160).
+    wsl: wsl::Distributions,
+    /// At launch, whether the distribution last shown answers where it last
+    /// was; if not, the window shows this computer meanwhile (ADR 0160).
+    launch_check: Mutex<Option<JoinHandle<Option<Url>>>>,
+    /// The window shows this computer only because the backend last shown
+    /// wasn't up at launch, which stays the one the next launch tries first.
+    fell_back: AtomicBool,
 }
 
 impl State {
+    fn new() -> Self {
+        Self {
+            ui: Mutex::default(),
+            target: Mutex::default(),
+            shown: Mutex::default(),
+            backends: OnceLock::new(),
+            app: OnceLock::new(),
+            key: new_key(),
+            view: Mutex::default(),
+            view_file: OnceLock::new(),
+            listings: Mutex::default(),
+            uis: Mutex::default(),
+            poke: AtomicBool::new(false),
+            local_files: Arc::default(),
+            remembered: OnceLock::new(),
+            early: Mutex::default(),
+            timed: AtomicBool::new(false),
+            wsl: wsl::Distributions::default(),
+            launch_check: Mutex::default(),
+            fell_back: AtomicBool::new(false),
+        }
+    }
+
     fn known(&self) -> Vec<Backend> {
         self.backends.get().map_or_else(|| vec![Backend::Native], |backends| backends.known())
     }
@@ -125,6 +157,13 @@ impl State {
                     && let Some(version) = backends.machines.local_version()
                 {
                     entry["version"] = version.into();
+                }
+                // How its daemon stands, as a machine's connection does (ADR 0160).
+                if let Backend::Wsl(distribution) = backend
+                    && let (Some(entry), serde_json::Value::Object(fields)) =
+                        (entry.as_object_mut(), wsl::fields(&self.wsl.standing(distribution)))
+                {
+                    entry.extend(fields);
                 }
                 entry
             })
@@ -241,23 +280,7 @@ fn main() {
     // `wsl.exe` can take a second, before anything showed.
     let finding = std::thread::spawn(known_backends);
     let args: Vec<String> = env::args().collect();
-    let state = Arc::new(State {
-        ui: Mutex::default(),
-        target: Mutex::default(),
-        shown: Mutex::default(),
-        backends: OnceLock::new(),
-        app: OnceLock::new(),
-        key: new_key(),
-        view: Mutex::default(),
-        view_file: OnceLock::new(),
-        listings: Mutex::default(),
-        uis: Mutex::default(),
-        poke: AtomicBool::new(false),
-        local_files: Arc::default(),
-        remembered: OnceLock::new(),
-        early: Mutex::default(),
-        timed: AtomicBool::new(false),
-    });
+    let state = Arc::new(State::new());
     let (linked, closing, serving) = (state.clone(), state.clone(), state.local_files.clone());
     tauri::Builder::default()
         // A second launch, a `silt://` link among them, shows the window
@@ -307,10 +330,18 @@ fn main() {
             }
             let silts = Arc::new(Silts::load(dir.as_ref().map(|dir| dir.join(WSL_SILTS))));
             app.manage(silts.clone());
+            if !opened_by_link {
+                launch_on_what_answers(&state);
+            }
             let shown = state.target.lock().expect("lock").backend.clone();
             let shown_label = shown.label();
-            let (starting, fixed) = (silts.clone(), state.backends.get().expect("set").fixed.clone());
-            std::thread::spawn(move || start_the_others(&fixed, &shown, &native_silt(), &starting));
+            let (starting, bringing, fixed) = (silts.clone(), state.clone(), state.backends.get().expect("set").fixed.clone());
+            std::thread::spawn(move || {
+                start_the_others(&fixed, &shown, &native_silt(), &|distribution| {
+                    // The page says how it went, and the window tries again when it's picked.
+                    let _ = bring_up(&bringing, &starting, distribution);
+                });
+            });
             let (gathering, finding) = (state.clone(), silts.clone());
             std::thread::spawn(move || gather(&gathering, &finding));
             look_early(&state, &silts);
@@ -679,7 +710,25 @@ fn keep_ui(window: &WebviewWindow, state: &State, silts: &Silts, dir: Option<&Pa
     let mut showing: Option<Target> = None;
     let mut lost = true;
     let mut failures = 0;
+    let mut answered_at_launch: Option<(Target, Url)> = None;
     loop {
+        // At launch, the distribution last shown only if it answers at once;
+        // else this computer, while the distribution comes up (ADR 0160).
+        let check = if showing.is_none() { state.launch_check.lock().expect("lock").take() } else { None };
+        if let Some(check) = check {
+            let last = state.target.lock().expect("lock").clone();
+            match check.join().ok().flatten() {
+                Some(ui) => {
+                    timeline::mark(format_args!("{}'s UI answers where it last was", last.backend.label()));
+                    answered_at_launch = Some((last, ui));
+                }
+                None => {
+                    timeline::mark(format_args!("{} isn't up yet: showing This computer meanwhile", last.backend.label()));
+                    fall_back(state);
+                    state.tell();
+                }
+            }
+        }
         let wanted = state.target.lock().expect("lock").clone();
         let known = state.ui.lock().expect("lock").clone();
         if !lost
@@ -707,7 +756,8 @@ fn keep_ui(window: &WebviewWindow, state: &State, silts: &Silts, dir: Option<&Pa
         // Another backend or project starts on its own page.
         let carried = if showing.as_ref() == Some(&wanted) { known.as_ref() } else { None };
         let finding = Instant::now();
-        let found = found_early(state, &wanted).unwrap_or_else(|| {
+        let at_launch = answered_at_launch.take().filter(|(target, _)| *target == wanted).map(|(_, ui)| Ok(ui));
+        let found = at_launch.or_else(|| found_early(state, &wanted)).unwrap_or_else(|| {
             timeline::mark(format_args!("finding {}'s UI", wanted.backend.label()));
             open_ui(&wanted, &program, silts, state)
         });
@@ -742,7 +792,11 @@ fn keep_ui(window: &WebviewWindow, state: &State, silts: &Silts, dir: Option<&Pa
         }
         match opened {
             Ok(()) => {
+                // This computer shown because the backend last shown wasn't up isn't
+                // kept: the next launch tries that one first again.
+                let fallback = showing.is_none() && state.fell_back.load(Ordering::SeqCst);
                 if showing.as_ref().is_none_or(|shown| shown.backend != wanted.backend)
+                    && !fallback
                     && let Some(dir) = dir
                 {
                     remember_backend(dir, &wanted.backend);
@@ -806,6 +860,7 @@ fn gather(state: &State, silts: &Silts) {
     // When each backend may next be looked for again, and how many times it failed.
     let mut again: HashMap<String, (Instant, u32)> = HashMap::new();
     loop {
+        notice_stopped_distributions(state);
         let all = state.view.lock().expect("lock").list == List::All;
         let mut listings = BTreeMap::new();
         if all {
@@ -848,6 +903,9 @@ fn gather(state: &State, silts: &Silts) {
                     }
                     None => {
                         state.uis.lock().expect("lock").remove(&id);
+                        if let Backend::Wsl(distribution) = &backend {
+                            stand(state, distribution, wsl::Standing::Idle);
+                        }
                         if due {
                             reconnect(state, &backend);
                             back_off(&mut again, &id);
@@ -863,6 +921,26 @@ fn gather(state: &State, silts: &Silts) {
         let until = Instant::now() + GATHER_EVERY;
         while Instant::now() < until && !state.poke.swap(false, Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Has a distribution the window doesn't show, connected and no longer
+/// answering, read as idle rather than connected (ADR 0160). The window
+/// finds the one it shows again itself.
+fn notice_stopped_distributions(state: &State) {
+    let shown = state.shown.lock().expect("lock").clone();
+    for backend in state.known() {
+        let Backend::Wsl(distribution) = &backend else {
+            continue;
+        };
+        if Some(&backend) == shown.as_ref() || state.wsl.standing(distribution) != wsl::Standing::Connected {
+            continue;
+        }
+        let ui = state.uis.lock().expect("lock").get(&backend.id()).cloned();
+        if ui.is_some_and(|ui| !daemon::answers(&ui, UP_WAIT)) {
+            state.uis.lock().expect("lock").remove(&backend.id());
+            stand(state, distribution, wsl::Standing::Idle);
         }
     }
 }
@@ -894,6 +972,9 @@ fn ui_to_ask(state: &State, backend: &Backend, program: &Path, silts: &Silts, du
     }
     if matches!(backend, Backend::Ssh(_)) || !due {
         return None;
+    }
+    if let Backend::Wsl(distribution) = backend {
+        return bring_up(state, silts, distribution).ok();
     }
     let target = Target { backend: backend.clone(), ..Target::default() };
     match command_for(&target, program, silts).and_then(daemon::open_web) {
@@ -942,23 +1023,115 @@ fn open_ui(target: &Target, program: &Path, silts: &Silts, state: &State) -> Res
         let backends = state.backends.get().expect("known before the window shows");
         return backends.machines.connect(name).map_err(|reason| Exn::new(DesktopError::Machine { name: name.clone(), reason }));
     }
-    let remembered = state.remembered.get();
-    if let Some(ui) = remembered.and_then(|remembered| remembered.answering(target)) {
-        timeline::mark(format_args!("{}'s UI answers where it last was", target.backend.label()));
+    if let Backend::Wsl(distribution) = &target.backend {
+        let ui = bring_up(state, silts, distribution)?;
+        if target.project.is_none() {
+            return Ok(ui);
+        }
+    }
+    command_for(target, program, silts).and_then(daemon::open_web)
+}
+
+/// How long a backend's UI may take to answer at launch before it counts as
+/// not up yet.
+const UP_WAIT: Duration = Duration::from_millis(500);
+
+/// Opened by itself, the window shows the backend it last showed only if it
+/// answers at once: a distribution where its UI last was, and a machine over
+/// SSH never, as none is connected yet. Otherwise it shows this computer,
+/// while that backend comes up beside it (ADR 0160).
+fn launch_on_what_answers(state: &Arc<State>) {
+    let last = state.target.lock().expect("lock").clone();
+    match &last.backend {
+        Backend::Native => {}
+        Backend::Wsl(_) => {
+            let checking = state.clone();
+            let check = std::thread::spawn(move || checking.remembered.get().and_then(|remembered| remembered.answering(&last)));
+            *state.launch_check.lock().expect("lock") = Some(check);
+        }
+        Backend::Ssh(name) => {
+            timeline::mark(format_args!("{name} isn't connected yet: showing This computer meanwhile"));
+            fall_back(state);
+            if let Some(backends) = state.backends.get() {
+                let (machines, name) = (backends.machines.clone(), name.clone());
+                std::thread::spawn(move || {
+                    if let Err(reason) = machines.connect(&name) {
+                        eprintln!("silt-desktop: could not connect {name}: {reason}");
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Has the window show this computer instead of the backend it last showed.
+fn fall_back(state: &State) {
+    *state.target.lock().expect("lock") = Target::default();
+    state.fell_back.store(true, Ordering::SeqCst);
+}
+
+/// Brings a distribution's daemon up unless it answers already, and returns
+/// its UI for no project. The page hears each step (ADR 0160): WSL booting
+/// the distribution, then Silt starting in the person's login shell. A
+/// distribution already being brought up is waited for.
+fn bring_up(state: &State, silts: &Silts, distribution: &str) -> Result<Url, Exn<DesktopError>> {
+    let gate = state.wsl.gate(distribution);
+    let _only = gate.lock().expect("lock");
+    let target = Target { backend: Backend::Wsl(distribution.to_owned()), ..Target::default() };
+    let (id, label) = (target.backend.id(), target.backend.label());
+    let found = state.uis.lock().expect("lock").get(&id).cloned();
+    let up = found
+        .filter(|ui| daemon::answers(ui, UP_WAIT))
+        .or_else(|| state.remembered.get().and_then(|remembered| remembered.answering(&target)));
+    if let Some(ui) = up {
+        state.uis.lock().expect("lock").insert(id, ui.clone());
+        stand(state, distribution, wsl::Standing::Connected);
         return Ok(ui);
     }
-    let ui = command_for(target, program, silts).and_then(daemon::open_web)?;
-    if let Some(remembered) = remembered {
-        remembered.keep(target, &ui);
+    let starting = Instant::now();
+    stand(state, distribution, wsl::Standing::Starting(wsl::Step::Distribution));
+    let started = daemon::output_of(backends::boot(distribution))
+        .ok_or_else(|| Exn::new(DesktopError::NoDistribution(distribution.to_owned())))
+        .and_then(|_| {
+            timeline::mark(format_args!("{label} booted in {} ms", starting.elapsed().as_millis()));
+            stand(state, distribution, wsl::Standing::Starting(wsl::Step::Silt));
+            command_for(&target, &native_silt(), silts).and_then(daemon::open_web)
+        });
+    match started {
+        Ok(ui) => {
+            timeline::mark(format_args!("started {label} in {} ms", starting.elapsed().as_millis()));
+            if let Some(remembered) = state.remembered.get() {
+                remembered.keep(&target, &ui);
+            }
+            state.uis.lock().expect("lock").insert(id, ui.clone());
+            stand(state, distribution, wsl::Standing::Connected);
+            Ok(ui)
+        }
+        Err(error) => {
+            eprintln!("silt-desktop: could not start {label}: {}", explain(&error));
+            // A `silt` moved or uninstalled since it was found is looked for again next time.
+            silts.forget(distribution);
+            stand(state, distribution, wsl::Standing::Failed(explain(&error)));
+            Err(error)
+        }
     }
-    Ok(ui)
+}
+
+/// Notes how a distribution stands, and tells the page if that changed.
+fn stand(state: &State, distribution: &str, standing: wsl::Standing) {
+    if state.wsl.set(distribution, standing) {
+        state.tell();
+    }
 }
 
 /// Starts looking for the UI the window will show while the window itself
-/// starts, rather than once its starting page loaded. A machine over SSH is
-/// left to the window, which says it's connecting meanwhile.
+/// starts, rather than once its starting page loaded: this computer's while
+/// the launch checks whether the distribution last shown answers, as the
+/// window shows it if not. A machine over SSH is left to the window, which
+/// says it's connecting meanwhile.
 fn look_early(state: &Arc<State>, silts: &Arc<Silts>) {
-    let target = state.target.lock().expect("lock").clone();
+    let checking = state.launch_check.lock().expect("lock").is_some();
+    let target = if checking { Target::default() } else { state.target.lock().expect("lock").clone() };
     if matches!(target.backend, Backend::Ssh(_)) {
         return;
     }
@@ -989,39 +1162,37 @@ fn command_for(target: &Target, program: &Path, silts: &Silts) -> Result<Command
     backends::open_web(target, program, &wsl_silt).ok_or_else(|| Exn::new(DesktopError::Run(target.backend.label())))
 }
 
-/// Starts the daemon of each backend but the one the window shows, which
-/// the window starts itself, so every backend's watchers and sync run from
-/// the app's launch rather than once it's picked. Each distribution starts
-/// at once, as a distribution's first start can take seconds. A
-/// distribution without `silt` is left alone, as are machines over SSH,
-/// which are only reached when picked.
-fn start_the_others(known: &[Backend], shown: &Backend, program: &Path, silts: &Silts) {
+/// Starts every backend's daemon from the app's launch rather than once it's
+/// picked, so their watchers and sync run: this computer's unless the window
+/// shows it, which starts it itself, and every distribution's through
+/// `bring_up`, shown or not, so each says how it stands (ADR 0160). Each
+/// starts at once, as a distribution's first start can take seconds.
+/// Machines over SSH are only reached when picked.
+fn start_the_others(known: &[Backend], shown: &Backend, program: &Path, bring_up: &(dyn Fn(&str) + Sync)) {
     std::thread::scope(|scope| {
-        for backend in known.iter().filter(|backend| *backend != shown) {
-            scope.spawn(move || {
-                let wsl_silt = match backend {
-                    Backend::Native | Backend::Ssh(_) => String::new(),
-                    Backend::Wsl(distribution) => match silts.find(distribution) {
-                        Ok(found) => found,
-                        Err(error) => return eprintln!("silt-desktop: not starting {}: {}", backend.label(), explain(&error)),
-                    },
-                };
-                let Some(command) = backends::start_daemon(backend, program, &wsl_silt) else {
-                    return;
-                };
-                let starting = Instant::now();
-                match daemon::run(command) {
-                    Ok(()) => {
-                        timeline::mark(format_args!("started {} in {} ms", backend.label(), starting.elapsed().as_millis()))
-                    }
-                    Err(error) => {
-                        if let Backend::Wsl(distribution) = backend {
-                            silts.forget(distribution);
-                        }
-                        eprintln!("silt-desktop: could not start {}: {}", backend.label(), explain(&error));
-                    }
+        for backend in known {
+            match backend {
+                Backend::Wsl(distribution) => {
+                    scope.spawn(move || bring_up(distribution));
                 }
-            });
+                Backend::Native if backend != shown => {
+                    scope.spawn(move || {
+                        let Some(command) = backends::start_daemon(backend, program, "") else {
+                            return;
+                        };
+                        let starting = Instant::now();
+                        match daemon::run(command) {
+                            Ok(()) => timeline::mark(format_args!(
+                                "started {} in {} ms",
+                                backend.label(),
+                                starting.elapsed().as_millis()
+                            )),
+                            Err(error) => eprintln!("silt-desktop: could not start {}: {}", backend.label(), explain(&error)),
+                        }
+                    });
+                }
+                Backend::Native | Backend::Ssh(_) => {}
+            }
         }
     });
 }
@@ -1170,11 +1341,11 @@ mod tests {
         assert!(found.starts_with('/'), "the distribution's silt was found: {found}");
     }
 
-    /// At launch, every backend but the one shown is started; a
-    /// distribution whose `silt` can't be found is left alone.
+    /// At launch, this computer's daemon starts unless the window shows it,
+    /// and every distribution is brought up, shown or not (ADR 0160).
     #[cfg(unix)]
     #[test]
-    fn the_backends_not_shown_start_at_launch() {
+    fn every_backend_starts_at_launch() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = env::temp_dir().join(format!("silt-desktop-start-{}", std::process::id()));
@@ -1182,17 +1353,59 @@ mod tests {
         let (program, ran) = (dir.join("silt"), dir.join("ran"));
         fs::write(&program, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", ran.display())).expect("a stand-in silt");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("executable");
-        let silts = Silts::load(Some(dir.join(WSL_SILTS)));
-        let known = [Backend::Native, Backend::Wsl("no-such-distribution".into())];
+        let known = [Backend::Native, Backend::Wsl("Ubuntu".into()), Backend::Ssh("vps".into())];
+        let brought = Mutex::new(Vec::new());
+        let bring_up = |distribution: &str| brought.lock().expect("lock").push(distribution.to_owned());
 
-        start_the_others(&known, &known[1], &program, &silts);
+        start_the_others(&known, &known[1], &program, &bring_up);
         assert_eq!(fs::read_to_string(&ran).expect("silt ran"), "daemon start\n");
+        assert_eq!(*brought.lock().expect("lock"), ["Ubuntu"], "the distribution shown too");
 
         fs::remove_file(&ran).expect("removed");
-        start_the_others(&known, &Backend::Native, &program, &silts);
-        assert!(!ran.exists(), "only the shown backend was this computer's");
-        assert!(silts.paths.lock().expect("lock").is_empty());
+        start_the_others(&known, &Backend::Native, &program, &bring_up);
+        assert!(!ran.exists(), "this computer's is the window's to start");
+        assert_eq!(*brought.lock().expect("lock"), ["Ubuntu", "Ubuntu"], "and a machine over SSH waits to be picked");
         fs::remove_dir_all(&dir).expect("cleaned up");
+    }
+
+    /// Opened by itself on a machine over SSH, the window shows this
+    /// computer while the machine connects (ADR 0160).
+    #[test]
+    fn a_launch_on_a_machine_not_yet_connected_shows_this_computer() {
+        let state = test_state();
+        *state.target.lock().expect("lock") = Target { backend: Backend::Ssh("vps".into()), ..Target::default() };
+        launch_on_what_answers(&state);
+        assert_eq!(state.target.lock().expect("lock").backend, Backend::Native);
+        assert!(state.fell_back.load(Ordering::SeqCst), "the machine stays the one the next launch tries");
+
+        let state = test_state();
+        *state.target.lock().expect("lock") = Target { backend: Backend::Wsl("Ubuntu".into()), ..Target::default() };
+        launch_on_what_answers(&state);
+        let check = state.launch_check.lock().expect("lock").take().expect("a distribution is checked");
+        assert_eq!(check.join().expect("checked"), None, "nothing remembered answers");
+        assert_eq!(state.target.lock().expect("lock").backend, Backend::Wsl("Ubuntu".into()), "the window decides once checked");
+    }
+
+    /// A distribution reads to the page as how it stands.
+    #[test]
+    fn the_page_hears_how_a_distribution_stands() {
+        let state = test_state();
+        let _ = state.backends.set(Arc::new(Backends {
+            fixed: vec![Backend::Native, Backend::Wsl("Ubuntu".into())],
+            machines: Arc::new(ssh::Machines::load(None)),
+        }));
+        let entry = |state: &State| state.list()[1].clone();
+        assert_eq!((entry(&state)["kind"].clone(), entry(&state)["state"].clone()), ("wsl".into(), "idle".into()));
+        assert!(state.wsl.set("Ubuntu", wsl::Standing::Starting(wsl::Step::Silt)));
+        assert_eq!(
+            (entry(&state)["state"].clone(), entry(&state)["step"].clone()),
+            ("connecting".into(), "starting Silt".into())
+        );
+        assert!(state.list()[0].get("state").is_none(), "this computer has nothing to connect to");
+    }
+
+    fn test_state() -> Arc<State> {
+        Arc::new(State::new())
     }
 
     /// Quitting has this computer's daemon restart if an install replaced

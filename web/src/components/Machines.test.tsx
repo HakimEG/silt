@@ -102,6 +102,32 @@ test('a machine that couldn’t connect says why, and offers to retry or edit it
   expect(screen.getByLabelText('Destination')).toHaveValue('me@vps.example.com')
 })
 
+test('a WSL distribution says how it stands as it comes up, and why it couldn’t start, as a machine does', () => {
+  const wsl: Backend = { id: 'wsl:Ubuntu-24.04', label: 'WSL: Ubuntu-24.04', kind: 'wsl' }
+  const row = () => screen.getByRole('region', { name: 'WSL: Ubuntu-24.04' })
+
+  show([THIS, { ...wsl, state: 'connecting', step: 'starting the distribution' }], 'native')
+  expect(row()).toHaveTextContent('starting the distribution…')
+  expect(within(row()).getByRole('button', { name: 'Open' })).toBeInTheDocument()
+  cleanup()
+
+  show([THIS, { ...wsl, state: 'connected' }], 'native')
+  expect(row()).toHaveTextContent('connected')
+  cleanup()
+
+  show([THIS, { ...wsl, state: 'failed', reason: 'Silt isn’t installed there; install `silt`, then pick it again' }], 'native')
+  expect(within(row()).getByText('couldn’t start')).toBeInTheDocument()
+  expect(within(row()).getByText('silt').tagName).toBe('CODE')
+  expect(within(row()).queryByRole('button', { name: 'Open' })).toBeNull()
+  fireEvent.click(within(row()).getByRole('button', { name: 'Retry' }))
+  expect(switchBackend).toHaveBeenCalledWith('wsl:Ubuntu-24.04')
+  cleanup()
+
+  // An older desktop app tells nothing of a distribution.
+  show([THIS, wsl], 'native')
+  expect(row()).not.toHaveTextContent(/connected|starting|couldn’t/)
+})
+
 test('machine dates in date-first locales do not get an ago suffix', () => {
   const date = Date.now() - 31 * 86_400_000
   const original = Date.prototype.toLocaleDateString

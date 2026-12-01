@@ -17,6 +17,8 @@ pub enum DesktopError {
     NoSilt,
     #[error("Silt isn't installed in the WSL distribution {0}; install it there, then pick it again")]
     NoSiltIn(String),
+    #[error("WSL couldn't start the distribution {0}")]
+    NoDistribution(String),
     #[error("could not run {0}")]
     Run(String),
     #[error("{0}")]
