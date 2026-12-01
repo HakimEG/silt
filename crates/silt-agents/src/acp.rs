@@ -280,7 +280,7 @@ pub fn read_line(line: &str) -> Read {
     match record["t"].as_str().unwrap_or_default() {
         "prompt" => {
             read.marks.push(Mark::PromptSubmitted);
-            read.entries.push(Entry::User { text: with_attached(field("text"), &record) });
+            read.entries.push(Entry::user(with_attached(field("text"), &record)));
             for image in record["images"].as_array().into_iter().flatten() {
                 if let Ok(silt_proto::view::ImageView { media_type, data, stored }) = serde_json::from_value(image.clone()) {
                     read.entries.push(Entry::Image { media_type, data, stored });

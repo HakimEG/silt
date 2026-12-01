@@ -410,7 +410,7 @@ impl Core {
         if added.is_empty() && removed.is_empty() {
             return false;
         }
-        let note = crate::folders::resume_note(&added, &removed);
+        let note = silt_agents::notice(&crate::folders::resume_note(&added, &removed));
         self.restart_agent(thread, None).await;
         if let Some(run) = self.acp.get_mut(&thread) {
             run.resume_note = Some(note);

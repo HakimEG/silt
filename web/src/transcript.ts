@@ -54,9 +54,12 @@ export function foldInherited(rows: Row[]): Row[] {
 /** Entries the agent's tools made, folded together: its calls, their results and its thinking. */
 export const FOLDED = new Set(['tool_call', 'tool_result', 'thinking', 'image'])
 
-/** A prompt, or the agent going on by itself without one, as Claude does once a background task ends: either starts a turn. */
-function opensTurn(entry: HistoryEntry): boolean {
-  return entry.kind === 'user' || entry.kind === 'wake'
+/**
+ * A prompt, Silt's notice to the agent, or the agent going on by itself without one, as Claude does once a background
+ * task ends: each starts a turn. Only a prompt is drawn, as only it is the person's.
+ */
+export function opensTurn(entry: { kind: string }): boolean {
+  return entry.kind === 'user' || entry.kind === 'notice' || entry.kind === 'wake'
 }
 
 function isMarker(entry: HistoryEntry): boolean {
