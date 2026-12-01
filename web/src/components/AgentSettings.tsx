@@ -1,96 +1,58 @@
-import { useContext } from 'react'
 import type { AgentSetting } from '../api'
 import { effortLevel, isEffort, isModel } from '../agentSettings'
 import { Icon, Popover, cx } from '../ui'
 import { EffortBars } from './AgentPickers'
-import { ChipSelect, GHOST_CHIP } from './ChipSelect'
-import { ComposerFolded } from './composerFolded'
+import { GHOST_CHIP } from './ChipSelect'
 
 /**
- * An agent's settings as both composers show them (ADR 0114): its model and how hard it thinks, in one chip. On a
- * phone, or where the row has no room for that, a menu named by the model holds them instead. Its other settings don't
- * show, nor its modes: the permissions menu moves the agent between them (ADR 0118).
+ * An agent's settings as both composers show them (ADR 0114): its model and how hard it thinks, in one chip. Its other
+ * settings don't show, nor its modes: the permissions menu moves the agent between them (ADR 0118).
  */
 export function AgentSettings({
   settings,
   value = (setting) => setting.current,
   onSetting,
-  narrow,
 }: {
   settings: AgentSetting[]
   /** What a setting shows as chosen, where the composer keeps its own choice. */
   value?: (setting: AgentSetting) => string
   onSetting: (id: string, value: string) => void
-  narrow: boolean
 }) {
-  const roomless = useContext(ComposerFolded)
-  const folded = narrow || roomless
   const model = settings.find(isModel)
   const effort = settings.find(isEffort)
-  const chip = (setting: AgentSetting) => (
-    <ChipSelect
-      ghost
-      key={setting.id}
-      label={setting.name.toLowerCase()}
-      prefix={isModel(setting) ? undefined : 'Effort'}
-      value={value(setting)}
-      onChange={(chosen) => onSetting(setting.id, chosen)}
-      options={setting.choices}
-    />
-  )
   const modelName = model?.choices.find((choice) => choice.id === value(model))?.name
   const effortName = effort?.choices.find((choice) => choice.id === value(effort))?.name
   const level = effort && effortLevel(effort.choices, value(effort))
   const bars = level && level.at !== null && <EffortBars at={level.at} of={level.of} />
   const named = [modelName, effortName && `${effortName} effort`].filter(Boolean).join(' · ')
+  if (!model && !effort) return null
   return (
-    <>
-      {!folded && (model || effort) && (
-        <Popover
-          label="model and effort"
-          triggerLabel={named ? `model and effort: ${named}` : 'model and effort'}
-          triggerTitle={named}
-          triggerClassName={cx(GHOST_CHIP, 'aria-expanded:bg-surface-2')}
-          // As wide as the effort steps need, so every step's name fits on one row.
-          panelClassName="w-max min-w-72 max-w-[calc(100vw-1rem)] p-1"
-          trigger={
-            <span className="inline-flex items-center gap-1.5 text-fg-1">
-              {modelName ?? 'Effort'}
-              {bars && <span className="text-fg-2">{bars}</span>}
-            </span>
-          }
-        >
-          {(close) => (
-            <ModelAndEffort
-              model={model}
-              effort={effort}
-              value={value}
-              onSetting={(id, chosen, done) => {
-                onSetting(id, chosen)
-                if (done) close()
-              }}
-            />
-          )}
-        </Popover>
+    <Popover
+      label="model and effort"
+      triggerLabel={named ? `model and effort: ${named}` : 'model and effort'}
+      triggerTitle={named}
+      triggerClassName={cx(GHOST_CHIP, 'aria-expanded:bg-surface-2')}
+      // As wide as the effort steps need, so every step's name fits on one row.
+      panelClassName="w-max min-w-72 max-w-[calc(100vw-1rem)] p-1"
+      trigger={
+        <span className="inline-flex items-center gap-1.5 text-fg-1">
+          {modelName ?? 'Effort'}
+          {bars && <span className="text-fg-2">{bars}</span>}
+        </span>
+      }
+    >
+      {(close) => (
+        <ModelAndEffort
+          model={model}
+          effort={effort}
+          value={value}
+          onSetting={(id, chosen, done) => {
+            onSetting(id, chosen)
+            if (done) close()
+          }}
+        />
       )}
-      {folded && (model || effort) && (
-        <Popover
-          label="agent settings"
-          triggerLabel="agent settings"
-          triggerClassName={GHOST_CHIP}
-          panelClassName="w-72 p-2"
-          trigger={
-            <span className="inline-flex items-center gap-1.5 text-fg-2" title="The agent's model and effort">
-              <Icon name="settings" className="h-3.5 w-3.5" />
-              <span className="text-fg-1">{modelName ?? 'Settings'}</span>
-              {bars}
-            </span>
-          }
-        >
-          <div className="flex flex-col items-start gap-1.5">{[model, effort].map((setting) => setting && chip(setting))}</div>
-        </Popover>
-      )}
-    </>
+    </Popover>
   )
 }
 
