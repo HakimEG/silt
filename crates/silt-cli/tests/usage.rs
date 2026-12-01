@@ -177,13 +177,51 @@ fn each_agent_s_plan_usage_is_read_with_its_own_sign_in() {
         json!([{"name": "Premium requests", "used_percent": 25.0, "resets_at_ms": 4_073_587_200_000_i64}])
     );
 
-    let (status, refused): (String, String) = laptop.web_answer("GET", "/api/agents/antigravity-acp/usage", None);
-    assert_ne!(status, "200");
-    assert!(refused.contains("plan usage"), "{refused}");
-    let (status, refused): (String, String) = laptop.web_answer("GET", "/api/agents/antigravity-cli/usage", None);
-    assert_ne!(status, "200");
-    assert!(refused.contains("plan usage"), "{refused}");
-    assert!(!agy_count.exists(), "agy must not be spawned to poll plan usage");
+    let agy = laptop.web("GET", "/api/agents/antigravity-acp/usage", None);
+    assert_eq!(agy["agent"], "Antigravity");
+    assert_eq!(agy["plan"], serde_json::Value::Null);
+    assert_eq!(agy["page"], "https://antigravity.google/docs/plans");
+    let agy_limits: Vec<(&str, f64, bool)> = agy["limits"]
+        .as_array()
+        .expect("limits")
+        .iter()
+        .map(|limit| {
+            (
+                limit["name"].as_str().expect("name"),
+                limit["used_percent"].as_f64().expect("percent").round(),
+                limit["resets_at_ms"].is_i64(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        agy_limits,
+        [("Gemini · 5-hour", 10.0, true), ("Gemini · Weekly", 20.0, true), ("Claude & GPT · 5-hour", 0.0, false)]
+    );
+    // Subsequent asks come from the daemon cache rather than spawning agy again.
+    assert_eq!(laptop.web("GET", "/api/agents/antigravity-cli/usage", None), agy);
+    assert_eq!(fs::read_to_string(&agy_count).expect("count").lines().count(), 1);
+    // Refreshing bypasses the three-minute cache and runs agy again.
+    laptop.web("GET", "/api/agents/antigravity-cli/usage?refresh=true", None);
+    assert_eq!(fs::read_to_string(&agy_count).expect("count").lines().count(), 2);
+
+    // Configured for a Gemini API key: plan-usage polling is skipped without spawning agy.
+    fs::write(agy_home.join("settings.json"), r#"{"modelProvider":"gemini"}"#).expect("agy settings");
+    laptop.run(&["daemon", "stop"]);
+    laptop.silt_with(
+        &["open", "--no-browser"],
+        &[
+            ("SILT_ANTIGRAVITY_USAGE_COMMAND", &fake_agy),
+            ("FAKE_AGY_USAGE", &agy_payload),
+            ("FAKE_AGY_USAGE_COUNT", &agy_count_str),
+        ],
+    );
+    let agy_key = laptop.web("GET", "/api/agents/antigravity-acp/usage", None);
+    assert_eq!(agy_key["limits"], json!([]));
+    assert!(
+        agy_key["unavailable"].as_str().is_some_and(|why| why.contains("API key")),
+        "API-key mode reports no plan limits: {agy_key}"
+    );
+    assert_eq!(fs::read_to_string(&agy_count).expect("count").lines().count(), 2, "API-key mode must not spawn agy");
 
     let (status, refused): (String, String) = laptop.web_answer("GET", "/api/agents/gemini-cli/usage", None);
     assert_ne!(status, "200");

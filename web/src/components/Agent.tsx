@@ -38,7 +38,7 @@ import { SandboxChip } from './SandboxChip'
 import { JudgeRow } from './AutoJudge'
 import { isModel } from '../agentSettings'
 import { useSandboxChoice } from '../sandbox'
-import { agentRefused, judgeRefused, modeRefused, presetRefused, workspaceOf } from '../rules'
+import { agentRefused, modeRefused, presetRefused, workspaceOf } from '../rules'
 import { ATTACH, useAttachments } from '../attachments'
 import { AttachedFiles } from './Attachments'
 import { ChipSelect } from './ChipSelect'
@@ -1031,7 +1031,7 @@ export function AgentDock({
                     id: each.id,
                     name: each.name,
                     models: each.settings.find(isModel)?.choices.map(({ id, name }) => ({ id, name })) ?? [],
-                    refused: judgeRefused(workspace, each.id),
+                    refused: agentRefused(workspace, each.id),
                   }))}
                 onPick={(judge) => act(api.setJudge(thread, judge))}
               />
