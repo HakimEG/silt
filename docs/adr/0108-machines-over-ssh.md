@@ -5,6 +5,7 @@
 - Amends: [ADR 0041](0041-the-desktop-app.md) (the window shows other machines' daemons), [ADR 0045](0045-windows-natively-and-in-wsl.md) (a third kind of backend, beside this computer and WSL's distributions)
 - Amended by: [ADR 0109](0109-installing-and-updating-silt-over-ssh.md): a machine without `silt`, or with another build of it, can get this computer's
 - Amended by: [ADR 0115](0115-the-sidebar-names-the-workspace-and-the-machine.md): The sidebar names the workspace at its top and the machine at its bottom
+- Amended by: [ADR 0160](0160-a-wsl-distribution-comes-up-as-a-machine.md): a machine last shown connects at launch while the window shows This computer
 
 ## Context
 The desktop app on Windows shows each WSL distribution's Silt in the same window, under **Runs on** (ADR 0045). It needs no server for that. It runs the distribution's `silt open --no-browser`, which prints `http://127.0.0.1:<port>/#token=…`, and WSL 2 forwards the port to Windows.

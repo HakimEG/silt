@@ -57,7 +57,8 @@ function Status({ backend, shown, installing }: { backend: Backend; shown: boole
       </span>
     )
   }
-  // This computer and WSL have nothing to connect to.
+  // This computer has nothing to connect to; an older desktop app tells nothing of a distribution.
+  if (backend.kind === 'wsl' && backend.state) return <WslStatus backend={backend} />
   if (backend.kind !== 'ssh') return null
   switch (backend.state) {
     case 'connecting':
@@ -86,6 +87,40 @@ function Status({ backend, shown, installing }: { backend: Backend; shown: boole
         <span className="inline-flex items-center gap-1.5 text-xs text-fg-2">
           <Dot tone="idle" />
           not connected
+        </span>
+      )
+  }
+}
+
+/** A distribution's daemon as the desktop app brings it up, as a machine's connection reads (ADR 0160). */
+function WslStatus({ backend }: { backend: Backend }) {
+  switch (backend.state) {
+    case 'connecting':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-fg-2">
+          <Spinner />
+          {backend.step ?? 'starting'}…
+        </span>
+      )
+    case 'connected':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs">
+          <Dot tone="ok" />
+          connected
+        </span>
+      )
+    case 'failed':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-danger">
+          <Dot tone="danger" />
+          couldn’t start
+        </span>
+      )
+    default:
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-fg-2">
+          <Dot tone="idle" />
+          not running
         </span>
       )
   }
@@ -546,13 +581,27 @@ export function MachinesSettings() {
                 : joined([version, remote ? 'this window runs here' : 'its daemon runs here'])
             }
             actions={
-              backend.id !== current && (
+              backend.id !== current &&
+              backend.state !== 'failed' && (
                 <Button size="sm" onClick={() => switchBackend(backend.id)}>
                   Open
                 </Button>
               )
             }
-          />
+          >
+            {backend.kind === 'wsl' && backend.state === 'failed' && backend.id !== current && (
+              <>
+                <Banner tone="danger" urgent>
+                  {withCode(backend.reason ?? 'It couldn’t start.')}
+                </Banner>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => switchBackend(backend.id)}>
+                    Retry
+                  </Button>
+                </div>
+              </>
+            )}
+          </Row>
         ))}
         {machines.map((machine) => (
           <MachineRow

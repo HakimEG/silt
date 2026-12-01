@@ -15,7 +15,7 @@ Open **Settings › Machines**, or pick **Add a machine** in the machine menu at
 Each machine's row shows whether it's connected, and its menu edits it, tests the connection, disconnects it or removes it from the list. The list is kept in `machines.json` in the app's data folder.
 
 ## Switch to it
-Pick it in the machine menu at the bottom of the sidebar, or **Open** on its row. The app connects only then, not at launch, so a machine that's off doesn't slow the app down. While it connects, the sidebar says so and the window stays where it is; if it can't, the window stays and says why. The last machine shown opens first next time.
+Pick it in the machine menu at the bottom of the sidebar, or **Open** on its row. The app connects only then, not at launch, so a machine that's off doesn't slow the app down. While it connects, the sidebar says so and the window stays where it is; if it can't, the window stays and says why. If it was the last machine shown, the app connects to it at the next launch while the window shows This computer, and you pick it once it's connected.
 
 Once connected, a machine stays connected until you disconnect it or quit the app, so switching back and forth is quick.
 

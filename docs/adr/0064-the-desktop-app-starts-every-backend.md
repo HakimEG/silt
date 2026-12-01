@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-11-13
 - Amends: [ADR 0045](0045-windows-natively-and-in-wsl.md) (a distribution's `silt` looked for when first picked)
+- Amended by: [ADR 0160](0160-a-wsl-distribution-comes-up-as-a-machine.md): every distribution, the shown one too, comes up in steps the page shows, as a machine connects
 
 ## Context
 ADR 0045 had the desktop app look for a distribution's `silt` only once it was picked, so that launching the app didn't start every distribution. The app then started only the backend it showed. Someone who works on both sides had to pick each backend in turn, or run `silt open` in PowerShell and in WSL, before both daemons ran. Until a daemon runs on a side, that side's watchers don't notice edits and its sync doesn't push or pull. Capture didn't depend on it, since a hook starts the daemon (ADR 0036).
