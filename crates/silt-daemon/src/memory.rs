@@ -798,9 +798,9 @@ fn budget() -> u64 {
 mod tests {
     use std::process::Command;
 
-    use silt_log::{Author, ConvOp, Delta, Family, GitOp, Op};
+    use silt_log::{Author, ConvOp, Delta, Family, GitOp, Op, SessionRef};
     use silt_proto::view::GraphQuery;
-    use silt_store::{Store, ThreadRecord};
+    use silt_store::{SessionRecord, Store, ThreadRecord};
     use silt_types::ActorId;
     use tokio::sync::{mpsc, oneshot};
 
@@ -1666,5 +1666,70 @@ mod tests {
             .find(|summary| summary.id == THREAD.to_string())
             .and_then(|summary| summary.title);
         assert_eq!(title.as_deref(), Some("renamed while held"));
+    }
+
+    fn started(agent: &str, id: &str) -> Op {
+        Op::Conv(ConvOp::SessionStarted {
+            session: SessionRef { agent: agent.into(), id: id.into() },
+            cwd: "/work/sub".into(),
+            checkout_root: "/work".into(),
+        })
+    }
+
+    /// Records `sessions`, as agent and id, as working in the thread's clone.
+    async fn with_sessions(store: &Store, repo: &std::path::Path, sessions: &[(&str, &str)]) {
+        let checkout = store.add_checkout(THREAD, repo, ActorId(5), false, 1).await.expect("checkout");
+        for (agent, id) in sessions {
+            let record =
+                SessionRecord { agent: (*agent).into(), session_id: (*id).into(), thread: THREAD, checkout_id: checkout.id };
+            store.add_session(&record, 2).await.expect("session");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_reads_a_sessions_family_only_once_the_session_is_used() {
+        let (data, repo, store) = store_with(vec![started("claude-code", "s1"), started("acp", "a1")]).await;
+        with_sessions(&store, repo.path(), &[("claude-code", "s1"), ("acp", "a1")]).await;
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        assert!(!core.families.is_loaded(&FAMILY), "neither agent needs what its session recorded to read on");
+
+        let resumed = core.start_session(repo.path(), "claude-code", Some("s1"), false, true).await.expect("resumes");
+        assert_eq!(resumed.thread, THREAD.to_string(), "a resumed session stays in its own thread");
+        assert_eq!(resumed.agent_cwd, std::path::PathBuf::from("/work/sub"));
+        assert!(core.families.is_loaded(&FAMILY), "read once used");
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_agent_reads_on_is_read_at_start_unless_it_ended() {
+        for ended in [false, true] {
+            let (data, repo, store) = store_with(vec![started("codex", "x1")]).await;
+            with_sessions(&store, repo.path(), &[("codex", "x1")]).await;
+            if ended {
+                store.session_ended("codex", "x1", 3).await.expect("ended");
+            }
+            let (events, _inbox) = mpsc::unbounded_channel();
+            let core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+            assert_eq!(core.families.is_loaded(&FAMILY), !ended, "ended: {ended}");
+            assert_eq!(core.session("x1").expect("taken either way").log_unread, ended);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_acp_session_ends_with_its_daemon_and_runs_again_when_its_agent_loads_it() {
+        let (data, repo, store) = store_with(vec![started("acp", "a1")]).await;
+        with_sessions(&store, repo.path(), &[("acp", "a1")]).await;
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let ended = core.store.ended_sessions().await.expect("ended");
+        assert!(ended.contains(&("acp".to_owned(), "a1".to_owned())), "no ACP agent outlives its daemon");
+
+        let checkout = core.session("a1").expect("taken").record.checkout_id;
+        assert!(core.continue_session("a1", checkout).await.expect("continues"));
+        assert!(core.store.ended_sessions().await.expect("ended").is_empty(), "it runs again");
+        let session = core.session("a1").expect("taken");
+        assert!(session.live && !session.log_unread);
+        assert_eq!(session.agent_cwd, std::path::PathBuf::from("/work/sub"));
+        assert!(!core.continue_session("gone", checkout).await.expect("answers"), "one not recorded here starts its own");
     }
 }

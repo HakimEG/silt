@@ -659,6 +659,9 @@ impl Core {
             core.start_checkout(record, entries)?;
         }
         core.take_parked_writes().await?;
+        // No ACP agent outlives the daemon that ran it, even one killed with
+        // the machine, which ended none of their sessions.
+        core.store.end_open_sessions(silt_agents::acp::AGENT, now_ms()).await?;
         core.load_sessions().await?;
         core.load_agent_runs().await?;
         core.load_thread_states().await?;
