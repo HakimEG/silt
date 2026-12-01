@@ -224,6 +224,15 @@ impl Core {
             Some(repo) => repo.commit_at(started)?,
             None => None,
         };
+        // A session that ran in a managed checkout is a thread of the clone
+        // the checkout was made from, which then needs its commit.
+        let clone = repo.as_ref().and_then(Repo::managed_source);
+        if let (Some(clone), Some(repo), Some(base)) = (&clone, &repo, base)
+            && let Err(error) = clone.fetch_from_checkout(repo, base)
+        {
+            tracing::warn!(%error, "could not fetch an imported session's commit into its clone");
+        }
+        let clone_root = clone.as_ref().or(repo.as_ref()).map(|repo| repo.root().to_owned());
 
         // Exported before the thread is made, so a session that can't be
         // leaves no empty thread behind and is offered again.
@@ -241,12 +250,12 @@ impl Core {
         let thread = ThreadId(uuid::Uuid::now_v7().as_u128());
         let family_id = FamilyId(uuid::Uuid::now_v7().as_u128());
         self.set_home(family_id, Home::Local).await?;
-        let (workspace, _) = self.project_workspace(&project, repo.as_ref().map(|repo| repo.root()));
+        let (workspace, _) = self.project_workspace(&project, clone_root.as_deref());
         self.pin_workspace(family_id, &workspace.id).await?;
         let record = ThreadRecord {
             id: thread,
             family: family_id,
-            repo_root: repo.as_ref().map(|repo| repo.root().to_owned()).unwrap_or_default(),
+            repo_root: clone_root.unwrap_or_default(),
             repo: project.clone(),
             created_ms: started,
             owner: String::new(),

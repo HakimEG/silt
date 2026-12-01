@@ -969,6 +969,18 @@ mod tests {
     }
 
     #[test]
+    fn a_checkout_made_in_a_checkout_is_its_first_clones() {
+        let (_dir, clone, checkout, _) = checkouts();
+        let git_dir = clone.join(".git/silt/clones/t1.git/silt/clones/t2.git");
+        let nested = checkout.join(".silt/checkouts/t2");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join(".git"), format!("gitdir: {}\n", git_dir.display())).unwrap();
+        assert_eq!(crate::managed_clone(&nested), Some(clone.clone()));
+        assert_eq!(crate::managed_clone(&checkout), Some(clone));
+    }
+
+    #[test]
     fn what_claude_learns_about_the_person_moves_everywhere() {
         let (dir, clone, checkout, worktree) = checkouts();
         assert_eq!(crate::project_root(&checkout.join("src")), Some(clone.clone()));

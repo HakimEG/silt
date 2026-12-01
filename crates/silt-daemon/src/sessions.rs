@@ -365,6 +365,10 @@ impl Core {
         if !repo.is_chat() && repo.memory_project().is_none() {
             self.remember_clone(&cwd).await;
         }
+        // A session started in a managed checkout is a thread of the clone
+        // the checkout came from: its own checkout goes beside the others.
+        let source = repo.managed_source();
+        let clone = source.as_ref().unwrap_or(&repo);
         let relative = cwd.strip_prefix(repo.root()).unwrap_or(Path::new("")).to_owned();
         let (head, branch) = match base {
             Some(base) => {
@@ -393,15 +397,15 @@ impl Core {
         let thread = ThreadId(uuid::Uuid::now_v7().as_u128());
         let family_id = FamilyId(uuid::Uuid::now_v7().as_u128());
         let project = repo.project()?;
-        if let Some(home) = self.new_home_in(&repo, &project)? {
+        if let Some(home) = self.new_home_in(clone, &project)? {
             self.set_home(family_id, home).await?;
         }
-        let workspace = self.new_family_workspace(&repo, &project);
+        let workspace = self.new_family_workspace(clone, &project);
         self.pin_workspace(family_id, &workspace).await?;
         let record = ThreadRecord {
             id: thread,
             family: family_id,
-            repo_root: repo.root().to_owned(),
+            repo_root: clone.root().to_owned(),
             repo: project,
             created_ms: now_ms(),
             owner: self.own_user_in(family_id),
@@ -418,7 +422,12 @@ impl Core {
         self.announce_family(family_id, &deltas);
 
         let checkout_path = match head {
-            Some(commit) if isolated => repo.create_managed_checkout(&thread.to_string(), commit, None)?.path,
+            Some(commit) if isolated => {
+                if let Some(source) = &source {
+                    source.fetch_from_checkout(&repo, commit)?;
+                }
+                clone.create_managed_checkout(&thread.to_string(), commit, None)?.path
+            }
             _ => repo.root().to_owned(),
         };
         let checkout = self.bind_checkout(thread, &checkout_path, isolated).await?;
@@ -438,6 +447,10 @@ impl Core {
 
         // `join("")` would add a trailing slash, which changes Claude's slug.
         let agent_cwd = if relative.as_os_str().is_empty() { checkout_path.clone() } else { checkout_path.join(&relative) };
+        let repo = match source {
+            Some(source) if isolated => source,
+            _ => repo,
+        };
         Ok(CreatedThread { thread, family: family_id, checkout_id, checkout: checkout_path, agent_cwd, repo, head })
     }
 
