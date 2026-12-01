@@ -59,6 +59,7 @@ pub fn translated_text(entries: &[Entry]) -> Vec<(Role, String)> {
             }
             Entry::Thinking { .. }
             | Entry::Woke { .. }
+            | Entry::Notice { .. }
             | Entry::Image { .. }
             | Entry::Usage { .. }
             | Entry::Compaction { summary: None }
