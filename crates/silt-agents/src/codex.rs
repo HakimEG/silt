@@ -424,9 +424,9 @@ pub fn read_line(line: &str) -> Read {
             };
             read.entries.push(entry);
         }
-        ("event_msg", "user_message") => read.entries.push(Entry::User { text: field("message") }),
+        ("event_msg", "user_message") => read.entries.push(Entry::user(field("message"))),
         ("event_msg", "item_completed") if payload.pointer("/item/type").and_then(Value::as_str) == Some("UserMessage") => {
-            read.entries.push(Entry::User { text: content_text(payload.pointer("/item/content")) });
+            read.entries.push(Entry::user(content_text(payload.pointer("/item/content"))));
         }
         ("response_item", "reasoning") => {
             let text = payload

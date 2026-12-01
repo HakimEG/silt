@@ -261,7 +261,7 @@ impl Reader for AntigravityReader {
                 self.pending.clear();
                 self.stopped = false;
                 read.marks.push(Mark::PromptSubmitted);
-                read.entries.push(Entry::User { text: user_request(&text("content")) });
+                read.entries.push(Entry::user(user_request(&text("content"))));
             }
             "PLANNER_RESPONSE" => {
                 if self.stopped {

@@ -141,7 +141,7 @@ impl Reader for OpenCodeReader {
                 Some(task) => read.entries.push(Entry::Task(task)),
                 None => read.entries.push(Entry::Other { kind: "synthetic".into() }),
             },
-            "text" if role == "user" => read.entries.push(Entry::User { text: field("text") }),
+            "text" if role == "user" => read.entries.push(Entry::user(field("text"))),
             "text" => read.entries.push(Entry::Assistant { text: field("text") }),
             "reasoning" => read.entries.push(Entry::Thinking { text: field("text") }),
             "tool" => {

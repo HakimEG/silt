@@ -1192,8 +1192,7 @@ impl Core {
             return Ok(());
         };
         if let Some(note) = run.resume_note.take() {
-            let me = self.own_user(thread);
-            return self.send_prompt(thread, &me, &note, Given::default()).await;
+            return self.send_prompt(thread, crate::judges::SILT, &note, Given::default()).await;
         }
         if let Some((steer, files)) = run.steering.take() {
             let me = self.own_user(thread);
@@ -1229,9 +1228,13 @@ impl Core {
     ) -> Result<(), CoreError> {
         let mut authors = vec![author.to_owned()];
         let mut said = text.trim().to_owned();
-        for (user, draft) in self.teammates_draft_list(thread).await {
-            said.push_str(&format!("\n\n{user}: {draft}"));
-            authors.push(user);
+        // Silt's notice goes alone, to read back as Silt's; drafts wait for
+        // the person's next prompt.
+        if silt_agents::notice_text(&said).is_none() {
+            for (user, draft) in self.teammates_draft_list(thread).await {
+                said.push_str(&format!("\n\n{user}: {draft}"));
+                authors.push(user);
+            }
         }
         if said.trim().is_empty() {
             return Err(CoreError::Invalid("there is nothing to send".into()));
