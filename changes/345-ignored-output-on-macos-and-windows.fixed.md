@@ -1,0 +1,1 @@
+- On macOS and Windows, writes to directories git ignores, such as `target/` and `node_modules/`, no longer reach capture: the watcher drops their events before Silt looks at them or asks git about them. A checkout that ran out of file watches tries again every 30 seconds rather than staying on rescans.
