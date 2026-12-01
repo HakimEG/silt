@@ -327,6 +327,9 @@ impl Core {
 
     /// A side's content's size in bytes, unless it's a blob this machine lacks.
     fn content_size(&self, change: &FileChange) -> Option<u64> {
+        if let Some(unread) = change.new_unrecorded {
+            return Some(unread.size);
+        }
         match change.new_blob {
             Some(hash) => self.store.blobs().size(hash),
             None => Some(change.new_text.len() as u64),
@@ -349,6 +352,7 @@ impl Core {
                     let now = family.file_at(theirs.inode?, merged);
                     kept_side(now.as_ref(), ours, theirs)
                 }),
+                unrecorded: ours.new_unrecorded.is_some() && theirs.new_unrecorded.is_some(),
             })
             .collect();
         let mr = request.id.to_string();
@@ -407,13 +411,18 @@ impl Core {
         for (inode, wanted) in picks {
             let family = &self.families[&family_id];
             let head = family.thread_head(request.target);
-            let now = family.file_at(inode, &family.graph().version_vector(&head));
+            let vv = family.graph().version_vector(&head);
+            let now = family.file_at(inode, &vv);
             let content = match wanted {
                 Picked::Blob(hash) if now != Some(FileView::Blob(hash)) => Content::Blob(hash),
                 // Content can only be set whole as a blob, so text kept
                 // over a binary is stored as one.
                 Picked::Text(text) if now != Some(FileView::Text(text.clone())) => {
                     Content::Blob(self.store.blobs().put(text.as_bytes()).await?)
+                }
+                // Never read, so the kept side is told by the delta that set it.
+                Picked::Unrecorded { size, source } if family.content_source_where(inode, |id| vv.contains(id)) != source => {
+                    Content::Unrecorded { size }
                 }
                 _ => continue,
             };
@@ -580,6 +589,7 @@ fn kept_side(now: Option<&FileView>, ours: &FileChange, theirs: &FileChange) -> 
         (Some(FileView::Text(text)), None) => *text == change.new_text,
         // A text base's hash is of its text as recorded (ADR 0146).
         (Some(FileView::TextBlob(hash)), None) => *hash == BlobHash(*blake3::hash(change.new_text.as_bytes()).as_bytes()),
+        (Some(FileView::Unrecorded { size }), _) => change.new_unrecorded.is_some_and(|side| side.size == *size),
         _ => false,
     };
     if holds(theirs) {
@@ -675,8 +685,11 @@ fn counterpart<'a>(ours: &'a [FileChange], change: &FileChange) -> Option<&'a Fi
 }
 
 /// What a change leaves the file holding, or none when it deletes it.
-fn content_of(change: &FileChange) -> Option<(Option<BlobHash>, &str)> {
-    change.new_path.as_ref().map(|_| (change.new_blob, change.new_text.as_str()))
+fn content_of(change: &FileChange) -> Option<(Option<BlobHash>, &str, Option<DeltaId>)> {
+    change
+        .new_path
+        .as_ref()
+        .map(|_| (change.new_blob, change.new_text.as_str(), change.new_unrecorded.and_then(|side| side.source)))
 }
 
 /// Files stored whole on either side that both sides changed to different
@@ -699,6 +712,12 @@ fn binary_conflicts<'a>(ours: &'a [FileChange], theirs: &'a [FileChange]) -> Vec
 enum Picked {
     Blob(BlobHash),
     Text(String),
+    /// Over the record limit on the side kept: its size, and the delta that
+    /// set it there (ADR 0146).
+    Unrecorded {
+        size: u64,
+        source: Option<DeltaId>,
+    },
 }
 
 /// The content each binary conflict keeps, by the side `keep` names for
@@ -728,9 +747,10 @@ fn picked_sides(
                 MrSide::Fork => theirs,
                 MrSide::Target => ours,
             };
-            let picked = match kept.new_blob {
-                Some(hash) => Picked::Blob(hash),
-                None => Picked::Text(kept.new_text.clone()),
+            let picked = match (kept.new_unrecorded, kept.new_blob) {
+                (Some(unread), _) => Picked::Unrecorded { size: unread.size, source: unread.source },
+                (None, Some(hash)) => Picked::Blob(hash),
+                (None, None) => Picked::Text(kept.new_text.clone()),
             };
             Some((theirs.inode?, picked))
         })
@@ -843,6 +863,9 @@ mod tests {
             binary: false,
             old_blob: None,
             new_blob: None,
+            old_unrecorded: None,
+            new_unrecorded: None,
+            not_kept: None,
         };
         let ours = [change(1, "x.rs", "a\nB\nc\n"), change(2, "y.rs", "a\nB\nc\n")];
         let theirs = [change(1, "x.rs", "a\nb2\nc\n"), change(3, "z.rs", "a\nb2\nc\n")];
@@ -860,6 +883,9 @@ mod tests {
             binary: false,
             old_blob: None,
             new_blob: None,
+            old_unrecorded: None,
+            new_unrecorded: None,
+            not_kept: None,
         };
         let edited = file_hashes(&[change(Some("x.rs"), "new\n")]);
         let edited_again = file_hashes(&[change(Some("x.rs"), "newer\n")]);
@@ -879,6 +905,9 @@ mod tests {
             binary: true,
             old_blob: Some(BlobHash([0; 32])),
             new_blob: blob.map(|byte| BlobHash([byte; 32])),
+            old_unrecorded: None,
+            new_unrecorded: None,
+            not_kept: None,
         }
     }
 
@@ -901,6 +930,34 @@ mod tests {
         assert!(picked_sides(&conflicts, &BTreeMap::from([("other.png".to_owned(), MrSide::Fork)])).is_err());
         assert_eq!(picked_sides(&conflicts, &keep(MrSide::Fork)).unwrap()[0].1, Picked::Blob(BlobHash([2; 32])));
         assert_eq!(picked_sides(&conflicts, &keep(MrSide::Target)).unwrap()[0].1, Picked::Blob(BlobHash([1; 32])));
+    }
+
+    fn unrecorded_change(path: &str, size: u64, source: u64) -> FileChange {
+        let side =
+            |size| crate::views::Unread { size, source: Some(DeltaId::new(silt_types::ActorId(9), silt_types::Lamport(source))) };
+        FileChange {
+            old_blob: None,
+            new_blob: None,
+            old_unrecorded: Some(side(1)),
+            new_unrecorded: Some(side(size)),
+            not_kept: None,
+            ..blob_change(1, path, Some(0))
+        }
+    }
+
+    #[test]
+    fn an_unrecorded_file_both_sides_replaced_is_a_conflict_kept_by_the_delta_that_set_it() {
+        let ours = [unrecorded_change("game.pak", 10, 1)];
+        let theirs = [unrecorded_change("game.pak", 10, 2)];
+        let found = binary_conflicts(&ours, &theirs);
+        assert_eq!(found.len(), 1, "the same size, set apart");
+        let picked = picked_sides(&found, &BTreeMap::from([("game.pak".to_owned(), MrSide::Fork)])).unwrap();
+        assert_eq!(
+            picked[0].1,
+            Picked::Unrecorded { size: 10, source: Some(DeltaId::new(silt_types::ActorId(9), silt_types::Lamport(2))) }
+        );
+        let same = [unrecorded_change("game.pak", 10, 1)];
+        assert!(binary_conflicts(&ours, &same).is_empty(), "both sides have the version one delta set");
     }
 
     #[test]

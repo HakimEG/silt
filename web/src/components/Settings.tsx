@@ -22,6 +22,7 @@ import { AddProjectPage, Projects } from './Projects'
 import { UpdatesSettings } from './Updates'
 import { NetworkSettingsSection } from './Network'
 import { MemorySettings } from './Memory'
+import { StorageSettings } from './Storage'
 import { WorkspacesSettings } from './Workspaces'
 import { PluginsSettings } from './Plugins'
 import { AutoSettings } from './AutoSettings'
@@ -51,6 +52,7 @@ const GROUPS: { label: string; sections: { id: string; label: string }[] }[] = [
       { id: 'text', label: 'Text and layout' },
       ...(hosted() ? [] : [{ id: 'update', label: 'Updates' }]),
       ...(hosted() ? [] : [{ id: 'network', label: 'Network' }]),
+      ...(hosted() ? [] : [{ id: 'storage', label: 'Storage' }]),
     ],
   },
 ]
@@ -377,6 +379,7 @@ export function Settings() {
     text: <TextLayoutSettings />,
     update: <UpdatesSettings />,
     network: <NetworkSettingsSection />,
+    storage: <StorageSettings />,
     memory: <MemorySettings />,
     'design-systems': <DesignSystemsSettings />,
   }

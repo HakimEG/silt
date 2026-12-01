@@ -142,6 +142,8 @@ export class Bus {
   }
 
   private connect() {
+    // A retry may fire after the page went, as when a test's DOM is torn down.
+    if (typeof window === 'undefined') return
     this.watchPage()
     if (hosted()) {
       // The server has no event socket yet, so everything shown is fetched

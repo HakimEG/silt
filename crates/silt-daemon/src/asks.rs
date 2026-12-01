@@ -28,6 +28,12 @@ const ASK_WAIT: Duration = Duration::from_secs(50);
 const ASKS_FILE: &str = "asks.json";
 /// The longest prompt an agent may ask with.
 const PROMPT_CHARS: usize = 20_000;
+/// Why Antigravity isn't asked by default on a personal Google sign-in
+/// (ADR 0156).
+const AGY_ASK_REFUSAL: &str = "Antigravity isn't asked by other agents by default on a personal Google sign-in, under Google's \
+                               consumer Terms. Switch Antigravity to a Gemini API key (\"modelProvider\": \"gemini\" in \
+                               ~/.gemini/antigravity-cli/settings.json and /logout), or allow agy explicitly in Settings › \
+                               Workspaces.";
 
 /// The asks this machine knows, kept in `asks.json`.
 #[derive(Default)]
@@ -256,7 +262,11 @@ impl Core {
     fn ask_rules(&self, caller: ThreadId) -> Result<AskRules, CoreError> {
         let workspace = self.start_workspace(Some(&caller.to_string()), None, None)?;
         let policy = self.effective_policy(&workspace);
-        Ok(AskRules { agents: policy.agents.clone(), asks: policy.asks })
+        Ok(AskRules {
+            agents: policy.agents.clone(),
+            asks: policy.asks,
+            agy_api_key: silt_agents::antigravity::api_key_configured(&workspace.env),
+        })
     }
 
     /// The id and name of `thread`'s agent: the one Silt runs, else the one
@@ -336,6 +346,9 @@ impl Core {
             .asks
             .check(&key, self.asks.asked_in(caller).is_some(), self.asks.running_of(caller))
             .map_err(|refusal| CoreError::Invalid(refusal.to_string()))?;
+        if key.as_str() == "agy" && !rules.allows_agy() {
+            return Err(CoreError::Invalid(AGY_ASK_REFUSAL.into()));
+        }
         let model_choice = model_setting(&agent.settings);
         let effort_choice = effort_setting(&agent.settings);
         let picked = |wanted: Option<&str>, setting, fallback, what| {
@@ -425,6 +438,10 @@ impl Core {
         let ask = self.asks.of(Some(caller), to)?.clone();
         if ask.state == AskState::Running {
             return Err(CoreError::Invalid(format!("ask {} is still running; wait for its report first", ask.id)));
+        }
+        let rules = self.ask_rules(caller)?;
+        if agent_key(&ask.agent).as_str() == "agy" && !rules.allows_agy() {
+            return Err(CoreError::Invalid(AGY_ASK_REFUSAL.into()));
         }
         let asked = self.find_thread(&ask.asked)?;
         let author = format!("{}, from thread {}", ask.caller_agent, caller.short());
@@ -618,13 +635,22 @@ impl Core {
 struct AskRules {
     agents: Option<std::collections::BTreeSet<AgentKey>>,
     asks: AskPolicy,
+    agy_api_key: bool,
 }
 
 impl AskRules {
+    /// Antigravity is excluded from asks by default unless configured for a
+    /// Gemini API key or explicitly named in the workspace's ask rules
+    /// (ADR 0156).
+    fn allows_agy(&self) -> bool {
+        self.agy_api_key || self.asks.agents.as_ref().is_some_and(|agents| agents.contains(&AgentKey::new("agy")))
+    }
+
     fn allows(&self, agent: &AgentKey) -> bool {
         self.asks.allowed != Some(false)
             && self.asks.allows_agent(agent)
             && self.agents.as_ref().is_none_or(|agents| agents.contains(agent))
+            && (agent.as_str() != "agy" || self.allows_agy())
     }
 }
 
@@ -785,5 +811,25 @@ mod tests {
         let loaded = Asks::load(dir.path());
         assert_eq!(loaded.list[0].state, AskState::Stopped);
         assert_eq!(loaded.list[0].ended_ms, Some(5));
+    }
+
+    #[test]
+    fn antigravity_is_excluded_from_asks_by_default_unless_using_an_api_key_or_opted_in() {
+        let agy = AgentKey::new("agy");
+        let codex = AgentKey::new("codex");
+        let default = AskRules { agents: None, asks: AskPolicy::default(), agy_api_key: false };
+        assert!(!default.allows(&agy));
+        assert!(default.allows(&codex));
+        let keyed = AskRules { agy_api_key: true, ..default };
+        assert!(keyed.allows(&agy));
+        let explicit = AskRules {
+            agents: None,
+            asks: AskPolicy { agents: Some(std::collections::BTreeSet::from([agy.clone()])), ..AskPolicy::default() },
+            agy_api_key: false,
+        };
+        assert!(explicit.allows(&agy));
+        let blocked_by_workspace =
+            AskRules { agents: Some(std::collections::BTreeSet::from([codex])), asks: explicit.asks, agy_api_key: true };
+        assert!(!blocked_by_workspace.allows(&agy));
     }
 }

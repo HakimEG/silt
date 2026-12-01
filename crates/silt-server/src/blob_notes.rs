@@ -25,6 +25,9 @@ pub(crate) struct BlobNote {
     /// The machine that held it says it changed before it was uploaded.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) not_kept: bool,
+    /// Its size, as the machine holding it back until Hand off said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) size: Option<u64>,
 }
 
 impl BlobNote {
@@ -33,7 +36,7 @@ impl BlobNote {
         silt_proto::BlobState {
             stored,
             received,
-            size,
+            size: size.or(self.size),
             refused: self.refused,
             damaged: self.damaged && !stored,
             from: self.from,
@@ -110,5 +113,56 @@ impl Server {
             })
             .await;
         }
+    }
+}
+
+impl Server {
+    /// Notes that the caller's machine lost blobs it held back before it
+    /// uploaded them, for those the caller may read and the server doesn't
+    /// have: every machine then says so, and stops asking for them (ADR
+    /// 0146).
+    pub(crate) async fn note_not_kept(&self, caller: Caller, blobs: &[silt_proto::NotKeptBlob]) -> Result<(), crate::ApiError> {
+        let mut name = None;
+        for silt_proto::NotKeptBlob { hash, size } in blobs {
+            if self.shared.blobs.contains(*hash) || !self.readable_blob(caller.user, *hash).await? {
+                continue;
+            }
+            if name.is_none() {
+                name = Some(crate::control::device_name(self, caller.device).await.ok());
+            }
+            let from = name.clone().flatten();
+            self.change_blob_note(*hash, |note| {
+                note.not_kept = true;
+                if note.from.is_none() {
+                    note.from = from;
+                }
+                if note.size.is_none() {
+                    note.size = *size;
+                }
+            })
+            .await;
+        }
+        Ok(())
+    }
+
+    /// Notes the sizes of large files a machine holds back until Hand off,
+    /// for blobs the caller may read and the server doesn't have; one over
+    /// `max_file_mib` is refused at once, so the thread says so before
+    /// anyone hands it off (ADR 0146).
+    pub(crate) async fn note_held(&self, caller: Caller, held: &[silt_proto::HeldBlob]) -> Result<(), crate::ApiError> {
+        for blob in held {
+            if self.shared.blobs.contains(blob.hash) || !self.readable_blob(caller.user, blob.hash).await? {
+                continue;
+            }
+            let fits = self.config().file_fits(blob.size);
+            self.change_blob_note(blob.hash, |note| {
+                note.size = Some(blob.size);
+                if let Err(message) = &fits {
+                    note.refused = Some(message.clone());
+                }
+            })
+            .await;
+        }
+        Ok(())
     }
 }

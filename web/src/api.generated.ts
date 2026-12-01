@@ -227,7 +227,13 @@ agent_id: string, state: AgentState,
 /**
  * What the agent is saying or thinking right now, not recorded yet.
  */
-streaming: string, thinking: string, permissions: Array<PermissionAsked>, 
+streaming: string, thinking: string, 
+/**
+ * How many entries the thread's history had when those words began:
+ * their entry comes after these. A page can't tell from its own copy of
+ * the history, which may already hold them when it hears them.
+ */
+said_after: number | null, permissions: Array<PermissionAsked>, 
 /**
  * Questions the agent asked and waits on.
  */
@@ -369,7 +375,13 @@ export type ChoiceAsked = {
  */
 value: string, label: string, description: string | null, };
 
-export type BusEvent = { "event": "threads" } | { "event": "thread", thread: string, deltas: number, } | { "event": "agent", thread: string, status: AgentStatus | null, } | { "event": "queue", thread: string, } | { "event": "agent_text", thread: string, kind: TextKind, text: string, tool_use_id: string | null, restart: boolean, } | { "event": "inbox" } | { "event": "mrs" } | { "event": "agents" } | { "event": "asks" } | { "event": "importing", done: number, total: number, } | { "event": "sample", ask: string, text: string, } | { "event": "sample_tool", ask: string, call: number, name: string, input: unknown, } | { "event": "room", deliveries: unknown, } | { "event": "approvals" } | { "event": "appearance" } | { "event": "lan" } | { "event": "lagged" } | { "event": "beat" };
+export type BusEvent = { "event": "threads" } | { "event": "thread", thread: string, deltas: number, } | { "event": "agent", thread: string, status: AgentStatus | null, } | { "event": "queue", thread: string, } | { "event": "agent_text", thread: string, kind: TextKind, text: string, tool_use_id: string | null, restart: boolean, 
+/**
+ * What the agent says or thinks: how many entries the history had
+ * when the words these pieces add to began, as `AgentStatus`'s
+ * `said_after`.
+ */
+after: number | null, } | { "event": "inbox" } | { "event": "mrs" } | { "event": "agents" } | { "event": "asks" } | { "event": "importing", done: number, total: number, } | { "event": "sample", ask: string, text: string, } | { "event": "sample_tool", ask: string, call: number, name: string, input: unknown, } | { "event": "room", deliveries: unknown, } | { "event": "approvals" } | { "event": "appearance" } | { "event": "lan" } | { "event": "lagged" } | { "event": "beat" };
 
 export type DataClass = "location";
 
@@ -750,7 +762,18 @@ old_path: string | null, added: number, removed: number, binary: boolean,
 /**
  * How long its part of the diff is, in bytes.
  */
-size: number, };
+size: number, 
+/**
+ * Its sizes when it's over the record limit on either side, never read
+ * (ADR 0146); `binary` too then.
+ */
+unrecorded?: UnrecordedSizes | null, 
+/**
+ * The version no one has, on either side (ADR 0146); `binary` too then.
+ */
+not_kept?: NotKeptFile | null, };
+
+export type UnrecordedSizes = { old: number | null, new: number | null, };
 
 export type FileTurns = { path: string, runs: Array<TurnRun>, };
 
@@ -776,7 +799,52 @@ text: string | null,
 /**
  * A binary file that's an image or a video, read by its blob (ADR 0121).
  */
-media?: FileMedia | null, };
+media?: FileMedia | null, 
+/**
+ * A file over the record limit, never read (ADR 0146).
+ */
+unrecorded?: UnrecordedFile | null, 
+/**
+ * A binary file whose version no one has (ADR 0146).
+ */
+not_kept?: NotKeptFile | null, };
+
+export type UnrecordedFile = { size: number, 
+/**
+ * The machine answering can record it: it has the thread's checkout,
+ * and the version shown is the thread's current one.
+ */
+recordable: boolean, };
+
+export type NotKeptFile = { 
+/**
+ * Its size, when known.
+ */
+size: number | null, 
+/**
+ * The machine it changed on, by its name, when known.
+ */
+from: string | null, 
+/**
+ * It changed on the machine answering.
+ */
+here: boolean, };
+
+export type Unrestored = { path: string, 
+/**
+ * Its size, when known.
+ */
+size: number | null, why: Unrestorable, };
+
+export type Unrestorable = "unrecorded" | "missing" | "not_kept";
+
+export type Recording = { path: string, read: number, size: number, };
+
+export type Recorded = { thread: string, path: string, size: number, 
+/**
+ * Recorded as text, rather than whole.
+ */
+text: boolean, };
 
 export type GraphQuery = { 
 /**
@@ -982,7 +1050,8 @@ thread: string,
  */
 origin: string, 
 /**
- * `user`, `wake` (the agent went on by itself), `assistant`,
+ * `user`, `wake` (the agent went on by itself), `notice` (what Silt
+ * itself told the agent, which opens a turn as a prompt does), `assistant`,
  * `thinking`, `tool_call`, `tool_result`, `compaction`, `merge` or
  * `pull`.
  */
@@ -1252,6 +1321,62 @@ size: number | null,
 received: number, why: Waiting, };
 
 export type Waiting = { "state": "asking" } | { "state": "arriving" } | { "state": "uploading", from: string | null, } | { "state": "not_uploaded", from: string | null, } | { "state": "refused", reason: string, } | { "state": "not_kept", from: string | null, } | { "state": "unreachable", error: string, };
+
+export type HeldFile = { path: string, 
+/**
+ * Its size, once known.
+ */
+size: number | null, };
+
+export type OnlyOn = { 
+/**
+ * The machine, by its name, when known.
+ */
+device: string | null, 
+/**
+ * It's the machine answering.
+ */
+here: boolean, files: Array<HeldFile>, 
+/**
+ * What the files whose size is known come to.
+ */
+size: number, 
+/**
+ * The machine is uploading some of them now.
+ */
+handing_off: boolean, };
+
+export type HandoffFileState = { "state": "next" } | { "state": "moving" } | { "state": "done" } | { "state": "refused", reason: string, };
+
+export type HandoffFile = { path: string, size: number, 
+/**
+ * How much of it the server has.
+ */
+sent: number, state: HandoffFileState, };
+
+export type HandoffState = "uploading" | "stopped" | "done";
+
+export type HandoffRun = { state: HandoffState, 
+/**
+ * Why it stopped, when an error stopped it.
+ */
+error: string | null, files: Array<HandoffFile>, 
+/**
+ * Files whose held-back version changed or went before it was
+ * uploaded, so no one has that version.
+ */
+not_kept: Array<string>, 
+/**
+ * When it finished or stopped, in ms since the epoch.
+ */
+ended_ms: number | null, };
+
+export type HandoffView = { 
+/**
+ * The answering machine's own held-back files first, then each other
+ * machine's.
+ */
+only_on: Array<OnlyOn>, run: HandoffRun | null, };
 
 export type SetRecordLimit = { repo: string | null, workspace: string | null, mib: number | null, };
 
@@ -1884,7 +2009,11 @@ fork_size: number | null, target_size: number | null,
 /**
  * The side the merge kept, once the request is merged.
  */
-kept: MrSide | null, };
+kept: MrSide | null, 
+/**
+ * Neither side was read, being over the record limit (ADR 0146).
+ */
+unrecorded: boolean, };
 
 export type MrSummary = { id: string, fork: string, target: string, title: string, summary: string, 
 /**
@@ -2025,7 +2154,11 @@ export type Reverted = { thread: string, turn: number,
 /**
  * The files written back.
  */
-files: Array<string>, };
+files: Array<string>, 
+/**
+ * The files left as they are, which it couldn't write back (ADR 0146).
+ */
+unrestored: Array<Unrestored>, };
 
 export type ReplicaDeltas = { 
 /**
@@ -2049,7 +2182,12 @@ session_id: string | null, mount: Mount | null,
 /**
  * The agent to run and how to start it.
  */
-agent: string, start: AgentStart | null, };
+agent: string, start: AgentStart | null, 
+/**
+ * Files over the record limit the fork doesn't have as that turn left
+ * them, left as they are (ADR 0146).
+ */
+unrestored: Array<Unrestored>, };
 
 export type SearchFilters = { repo: string | null, author: string | null, status: ThreadStatus | null, branch: string | null, file: string | null, since: number | null, until: number | null, };
 
@@ -2156,6 +2294,36 @@ dir: string | null,
  * folder holds only what its agent wrote there.
  */
 preset: Preset, };
+
+export type StorageView = { used: number, files: number, budget: number, 
+/**
+ * The budget as `storage.json` says it, in GiB.
+ */
+budget_gib: number, 
+/**
+ * The last check since the daemon started, if any.
+ */
+checked: StorageCheck | null, };
+
+export type StorageCheck = { at_ms: number, freed: number, next_ms: number | null, };
+
+export type KeptKind = "held" | "refused" | "pending" | "local" | "always" | "recent" | "server";
+
+export type KeptPart = { kind: KeptKind, bytes: number, files: number, };
+
+export type HeldThread = { thread: string, title: string | null, bytes: number, files: number, };
+
+export type StorageKept = { 
+/**
+ * Only the kinds there are any of, in [`KeptKind`]'s order.
+ */
+parts: Array<KeptPart>, held: Array<HeldThread>, 
+/**
+ * Blobs adopted from working files, which aren't counted.
+ */
+adopted_files: number, adopted_bytes: number, };
+
+export type Eviction = { blobs: number, bytes: number, used: number, budget: number, };
 
 export type WorkspacesView = { default: WorkspaceId, 
 /**
@@ -2576,8 +2744,8 @@ export type TurnInfo = {
  */
 number: number, 
 /**
- * The history entry of the turn's prompt, or of the agent going on
- * by itself for a turn it opened.
+ * The history entry of the turn's prompt or Silt's notice, or of the
+ * agent going on by itself for a turn it opened.
  */
 entry: number | null, prompt: string, };
 

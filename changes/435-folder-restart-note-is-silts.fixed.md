@@ -1,0 +1,1 @@
+- When a sandboxed agent is restarted with a folder it asked for, Silt's note telling it what's now in its sandbox no longer shows in the thread as your message, and the agent is told it comes from Silt answering its folder request, not from you ([ADR 0102](docs/adr/0102-agents-ask-for-folders.md)).

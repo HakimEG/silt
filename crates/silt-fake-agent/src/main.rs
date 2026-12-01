@@ -50,7 +50,7 @@ use agent_client_protocol::v1::schema::{
     PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionConfigOption, SessionConfigOptionValue,
     SessionConfigSelectOption, SessionId, SessionMode, SessionModeState, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, StopReason,
-    TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, Usage, UsageUpdate,
+    TextContent, ToolCall, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, Usage, UsageUpdate,
 };
 use agent_client_protocol::{Agent, Client, Result, Stdio};
 
@@ -471,9 +471,11 @@ async fn agent() -> Result<()> {
                         state.lock().expect("lock").said.entry(session.to_string()).or_default().extend([(true, prompt), (false, reply)]);
                         return responder.respond(PromptResponse::new(StopReason::EndTurn));
                     }
+                    // v1 names the file in the announcement, v2 in the request.
                     let call = ToolCall::new("call-1", "Edit src/main.rs")
                         .kind(ToolKind::Edit)
-                        .raw_input(serde_json::json!({"path": "src/main.rs"}));
+                        .raw_input(serde_json::json!({"path": "src/main.rs"}))
+                        .locations(vec![ToolCallLocation::new(cwd.join("src/main.rs"))]);
                     notify(&worker, &session, SessionUpdate::ToolCall(call))?;
                     let options = vec![
                         PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),

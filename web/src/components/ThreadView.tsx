@@ -35,9 +35,10 @@ import { useHideGit, useHideOthers, useShared } from '../hideGit'
 import { useHistory } from '../historyLoad'
 import { appHref, filePath } from '../permalink'
 import { keys, message } from '../query'
+import { ForkedNote, RevertedNote, UnrestorableNote } from './Unrestored'
 import { useNow } from '../now'
 import { useMedia } from '../media'
-import { MainScroll } from '../scroll'
+import { MainScroll, useStickyTop } from '../scroll'
 import { hosted } from '../served'
 import { useClearSentDraft, useLive, usePresence } from '../session'
 import { type Sending, addSending, arrived, dropSending, useSending } from '../sending'
@@ -92,6 +93,8 @@ import { CopyLink } from './CopyLink'
 import { DiffPanel } from './DiffPanel'
 import { DiffView } from './DiffView'
 import { FilesByStats } from './StatDiff'
+import { HandoffBody, OnlyHereNote } from './Handoff'
+import { useHandoffRows } from '../handoff'
 import { Markdown } from './Markdown'
 import { Mock } from './Mock'
 import { mocksOn } from '../mocks'
@@ -1011,14 +1014,17 @@ function TurnBar({
   ].filter(Boolean)
   const forkHere = () =>
     api.fork(thread, turn.number).then(
-      (made) => void navigate({ to: '/t/$id', params: { id: made.thread } }),
+      (made) => {
+        if (made.unrestored.length > 0) toast(<ForkedNote made={made} turn={turn.number} />)
+        void navigate({ to: '/t/$id', params: { id: made.thread } })
+      },
       (failure: unknown) => toast(message(failure), 'danger'),
     )
   const revertHere = () =>
     api.revert(thread, turn.number).then(
       (reverted) => {
         setReverting(false)
-        toast(`Reverted to turn ${reverted.turn}: ${reverted.files.length} files written back`)
+        toast(<RevertedNote reverted={reverted} />)
         void queryClient.invalidateQueries()
       },
       (failure: unknown) => toast(message(failure), 'danger'),
@@ -1064,8 +1070,9 @@ function TurnBar({
           {!hosted() &&
             !rewound &&
             (reverting ? (
-              <span className="flex items-center gap-2">
+              <span className="flex flex-wrap items-center gap-2">
                 Files go back to how turn {turn.number} left them; later turns stay, marked rewound.
+                <UnrestorableNote thread={thread} turn={turn.number} />
                 <Button variant="danger" size="sm" onClick={() => void revertHere()}>
                   Revert
                 </Button>
@@ -1655,6 +1662,7 @@ function Details({
   const now = useNow()
   const status = useQuery({ queryKey: keys.status, queryFn: api.status, enabled: !hosted() })
   const device = status.data?.servers?.[0]?.name ?? 'this machine'
+  const handoffRows = useHandoffRows(thread)
   const related = summary && (summary.forked_from || threads.some((other) => other.forked_from === summary.id))
   const liveOn =
     summary?.location === 'moved'
@@ -1670,6 +1678,7 @@ function Details({
         <KeyValue
           rows={[
             ['Live on', liveOn],
+            ...handoffRows,
             // Rows with nothing to say yet are left out rather than shown blank.
             ...(mocksOn
               ? ([
@@ -1699,6 +1708,7 @@ function Details({
               : []),
           ]}
         />
+        <HandoffBody thread={thread} />
         <p className="text-xs leading-normal text-fg-2">
           Picking it up on another machine moves the agent session there. This one stops writing.
         </p>
@@ -2294,6 +2304,7 @@ function ThreadBody({
   const roomy = desktop && !hosted()
   // Where the changes panel puts what it compares and how, so the inspector keeps one row of tabs.
   const [diffControls, setDiffControls] = useState<HTMLElement | null>(null)
+  const stickyInspectorBar = useStickyTop()
   const showChanges = () => {
     const phone = window.matchMedia('(max-width: 1023px)').matches
     if (phone) {
@@ -2360,8 +2371,8 @@ function ThreadBody({
                                 />
                               </Suspense>
                             ) : (
-                              <div className="flex flex-col">
-                                <div className="sticky top-0 z-10 flex shrink-0 flex-col bg-bg">
+                              <div className="flex flex-col [--sticky-top:3rem]">
+                                <div ref={stickyInspectorBar} className="sticky top-0 z-10 flex shrink-0 flex-col bg-bg">
                                   <div className="flex min-h-12 flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-1.5">
                                     <Tabs
                                       label="inspector"
@@ -2449,6 +2460,7 @@ function ThreadBody({
                                   <div className="px-4 py-4">
                                     <Unwritten thread={thread} />
                                     <WaitingNote thread={thread} onShow={() => setTab('details')} />
+                                    <OnlyHereNote thread={thread} onShow={() => setTab('details')} />
                                     <DiffPanel
                                       thread={thread}
                                       onCommented={reloadComments}
@@ -2472,7 +2484,7 @@ function ThreadBody({
                             waiting={agent?.state === 'awaiting_input' || agent?.state === 'awaiting_permission'}
                             onChanges={showChanges}
                           />
-                          <div className="mx-auto flex w-full max-w-(--read-width) flex-1 flex-col px-4 md:px-6">
+                          <div className="mx-auto flex w-full max-w-(--read-width) flex-1 flex-col px-4 [--sticky-top:3rem] md:px-6">
                             {askedHere && (
                               <div className="pt-3">
                                 <AskedNote ask={askedHere} />

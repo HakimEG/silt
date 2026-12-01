@@ -188,6 +188,8 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/unwritten", get(unwritten))
         .route("/api/threads/{id}/commits", get(commits))
         .route("/api/threads/{id}/waiting", get(waiting))
+        .route("/api/threads/{id}/handoff", get(handoff).post(hand_off))
+        .route("/api/threads/{id}/handoff/stop", post(stop_handoff))
         .route("/api/graph", get(graph))
         .route("/api/threads/{id}/diff", get(diff))
         .route("/api/threads/{id}/diff/stats", get(diff_stats))
@@ -289,6 +291,9 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/design-system", get(thread_design))
         .route("/api/artifact-settings", get(artifact_settings).put(set_artifact_settings))
         .route("/api/network-settings", get(network_settings).put(set_network_settings))
+        .route("/api/storage", get(storage).put(set_storage))
+        .route("/api/storage/kept", get(storage_kept))
+        .route("/api/storage/evict", post(evict))
         .route("/api/memory", get(memory_overview))
         .route("/api/memory/store", get(memory_of).put(set_memory).delete(forget_memory))
         .route("/api/memory/move", post(move_memory))
@@ -359,6 +364,10 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/resume", post(resume))
         .route("/api/threads/{id}/pull", post(pull))
         .route("/api/threads/{id}/revert", post(revert))
+        .route("/api/threads/{id}/turns/{turn}/unrestorable", get(unrestorable))
+        .route("/api/threads/{id}/record", post(record))
+        .route("/api/threads/{id}/recording", get(recording))
+        .route("/api/threads/{id}/record/stop", post(stop_recording))
         .route("/api/threads/{id}/mrs", post(mr_create))
         .route("/api/threads/{id}/visibility", post(visibility))
         .route("/api/threads/{id}/share", post(share))
@@ -829,6 +838,18 @@ async fn unwritten(State(web): State<Web>, Path(thread): Path<String>) -> HttpRe
 
 async fn waiting(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
     ask(&web, Request::Waiting { thread }).await
+}
+
+async fn handoff(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::Handoff { thread }).await
+}
+
+async fn hand_off(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::HandOff { thread }).await
+}
+
+async fn stop_handoff(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::StopHandoff { thread }).await
 }
 
 async fn commits(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
@@ -1327,6 +1348,28 @@ async fn network_settings(State(web): State<Web>) -> HttpResponse {
 
 async fn set_network_settings(State(web): State<Web>, Json(settings): Json<crate::protocol::NetworkSettings>) -> HttpResponse {
     ask(&web, Request::SetNetworkSettings { settings }).await
+}
+
+/// The budget asked for in Settings › Storage, in GiB.
+#[derive(Deserialize)]
+struct StorageBudget {
+    blob_budget_gib: f64,
+}
+
+async fn storage(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::Storage).await
+}
+
+async fn set_storage(State(web): State<Web>, Json(budget): Json<StorageBudget>) -> HttpResponse {
+    ask(&web, Request::SetStorage { blob_budget_gib: budget.blob_budget_gib }).await
+}
+
+async fn storage_kept(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::StorageKept).await
+}
+
+async fn evict(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::Evict).await
 }
 
 async fn artifact_settings(State(web): State<Web>) -> HttpResponse {
@@ -1842,10 +1885,12 @@ async fn agents(State(web): State<Web>) -> HttpResponse {
 struct UsageQuery {
     #[serde(default)]
     thread: Option<String>,
+    #[serde(default)]
+    refresh: bool,
 }
 
 async fn agent_usage(State(web): State<Web>, Path(agent): Path<String>, Query(query): Query<UsageQuery>) -> HttpResponse {
-    ask(&web, Request::AgentUsage { agent, thread: query.thread }).await
+    ask(&web, Request::AgentUsage { agent, thread: query.thread, refresh: query.refresh }).await
 }
 
 #[derive(Deserialize)]
@@ -2732,6 +2777,22 @@ struct RevertBody {
 
 async fn revert(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<RevertBody>) -> HttpResponse {
     ask(&web, Request::Revert { thread: Some(thread), cwd: PathBuf::new(), turn: body.turn }).await
+}
+
+async fn unrestorable(State(web): State<Web>, Path((thread, turn)): Path<(String, usize)>) -> HttpResponse {
+    ask(&web, Request::Unrestorable { thread: Some(thread), cwd: PathBuf::new(), turn }).await
+}
+
+async fn record(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<PathQuery>) -> HttpResponse {
+    ask(&web, Request::Record { thread: Some(thread), cwd: PathBuf::new(), path: body.path }).await
+}
+
+async fn recording(State(web): State<Web>, Path(thread): Path<String>, Query(query): Query<PathQuery>) -> HttpResponse {
+    ask(&web, Request::Recording { thread, path: query.path }).await
+}
+
+async fn stop_recording(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<PathQuery>) -> HttpResponse {
+    ask(&web, Request::StopRecording { thread, path: body.path }).await
 }
 
 #[derive(Deserialize, Default)]

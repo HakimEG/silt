@@ -1,0 +1,1 @@
+- An ACP agent (Copilot, Gemini, Codex, OpenCode, Claude over ACP) that asks to change a file of a new thread before its first scan has read it has that file read before Silt answers, so the thread records what the file held, and the agent's edit on it, rather than the file as found unread and the agent rewriting it whole.
