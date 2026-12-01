@@ -66,8 +66,10 @@ test("an agent asks another, and the ask's card, the asked thread and its report
 
   // Once the turn ends, its card folds into what the agent did, as a subagent's does.
   await expect(page.getByText('Done: Ask agent other: Review src/main.rs')).toBeVisible({ timeout: 30_000 })
+  const worked = page.locator('summary', { hasText: 'Worked' }).first()
+  await expect(worked).toBeVisible({ timeout: 15_000 })
   const card = page.getByTestId('ask')
-  if (!(await card.isVisible())) await page.locator('summary', { hasText: 'Worked' }).first().click()
+  if (!(await card.isVisible())) await worked.click()
   await expect(card).toBeVisible()
   await expect(card).toContainText('Fake other')
   await expect(card).toContainText('Review the change')

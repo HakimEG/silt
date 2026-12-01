@@ -26,7 +26,7 @@ impl Fixtures {
 
     pub fn transcript(&self) -> io::Result<PathBuf> {
         let path = self.dir.join("transcript.jsonl");
-        cached(&path, |tmp| write_transcript(tmp, TRANSCRIPT_BYTES))?;
+        cached(&path, |p| p.is_file(), |tmp| write_transcript(tmp, TRANSCRIPT_BYTES))?;
         Ok(path)
     }
 
@@ -36,33 +36,45 @@ impl Fixtures {
     pub fn tree_repo(&self, size: TreeSize) -> io::Result<PathBuf> {
         let shape = size.shape();
         let path = self.dir.join(format!("tree-repo-{}", shape.files));
-        cached(&path, |tmp| write_tree_repo(tmp, &shape))?;
+        cached(&path, is_git_repo, |tmp| write_tree_repo(tmp, &shape))?;
         Ok(path)
     }
 
     /// A git repository of `REPO_FILES` small files in one commit.
     pub fn big_repo(&self) -> io::Result<PathBuf> {
         let path = self.dir.join("repo-50k");
-        cached(&path, |tmp| write_repo(tmp, REPO_FILES))?;
+        cached(&path, is_git_repo, |tmp| write_repo(tmp, REPO_FILES))?;
         Ok(path)
     }
 }
 
-fn cached(path: &Path, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-    if path.exists() {
+fn is_git_repo(path: &Path) -> bool {
+    path.join(".git").join("HEAD").is_file()
+}
+
+fn cached(path: &Path, ready: impl FnOnce(&Path) -> bool, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    if ready(path) {
         return Ok(());
     }
+    // Cache cleaners such as `Swatinem/rust-cache` strip files under `target/`
+    // while leaving empty directories behind; replace anything incomplete.
+    remove_if_exists(path)?;
     let parent = path.parent().expect("a fixture lives in a directory");
     fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(".{}.partial", path.file_name().expect("named").to_string_lossy()));
-    if tmp.is_dir() {
-        fs::remove_dir_all(&tmp)?;
-    } else if tmp.exists() {
-        fs::remove_file(&tmp)?;
-    }
+    remove_if_exists(&tmp)?;
     eprintln!("silt-bench: writing fixture {}", path.display());
     make(&tmp)?;
     fs::rename(&tmp, path)
+}
+
+fn remove_if_exists(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// How big the large working trees are: small enough for the gate to run,
@@ -559,5 +571,29 @@ mod tests {
             .sum();
         let share = results as f64 / lines.iter().map(String::len).sum::<usize>() as f64;
         assert!((0.05..0.10).contains(&share), "{share:.3} of the bytes");
+    }
+
+    #[test]
+    fn an_emptied_fixture_directory_is_rebuilt() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let repo = root.path().join("repo-50k");
+        fs::create_dir_all(repo.join(".git/objects")).expect("empty dirs");
+        let mut built = false;
+        cached(&repo, is_git_repo, |tmp| {
+            built = true;
+            fs::create_dir_all(tmp.join(".git"))?;
+            fs::write(tmp.join(".git/HEAD"), "ref: refs/heads/main\n")
+        })
+        .expect("rebuild");
+        assert!(built);
+        assert!(is_git_repo(&repo));
+
+        let mut rebuilt = false;
+        cached(&repo, is_git_repo, |_| {
+            rebuilt = true;
+            Ok(())
+        })
+        .expect("reuse");
+        assert!(!rebuilt);
     }
 }

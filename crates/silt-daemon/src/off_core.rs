@@ -9,6 +9,8 @@ use crate::core::{Core, Event};
 pub(crate) enum Done {
     /// A large file was written into a checkout, or left alone.
     Written(crate::large_writes::Written),
+    /// A file over the record limit was read to record it.
+    Recorded(Box<crate::record::Read>),
 }
 
 impl Core {
@@ -31,6 +33,7 @@ impl Core {
     pub(crate) async fn done(&mut self, done: Done) {
         match done {
             Done::Written(written) => self.written(written).await,
+            Done::Recorded(read) => self.recorded(*read).await,
         }
     }
 }
