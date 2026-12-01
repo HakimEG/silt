@@ -43,6 +43,8 @@ pub(crate) struct AcpRun {
     pub(crate) folders: std::collections::BTreeMap<String, bool>,
     /// The run's token, for its MCP server and its gateway.
     pub(crate) token: String,
+    /// The workspace it started in, whose environment it starts with again.
+    workspace: silt_workspace::WorkspaceId,
     /// Auto's check of its calls, where it has no auto mode of its own
     /// (ADR 0132).
     pub(crate) auto: crate::judges::AutoState,
@@ -823,19 +825,9 @@ impl Core {
         };
         let project = self.threads.get(&thread).map(|record| record.repo.clone());
         let token = self.mint_run_token(thread, &workspace.id, project.as_deref()).await?;
-        let local_token = token.clone();
         let run_token = token.clone();
-        let mut start = self.agent_start(thread, &checkout, load.as_ref().map(|(_, native)| native.clone()));
-        if let Some(mcp) = &mut start.mcp {
-            mcp.args.extend(["--token".to_owned(), token.clone()]);
-        }
-        start.env.extend(workspace.env.iter().map(|(name, value)| (name.clone(), value.clone())));
-        if let Some(model) = &local_model {
-            start.env.extend(crate::models::claude_env(&self.models.gateway().await?, &local_token, model));
-        }
-        if info.id == registry::LOCAL_AGENT {
-            start.env.extend(self.local_env(&local_token).await?);
-        }
+        let started_as = RunStart { agent: &info.id, token: &token, workspace: &workspace, local_model: local_model.as_ref() };
+        let start = self.agent_start(thread, &checkout, load.as_ref().map(|(_, native)| native.clone()), started_as).await?;
         let presents_plans =
             silt_acp::presents_plans(&info.id) || read_seen(&self.data_dir).get(&info.id).is_some_and(|seen| seen.presents_plans);
         let kept = reach.clone().map(|reach| (reach, token.clone(), workspace.id.as_str().to_owned()));
@@ -862,6 +854,7 @@ impl Core {
                 sandbox: kept,
                 folders,
                 token: run_token,
+                workspace: workspace.id.clone(),
                 auto: crate::judges::AutoState::default(),
                 resume_note: None,
                 checkout_id,
@@ -928,13 +921,29 @@ impl Core {
         Ok(thread.to_string())
     }
 
-    /// How the thread's agent starts in `checkout`: with Silt's MCP server,
-    /// and loading its session `load` when there is one.
-    fn agent_start(&self, thread: ThreadId, checkout: &Path, load: Option<String>) -> Start {
-        Start {
+    /// How the thread's agent starts in `checkout` as the run `run`
+    /// describes: with Silt's MCP server, and loading its session `load`
+    /// when there is one. Its first start and every restart come from here,
+    /// so a restart keeps its token and environment.
+    async fn agent_start(
+        &self,
+        thread: ThreadId,
+        checkout: &Path,
+        load: Option<String>,
+        run: RunStart<'_>,
+    ) -> Result<Start, CoreError> {
+        let mut env: Vec<(String, String)> =
+            run.workspace.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
+        if let Some(model) = run.local_model {
+            env.extend(crate::models::claude_env(&self.models.gateway().await?, run.token, model));
+        }
+        if run.agent == registry::LOCAL_AGENT {
+            env.extend(self.local_env(run.token).await?);
+        }
+        Ok(Start {
             program: String::new(),
             args: Vec::new(),
-            env: Vec::new(),
+            env,
             cwd: checkout.to_path_buf(),
             mcp: Some(silt_acp::McpStart {
                 command: silt_exe(),
@@ -945,6 +954,8 @@ impl Core {
                     "--checkout".into(),
                     checkout.to_string_lossy().into_owned(),
                     "--ui".into(),
+                    "--token".into(),
+                    run.token.to_owned(),
                 ],
                 env: mcp_env(&self.data_dir),
             }),
@@ -952,7 +963,7 @@ impl Core {
             sign_in_first: None,
             memory: None,
             instructions: None,
-        }
+        })
     }
 
     /// The branches a new thread of a clone this machine knows can start from.
@@ -3267,6 +3278,14 @@ impl Core {
             Err(CoreError::Invalid("Silt relays devices on Linux and macOS".into()))
         }
     }
+}
+
+/// What a run of an agent starts with each time it's started.
+struct RunStart<'a> {
+    agent: &'a str,
+    token: &'a str,
+    workspace: &'a silt_workspace::Workspace,
+    local_model: Option<&'a silt_llm::Installed>,
 }
 
 /// Silt's sandbox for an ACP agent's run (ADR 0093).
