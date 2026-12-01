@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-17
-- Amended by: [ADR 0134](0134-no-telemetry-and-an-offline-switch.md): plan usage can be turned off, and is off offline
+- Amended by: [ADR 0134](0134-no-telemetry-and-an-offline-switch.md): plan usage can be turned off, and is off offline; [ADR 0156](0156-no-automated-antigravity-on-personal-sign-ins.md): Antigravity is not polled through `agy -p /usage`
 
 ## Context
 People run agents on subscription plans: Claude Code on Pro or Max, Codex on a ChatGPT plan, Copilot on GitHub's. Each plan has limits, such as a 5-hour window, a week, or a month's premium requests. Each CLI shows them its own way: Claude Code's `/usage`, Codex's `/status`, Copilot's settings page. From Silt's web UI, the only way to know a limit is near is to hit it.
@@ -13,7 +13,7 @@ People run agents on subscription plans: Claude Code on Pro or Max, Codex on a C
   - **Claude Code:** `.credentials.json`'s OAuth token, asking `api.anthropic.com/api/oauth/usage` as Claude Code's `/usage` does. Its `limits` list gives the 5-hour limit, the week's, and each weekly limit scoped to a model, named by the model; an answer without it is read from `five_hour` and the `seven_day` keys.
   - **Codex:** `auth.json`'s ChatGPT token, asking `chatgpt.com/backend-api/wham/usage`. Where that fails, as when the token has expired, the limits its newest session recorded (`token_count` events' `rate_limits`) stand in, marked as recorded.
   - **Copilot:** a GitHub token, asking `api.github.com/copilot_internal/user` for its quotas. Unlimited ones are left out. The token comes from `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, then the sign-in GitHub's Copilot editors keep (`github-copilot/apps.json`), then `gh auth token`.
-  - **Antigravity:** runs the official `agy` binary in a PTY with a scratch `--gemini_dir` and a per-run `--settings` `statusLine` command (`AGY_CLI_DISABLE_AUTO_UPDATE=true`), reading the `quota` buckets and `plan_tier` JSON `agy` itself pipes to `statusLine`, then stopping `agy` at once. Silt never reads Antigravity's OAuth tokens or calls Google's internal endpoints directly.
+  - **Antigravity:** runs the official `agy` headless, `agy --gemini_dir <home> -p /usage --output-format json` (`AGY_CLI_DISABLE_AUTO_UPDATE=true`), with the sign-in it keeps in the agent's home, and reads each group's buckets from its answer. `agy --version` is asked first: one older than 1.1.11 would send `/usage` to the model as a prompt, so it isn't asked and the ring says to update it. Signed out, `agy` asks for a sign-in and waits, so it's stopped after ten seconds. Its answer carries no plan name. Silt never reads Antigravity's OAuth tokens, calls Google's internal endpoints directly, or writes into the person's `.gemini`.
 - **Silt never refreshes a sign-in.** The CLI owns its tokens, and refreshing one rotates it under the CLI. An expired one says to run the agent once.
 - **An answer is kept a minute** (three minutes for Antigravity, so `agy` isn't spawned often) per agent and home, and the composer asks at most once a minute. If a later ask fails, the last answer stands, marked as recorded.
 - **Sans-I/O:** `silt_agents::usage` says what to ask and reads the answers; the daemon fetches. `SILT_CLAUDE_USAGE_URL`, `SILT_CODEX_USAGE_URL`, `SILT_COPILOT_USAGE_URL` and `SILT_ANTIGRAVITY_USAGE_COMMAND` point tests at stand-ins.

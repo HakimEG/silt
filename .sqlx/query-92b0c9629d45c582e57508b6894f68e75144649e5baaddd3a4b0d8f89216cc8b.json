@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM parked_writes WHERE checkout_id IN (SELECT id FROM checkouts WHERE thread_id = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "92b0c9629d45c582e57508b6894f68e75144649e5baaddd3a4b0d8f89216cc8b"
+}

@@ -4,7 +4,7 @@
 //! read; capture reads only the rest.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use silt_checkout::{DiskEntry, ImportFile};
 use silt_git::{ListedFile, Repo};
@@ -178,7 +178,8 @@ impl Core {
         listed: &HashMap<String, FileStat>,
     ) -> Result<(), CoreError> {
         let worklist = self.plan_first(checkout_id, listed).await?;
-        let read = self.ingest_planned(checkout_id, Planned { worklist, ignores_changed: false }).await;
+        let read =
+            self.ingest_planned(checkout_id, Planned { worklist, ignores_changed: false, unsettled: HashSet::new() }).await;
         self.as_listed.remove(&checkout_id);
         read
     }
@@ -205,7 +206,7 @@ impl Core {
             return;
         };
         let chunk: Vec<String> = queue.drain(..queue.len().min(FIRST_CHUNK)).collect();
-        let planned = Planned { worklist: chunk, ignores_changed: false };
+        let planned = Planned { worklist: chunk, ignores_changed: false, unsettled: HashSet::new() };
         if let Err(error) = self.ingest_planned(checkout_id, planned).await {
             warn!(%error, "could not record a new thread's files");
         }
@@ -282,16 +283,12 @@ impl Core {
             };
             let ahead: Vec<PathBuf> = paths
                 .iter()
-                .filter(|path| {
-                    let Ok(relative) = path.strip_prefix(&root) else {
-                        return false;
-                    };
-                    let relative = relative.to_string_lossy().replace('\\', "/");
+                .filter_map(|path| {
+                    let relative = checkout_relative(&root, path)?;
                     let waiting = queue.len();
                     queue.retain(|queued| *queued != relative);
-                    queue.len() != waiting
+                    (queue.len() != waiting).then(|| root.join(&relative))
                 })
-                .cloned()
                 .collect();
             if !ahead.is_empty() {
                 self.ingest_paths(row, ahead).await?;
@@ -299,6 +296,20 @@ impl Core {
         }
         Ok(())
     }
+}
+
+/// `path` as a checkout path under `root`, `/`-separated. An agent may name
+/// it otherwise than the checkout's record does, as Windows' `\\?\` form or
+/// through a link, so its canonical form is tried too.
+fn checkout_relative(root: &Path, path: &Path) -> Option<String> {
+    let of = |root: &Path, path: &Path| {
+        let relative = path.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+        (!relative.is_empty()).then_some(relative)
+    };
+    of(root, &silt_os::simplified(path.to_owned())).or_else(|| {
+        let (root, path) = (silt_os::canonicalize(root).ok()?, silt_os::canonicalize(path).ok()?);
+        of(&root, &path)
+    })
 }
 
 /// How a file of a new thread's first scan stands against its listing
@@ -362,6 +373,25 @@ mod tests {
         );
         let answered: HashMap<&str, GitOid> = [("kept", OID)].into();
         assert!(!unanswered(&listing, &answered, &rows), "untracked files are read anyway");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod paths {
+    use super::*;
+
+    #[test]
+    fn a_file_named_through_a_link_to_the_checkout_is_the_checkouts() {
+        let place = tempfile::tempdir().expect("temp dir");
+        let root = place.path().join("checkout");
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("writes");
+        std::os::unix::fs::symlink(&root, place.path().join("link")).expect("links");
+        assert_eq!(checkout_relative(&root, &root.join("src/main.rs")).as_deref(), Some("src/main.rs"));
+        let linked = place.path().join("link/src/main.rs");
+        assert_eq!(checkout_relative(&root, &linked).as_deref(), Some("src/main.rs"));
+        assert_eq!(checkout_relative(&root, &root), None, "the checkout itself isn't one of its files");
+        assert_eq!(checkout_relative(&root, place.path()), None);
     }
 }
 
@@ -458,11 +488,21 @@ mod deferred {
     /// and what.
     type Did = (String, String, String);
 
+    /// When a new thread's files are read.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Reading {
+        /// In a daemon's later turns.
+        Later,
+        /// At once, as a process recording on its own does.
+        Here,
+        /// In later turns, after the watcher's rescan and the look it
+        /// leaves for files too recent to trust.
+        AfterRescans,
+    }
+
     /// Creates a thread whose checkout changes after its listing, before
-    /// the files are read, and returns what reading them recorded: in a
-    /// daemon's later turns, or `here`, at once, as a process recording on
-    /// its own does.
-    async fn first_capture(here: bool) -> Vec<Did> {
+    /// the files are read, and returns what reading them recorded.
+    async fn first_capture(reading: Reading) -> Vec<Did> {
         let (data, repo) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
         let root = repo.path();
         git(root, &["init", "-q"]);
@@ -484,7 +524,13 @@ mod deferred {
 
         std::fs::write(root.join("racing.txt"), "changed meanwhile, longer\n").expect("writes");
         std::fs::write(root.join("edited.txt"), "edited again, after the listing\n").expect("writes");
-        if here {
+        if reading == Reading::AfterRescans {
+            let root = core.checkout(checkout).expect("held").record.path.clone();
+            core.ingest_changes(checkout, vec![root.clone()]).await.expect("rescans");
+            assert!(core.settling.contains(&checkout), "git's files, just written, are left for a look");
+            core.ingest_changes(checkout, vec![root]).await.expect("looks again");
+        }
+        if reading == Reading::Here {
             core.first_captures.remove(&checkout);
             let listed = core.as_listed.remove(&checkout).expect("waiting");
             let listed = listed.into_iter().filter_map(|(path, stat)| Some((path, stat?))).collect();
@@ -521,7 +567,7 @@ mod deferred {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_file_changed_after_the_listing_was_there_unrecorded_then_changed() {
-        let did = first_capture(false).await;
+        let did = first_capture(Reading::Later).await;
         let racing = of(&did, "racing.txt");
         assert_eq!(racing.len(), 2, "{did:?}");
         assert_eq!(racing[0], ("Import", "create Unrecorded { size: 10 }"), "found as listed, unread");
@@ -538,6 +584,16 @@ mod deferred {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_first_capture_without_a_daemon_records_the_same() {
-        assert_eq!(first_capture(true).await, first_capture(false).await);
+        assert_eq!(first_capture(Reading::Here).await, first_capture(Reading::Later).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_watchers_rescans_before_the_first_capture_record_each_file_once_by_the_race_rule() {
+        // The rescans read the files changed since the listing first, so
+        // only the order differs.
+        let (mut rescanned, mut later) = (first_capture(Reading::AfterRescans).await, first_capture(Reading::Later).await);
+        rescanned.sort();
+        later.sort();
+        assert_eq!(rescanned, later);
     }
 }

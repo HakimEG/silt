@@ -187,6 +187,9 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/turns", get(turns))
         .route("/api/threads/{id}/unwritten", get(unwritten))
         .route("/api/threads/{id}/commits", get(commits))
+        .route("/api/threads/{id}/waiting", get(waiting))
+        .route("/api/threads/{id}/handoff", get(handoff).post(hand_off))
+        .route("/api/threads/{id}/handoff/stop", post(stop_handoff))
         .route("/api/graph", get(graph))
         .route("/api/threads/{id}/diff", get(diff))
         .route("/api/threads/{id}/diff/stats", get(diff_stats))
@@ -358,6 +361,10 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/resume", post(resume))
         .route("/api/threads/{id}/pull", post(pull))
         .route("/api/threads/{id}/revert", post(revert))
+        .route("/api/threads/{id}/turns/{turn}/unrestorable", get(unrestorable))
+        .route("/api/threads/{id}/record", post(record))
+        .route("/api/threads/{id}/recording", get(recording))
+        .route("/api/threads/{id}/record/stop", post(stop_recording))
         .route("/api/threads/{id}/mrs", post(mr_create))
         .route("/api/threads/{id}/visibility", post(visibility))
         .route("/api/threads/{id}/share", post(share))
@@ -824,6 +831,22 @@ async fn turns(State(web): State<Web>, Path(thread): Path<String>) -> HttpRespon
 
 async fn unwritten(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
     ask(&web, Request::Unwritten { thread }).await
+}
+
+async fn waiting(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::Waiting { thread }).await
+}
+
+async fn handoff(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::Handoff { thread }).await
+}
+
+async fn hand_off(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::HandOff { thread }).await
+}
+
+async fn stop_handoff(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::StopHandoff { thread }).await
 }
 
 async fn commits(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
@@ -2727,6 +2750,22 @@ struct RevertBody {
 
 async fn revert(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<RevertBody>) -> HttpResponse {
     ask(&web, Request::Revert { thread: Some(thread), cwd: PathBuf::new(), turn: body.turn }).await
+}
+
+async fn unrestorable(State(web): State<Web>, Path((thread, turn)): Path<(String, usize)>) -> HttpResponse {
+    ask(&web, Request::Unrestorable { thread: Some(thread), cwd: PathBuf::new(), turn }).await
+}
+
+async fn record(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<PathQuery>) -> HttpResponse {
+    ask(&web, Request::Record { thread: Some(thread), cwd: PathBuf::new(), path: body.path }).await
+}
+
+async fn recording(State(web): State<Web>, Path(thread): Path<String>, Query(query): Query<PathQuery>) -> HttpResponse {
+    ask(&web, Request::Recording { thread, path: query.path }).await
+}
+
+async fn stop_recording(State(web): State<Web>, Path(thread): Path<String>, Json(body): Json<PathQuery>) -> HttpResponse {
+    ask(&web, Request::StopRecording { thread, path: body.path }).await
 }
 
 #[derive(Deserialize, Default)]

@@ -1,5 +1,17 @@
 import { expect, test } from 'vitest'
-import { LARGE_DIFF, LARGE_TOTAL, MANY_FILES, bytes, diffSize, parseDiff, parseFiles, readWhole, splitRows } from './diffParse'
+import {
+  LARGE_DIFF,
+  LARGE_TOTAL,
+  MANY_FILES,
+  badgeOf,
+  bytes,
+  diffSize,
+  notKeptOf,
+  parseDiff,
+  parseFiles,
+  readWhole,
+  splitRows,
+} from './diffParse'
 
 test('a binary file says so, with no lines to count', () => {
   const diff = [
@@ -100,4 +112,23 @@ test('a diff of too many files, or too many bytes in all, is read a file at a ti
   expect(readWhole(Array.from({ length: MANY_FILES + 1 }, () => stat(10)))).toBe(false)
   expect(readWhole([stat(LARGE_TOTAL / 2), stat(LARGE_TOTAL / 2 + 1)])).toBe(false)
   expect([bytes(512), bytes(12_345), bytes(448 * 1024 * 1024)]).toEqual(['512 B', '12 KB', '448 MB'])
+})
+
+test('a version no one has is binary, with its size and the machine it changed on', () => {
+  const [file, other] = parseFiles(
+    [
+      'diff --git a/Content/harbour.uasset b/Content/harbour.uasset',
+      'new file mode 100644',
+      'Not kept file b/Content/harbour.uasset: 40.0 MB (changed on desktop before it was uploaded)',
+      'diff --git a/model.bin b/model.bin',
+      'Not kept file b/model.bin: (changed on this machine before it was uploaded)',
+    ].join('\n'),
+  )
+  expect(file.binary).toBe(true)
+  expect(file.notKept).toEqual({ size: '40.0 MB', machine: 'desktop' })
+  expect(badgeOf(true, null, file.notKept)).toBe('not kept · 40.0 MB')
+  expect(other.notKept).toEqual({ size: null, machine: 'this machine' })
+  expect(badgeOf(true, null, other.notKept)).toBe('not kept')
+  expect(badgeOf(true, null, { size: 41943040, from: 'desktop', here: false })).toBe('not kept · 40.0 MB')
+  expect(notKeptOf({ size: null, from: null, here: false }).machine).toBe('another machine')
 })

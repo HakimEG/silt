@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO parked_writes (checkout_id, inode, blob, force) VALUES (?, ?, ?, ?)\n             ON CONFLICT (checkout_id, inode, blob) DO UPDATE SET force = force OR excluded.force",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "fc1416ac3ca910d5fd54a76b5da098a0fddcb01cc36ae112c658a3f5a31f516e"
+}

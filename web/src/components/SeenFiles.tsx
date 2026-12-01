@@ -1,4 +1,6 @@
 import { type ReactNode, useEffect, useRef } from 'react'
+import type { NotKeptFile, UnrecordedSizes } from '../api'
+import { type NotKept, badgeOf } from '../diffParse'
 import { Counts, cx } from '../ui'
 
 /** Whether a file was ticked off: `changed` once it changed again after. */
@@ -9,6 +11,10 @@ export interface SeenFile {
   added?: number
   removed?: number
   binary?: boolean
+  /** Its sizes when it's over the record limit (ADR 0146). */
+  unrecorded?: string | UnrecordedSizes | null
+  /** The version no one has (ADR 0146). */
+  notKept?: NotKept | NotKeptFile | null
   seen: Seen
   /** A line under it, such as how much is new since it was seen. */
   note?: ReactNode
@@ -77,7 +83,13 @@ export function SeenFiles({
         >
           {onSeen && <SeenBox file={file} onSeen={onSeen} />}
           {link(file.path)}
-          {file.added !== undefined && <Counts added={file.added} removed={file.removed ?? 0} binary={file.binary} />}
+          {file.added !== undefined && (
+            <Counts
+              added={file.added}
+              removed={file.removed ?? 0}
+              binary={badgeOf(file.binary ?? false, file.unrecorded, file.notKept)}
+            />
+          )}
           {file.note && <span className={cx('basis-full font-sans', onSeen && 'pl-5')}>{file.note}</span>}
         </div>
       ))}

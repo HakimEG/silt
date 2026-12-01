@@ -212,3 +212,70 @@ fn the_person_stops_an_ask_and_its_caller_is_told() {
         "its caller hears how it ended: {said:#?}"
     );
 }
+
+#[test]
+fn antigravity_is_excluded_from_asks_by_default_until_using_an_api_key_or_opted_in() {
+    let world = world();
+    let laptop = &world.laptop;
+    let fake = laptop.fake.with_file_name(format!("silt-fake-agent{}", std::env::consts::EXE_SUFFIX));
+    let agents = serde_json::json!([
+        {"id": "v1", "name": "Fake v1", "command": fake},
+        {"id": "agy", "name": "Antigravity", "command": fake}
+    ]);
+    fs::write(laptop.silt_home.join("agents.json"), agents.to_string()).expect("write agents.json");
+
+    // Default (personal Google sign-in): agy is refused and nothing starts.
+    let caller = start(laptop, "Ask agent agy: Review src/main.rs.");
+    let mut said = Vec::new();
+    assert!(
+        eventually(|| {
+            said = history(laptop, &caller);
+            said.iter().any(|entry| entry["text"].as_str().is_some_and(|text| text.contains("personal Google sign-in")))
+                && idle(laptop, &caller)
+        }),
+        "agy is refused by default on personal sign-in: {said:#?}\n{}",
+        laptop.daemon_log()
+    );
+    assert!(asks(laptop).is_empty(), "no ask started for agy");
+
+    // Configured for a Gemini API key: agy can be asked by default.
+    let agy_dir = laptop.agents.parent().expect("home").join(".gemini/antigravity-cli");
+    fs::create_dir_all(&agy_dir).expect("mkdir");
+    fs::write(agy_dir.join("settings.json"), r#"{"modelProvider":"gemini"}"#).expect("write settings");
+    let keyed = start(laptop, "Ask agent agy: Review src/main.rs.");
+    assert!(
+        eventually(|| {
+            said = history(laptop, &keyed);
+            said.iter().any(|entry| entry["text"].as_str().is_some_and(|text| text.contains("reported back on ask")))
+                && idle(laptop, &keyed)
+        }),
+        "agy can be asked when configured for a Gemini API key: {said:#?}\n{}",
+        laptop.daemon_log()
+    );
+    assert_eq!(asks(laptop).len(), 1);
+    assert_eq!(asks(laptop)[0]["agent"], "agy");
+
+    // Removing API key mode blocks agy again until explicitly listed in the workspace's ask rules.
+    fs::remove_file(agy_dir.join("settings.json")).expect("remove settings");
+    let mut workspaces = laptop.web("GET", "/api/workspaces", None);
+    let default_id = workspaces["default"].as_str().expect("default").to_owned();
+    let list = workspaces["workspaces"].as_array_mut().expect("workspaces");
+    for entry in list.iter_mut() {
+        if entry["workspace"]["id"] == default_id {
+            entry["workspace"]["policy"]["asks"] = serde_json::json!({"agents": ["agy"]});
+        }
+    }
+    let saved: Vec<serde_json::Value> = list.iter().map(|entry| entry["workspace"].clone()).collect();
+    laptop.web("PUT", "/api/workspaces", Some(serde_json::json!({"default": default_id, "workspaces": saved})));
+    let opted = start(laptop, "Ask agent agy: Review src/main.rs.");
+    assert!(
+        eventually(|| {
+            said = history(laptop, &opted);
+            said.iter().any(|entry| entry["text"].as_str().is_some_and(|text| text.contains("reported back on ask")))
+                && idle(laptop, &opted)
+        }),
+        "explicit workspace ask rules allow agy: {said:#?}\n{}",
+        laptop.daemon_log()
+    );
+    assert_eq!(asks(laptop).len(), 2);
+}

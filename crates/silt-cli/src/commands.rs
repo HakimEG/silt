@@ -308,6 +308,19 @@ pub fn daemon_status() -> Result<(), Exn<CliError>> {
     Ok(())
 }
 
+pub fn daemon_evict() -> Result<(), Exn<CliError>> {
+    ensure_daemon()?;
+    let evicted: silt_daemon::protocol::Eviction = call(&Request::Evict)?;
+    println!(
+        "evicted {} files the server has ({}); files kept: {} of a {} budget",
+        evicted.blobs,
+        size_of(evicted.bytes),
+        size_of(evicted.used),
+        size_of(evicted.budget)
+    );
+    Ok(())
+}
+
 pub fn daemon_compact() -> Result<(), Exn<CliError>> {
     ensure_daemon()?;
     let compacted: silt_daemon::protocol::Compaction = call(&Request::Compact)?;
@@ -778,6 +791,7 @@ pub fn fork(
         turn,
     })?;
     eprintln!("silt: forked {} as thread {}, in {}", short(thread), short(&forked.thread), forked.checkout.display());
+    print_unrestored(&forked.unrestored, "so not in the fork");
     continue_session(forked, args)
 }
 
@@ -1184,6 +1198,37 @@ pub fn revert(thread: Option<String>, turn: usize) -> Result<(), Exn<CliError>> 
     for file in &reverted.files {
         println!("  {file}");
     }
+    print_unrestored(&reverted.unrestored, "left as is");
+    Ok(())
+}
+
+/// Files a revert or fork couldn't write, by why (ADR 0146).
+fn print_unrestored(files: &[silt_proto::view::Unrestored], unrecorded: &str) {
+    use silt_proto::view::{Unrestorable, size_of};
+    for (why, said) in [
+        (Unrestorable::Unrecorded, format!("not recorded, {unrecorded}")),
+        (Unrestorable::NotKept, format!("not kept, {unrecorded}")),
+        (Unrestorable::Missing, "not on this machine, left as is".to_owned()),
+    ] {
+        let these: Vec<_> = files.iter().filter(|file| file.why == why).collect();
+        if these.is_empty() {
+            continue;
+        }
+        println!("{said}:");
+        for file in these {
+            match file.size {
+                Some(size) => println!("  {} ({})", file.path, size_of(size)),
+                None => println!("  {}", file.path),
+            }
+        }
+    }
+}
+
+pub fn record(thread: Option<String>, path: String) -> Result<(), Exn<CliError>> {
+    ensure_daemon()?;
+    eprintln!("silt: recording {path}");
+    let recorded: silt_proto::view::Recorded = call(&Request::Record { thread, cwd: current_dir()?, path })?;
+    println!("recorded {} ({})", recorded.path, silt_proto::view::size_of(recorded.size));
     Ok(())
 }
 
@@ -1522,6 +1567,87 @@ pub fn open_in_browser(url: &str) -> bool {
             .status()
             .is_ok_and(|status| status.success())
     })
+}
+
+/// Uploads the thread's large files held back on this machine, showing
+/// each as it goes, and fails when one is still only here (ADR 0146).
+pub fn handoff(thread: &str) -> Result<(), Exn<CliError>> {
+    use silt_proto::view::{HandoffFileState, HandoffState, HandoffView};
+    use std::io::{IsTerminal, Write};
+    ensure_daemon()?;
+    let started: HandoffView = call(&Request::HandOff { thread: thread.into() })?;
+    let held = started.only_on.iter().find(|only| only.here).map_or(0, |only| only.files.len());
+    let Some(mut run) = started.run.filter(|run| !run.files.is_empty() || !run.not_kept.is_empty()) else {
+        eprintln!("silt: nothing of thread {} is only on this machine", short(thread));
+        return Ok(());
+    };
+    let (_, total) = run.progress();
+    eprintln!("silt: handing off {held} {}, {}", if held == 1 { "file" } else { "files" }, size_of(total));
+    let terminal = io::stderr().is_terminal();
+    let width = run.files.iter().map(|file| file.path.len()).max().unwrap_or(0);
+    let mut told = vec![false; run.files.len()];
+    loop {
+        for (file, told) in run.files.iter().zip(told.iter_mut()) {
+            let said = match &file.state {
+                HandoffFileState::Done => "on the server".to_owned(),
+                HandoffFileState::Refused { reason } => format!("refused: {}", render::safe(reason)),
+                _ => continue,
+            };
+            if !*told {
+                *told = true;
+                if terminal {
+                    eprint!("\r\x1b[K");
+                }
+                eprintln!("  {:width$}  {:>9}  {said}", render::safe(&file.path), size_of(file.size));
+            }
+        }
+        if run.state != HandoffState::Uploading {
+            break;
+        }
+        if terminal {
+            let (sent, size) = run.progress();
+            eprint!("\r\x1b[K{} of {}", size_of(sent), size_of(size));
+            let _ = io::stderr().flush();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let view: HandoffView = call(&Request::Handoff { thread: thread.into() })?;
+        let Some(latest) = view.run else {
+            return Err(fail("the daemon lost track of the Hand off; run `silt handoff` again"));
+        };
+        run = latest;
+    }
+    if terminal {
+        eprint!("\r\x1b[K");
+    }
+    for path in &run.not_kept {
+        eprintln!("not kept: {} (it changed or went before it was uploaded)", render::safe(path));
+    }
+    let left: Vec<_> = run.files.iter().filter(|file| file.state != HandoffFileState::Done).collect();
+    match (&run.state, &run.error) {
+        (HandoffState::Stopped, Some(error)) => {
+            Err(fail(format!("Hand off stopped: {error}; `silt handoff {thread}` goes on from there")))
+        }
+        (HandoffState::Stopped, None) => Err(fail(format!("Hand off stopped; `silt handoff {thread}` goes on from there"))),
+        _ if !left.is_empty() => Err(fail(format!(
+            "{} still only on this machine",
+            if left.len() == 1 { "1 file is".to_owned() } else { format!("{} files are", left.len()) }
+        ))),
+        _ => {
+            eprintln!("silt: handed off thread {}", short(thread));
+            Ok(())
+        }
+    }
+}
+
+/// A large file's size, as `412 MB` or `1.2 GB`.
+fn size_of(bytes: u64) -> String {
+    const MB: u64 = 1 << 20;
+    match bytes {
+        bytes if bytes < 1 << 10 => format!("{bytes} B"),
+        bytes if bytes < MB => format!("{} KB", bytes >> 10),
+        bytes if bytes < 1 << 30 => format!("{} MB", (bytes + MB / 2) / MB),
+        bytes => format!("{:.1} GB", bytes as f64 / f64::from(1u32 << 30)),
+    }
 }
 
 pub fn history(thread: &str, offset: usize, limit: usize) -> Result<(), Exn<CliError>> {

@@ -164,6 +164,35 @@ pub struct Permission {
     /// Each option's kind, by its id (`allow_once`, `allow_always`,
     /// `reject_once`, `reject_always`).
     pub option_kinds: Vec<(String, String)>,
+    /// The files the call is about, as the request or the call's updates
+    /// before it named them: the agent waits for the answer before it
+    /// changes them.
+    pub locations: Vec<PathBuf>,
+}
+
+/// The files each running tool call named in its updates, until a
+/// permission request for it takes them or it ends.
+#[derive(Debug, Default)]
+pub(crate) struct Located(Mutex<HashMap<String, Vec<PathBuf>>>);
+
+impl Located {
+    /// Notes what an update of the call `id` says: the files it names, and
+    /// whether it ended.
+    pub(crate) fn note(&self, id: &str, named: Option<Vec<PathBuf>>, ended: bool) {
+        let mut located = self.0.lock().expect("lock");
+        if ended {
+            located.remove(id);
+        } else if let Some(named) = named.filter(|named| !named.is_empty()) {
+            located.insert(id.to_owned(), named);
+        }
+    }
+
+    /// The files the call `id` is about: those its request names, else
+    /// those its updates named.
+    pub(crate) fn take(&self, id: &str, asked: Vec<PathBuf>) -> Vec<PathBuf> {
+        let named = self.0.lock().expect("lock").remove(id).unwrap_or_default();
+        if asked.is_empty() { named } else { asked }
+    }
 }
 
 /// A question the agent asks the person: an ACP form (elicitation) whose

@@ -40,8 +40,9 @@ pub mod view;
 /// uploaded in chunks and read by range, videos, and images' previews
 /// (ADR 0121). 26: a person's memory, threads of the reserved projects
 /// `silt:memory` and `silt:memory/<project>`, kept private and out of every
-/// org (ADR 0137).
-pub const PROTOCOL: u32 = 27;
+/// org (ADR 0137). 28: the sizes of the large files a machine holds back
+/// until Hand off, told the server after the push naming them (ADR 0146).
+pub const PROTOCOL: u32 = 29;
 pub const PROTOCOL_HEADER: &str = "silt-protocol";
 pub const GENERATION_HEADER: &str = "silt-generation";
 
@@ -537,6 +538,44 @@ pub struct PullReply {
 /// (ADR 0121).
 pub const BLOB_CHUNK: u64 = 8 << 20;
 
+/// When a blob a delta names goes to the server (ADR 0146).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadWhen {
+    /// Before the delta, so every machine can apply it and the server's
+    /// views can read it: text bases, small files, bundles.
+    BeforeDeltas,
+    /// In the background after the delta: a large attachment, which the
+    /// conversation shows.
+    AfterDeltas,
+    /// Held back on the machine that made it until someone hands the thread
+    /// off: a large file of the tree.
+    OnHandoff,
+}
+
+/// The one rule for when blob `size` bytes long, named by `op`, uploads.
+/// A blob "held back" is one this answers [`UploadWhen::OnHandoff`] for and
+/// that the server hasn't acknowledged yet.
+pub fn upload_when(op: &silt_log::Op, size: Option<u64>) -> UploadWhen {
+    use silt_log::{Content, ConvOp, Op};
+    let large = size.is_some_and(|size| size > BLOB_CHUNK);
+    match op {
+        Op::Create { content: Content::Blob(_), .. } | Op::SetContent { content: Content::Blob(_), .. } if large => {
+            UploadWhen::OnHandoff
+        }
+        Op::Conv(ConvOp::Attachment { .. }) if large => UploadWhen::AfterDeltas,
+        _ => UploadWhen::BeforeDeltas,
+    }
+}
+
+/// A blob a machine holds back until Hand off, with its size, told the
+/// server after the push that named it, so other machines can say how
+/// large it is and the server can refuse it at once (ADR 0146).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldBlob {
+    pub hash: silt_types::BlobHash,
+    pub size: u64,
+}
+
 /// Where one chunk of a blob's upload goes, of the whole's `size` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkQuery {
@@ -576,7 +615,15 @@ pub struct BlobState {
 /// sent with its push so the server notes them as not kept (ADR 0146).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotKept {
-    pub blobs: Vec<silt_types::BlobHash>,
+    pub blobs: Vec<NotKeptBlob>,
+}
+
+/// A blob no one has, with its size when the machine that lost it knew it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotKeptBlob {
+    pub hash: silt_types::BlobHash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// Whether a project's commits get Silt's git notes (ADR 0042).
@@ -806,6 +853,19 @@ mod tests {
     use silt_types::{ActorId, Lamport};
 
     use super::*;
+
+    #[test]
+    fn only_a_large_file_of_the_tree_waits_for_handoff() {
+        use silt_log::{Content, Op};
+        let hash = silt_types::BlobHash([7; 32]);
+        let inode = silt_crdt::InodeId(DeltaId::new(ActorId(1), Lamport(1)));
+        let set = |content| Op::SetContent { inode, content };
+        let large = Some(BLOB_CHUNK + 1);
+        assert_eq!(upload_when(&set(Content::Blob(hash)), large), UploadWhen::OnHandoff);
+        assert_eq!(upload_when(&set(Content::Blob(hash)), Some(BLOB_CHUNK)), UploadWhen::BeforeDeltas, "8 MiB goes at once");
+        assert_eq!(upload_when(&set(Content::Blob(hash)), None), UploadWhen::BeforeDeltas, "a blob not here isn't ours to hold");
+        assert_eq!(upload_when(&set(Content::TextBlob(hash)), large), UploadWhen::BeforeDeltas, "a text base always goes first");
+    }
 
     #[test]
     fn a_theme_copy_holds_only_what_a_theme_may() {
