@@ -762,6 +762,8 @@ impl Core {
     ) -> Result<(), CoreError> {
         self.store.park_write(checkout, inode.0, hash, force).await?;
         self.park(family, hash, Parked { checkout, inode, force });
+        // Named again, so the server's answer may have changed.
+        self.fetches.named_again(hash);
         self.drive_blob_fetches();
         Ok(())
     }
@@ -793,22 +795,13 @@ impl Core {
     /// Starts fetching each blob a write waits for, off the core, unless it's
     /// being fetched or was tried a moment ago.
     pub(crate) fn drive_blob_fetches(&mut self) {
-        let now = Instant::now();
-        let due: Vec<(BlobHash, FamilyId)> = self
-            .fetches
-            .waiting
-            .iter()
-            .filter(|(hash, _)| !self.fetches.fetching.contains(*hash))
-            // No one has it, so asking again finds nothing (ADR 0146).
-            .filter(|(hash, _)| self.store.blobs().not_kept(**hash).is_none())
-            .filter(|(hash, _)| self.fetches.next_try.get(*hash).is_none_or(|at| *at <= now))
-            .map(|(hash, (family, _))| (*hash, *family))
-            .collect();
+        // No one has it, so asking again finds nothing (ADR 0146).
+        let due = self.fetches.due(Instant::now(), |hash| self.store.blobs().not_kept(hash).is_some());
         for (hash, family) in due {
             let Some(remote) = self.remote_of(family).cloned() else {
                 continue;
             };
-            self.fetches.fetching.insert(hash);
+            self.fetches.started(hash);
             let (events, store, downloads) = (self.events.clone(), self.store.clone(), self.data_dir.join(DOWNLOADS));
             let told = self.fetches.told.clone();
             tokio::spawn(async move {
@@ -880,21 +873,13 @@ impl Core {
 
     /// Writes the files that waited for blob `hash`, now here, or tries
     /// again later.
-    pub(crate) async fn blob_fetched(&mut self, hash: BlobHash, result: Result<bool, String>) {
-        self.fetches.fetching.remove(&hash);
-        match result {
-            Ok(true) => {}
-            Ok(false) => {
-                self.fetches.next_try.insert(hash, Instant::now() + FETCH_RETRY);
-                return;
-            }
-            Err(error) => {
-                warn!(%hash, %error, "could not fetch a file; trying again later");
-                self.fetches.next_try.insert(hash, Instant::now() + DEFERRED_RETRY);
-                return;
-            }
+    pub(crate) async fn blob_fetched(&mut self, hash: BlobHash, result: Result<Fetch, String>) {
+        if let Err(error) = &result {
+            warn!(%hash, %error, "could not fetch a file; trying again later");
         }
-        self.fetches.next_try.remove(&hash);
+        if !self.fetches.fetched(hash, &result, Instant::now()) {
+            return;
+        }
         self.fetches.told.lock().expect("never poisoned").remove(&hash);
         let Some((family_id, parked)) = self.fetches.waiting.remove(&hash) else {
             return;
@@ -927,6 +912,21 @@ impl Core {
 const DOWNLOADS: &str = "downloads";
 /// How soon a blob the server lacks yet is asked for again.
 const FETCH_RETRY: Duration = Duration::from_secs(2);
+/// How soon a blob the server refused or no one kept is asked for again,
+/// unless a write names it before then: only a change of the server's
+/// limit or a new upload would change the answer.
+const WITHHELD_RETRY: Duration = Duration::from_secs(15 * 60);
+
+/// What one try at fetching a blob found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fetch {
+    Stored,
+    /// Still on its way to the server.
+    NotYet,
+    /// The server refused it, or no one kept it, so asking again soon
+    /// would find the same.
+    Withheld,
+}
 
 /// Checkout writes waiting for a blob this machine lacks: a large file's
 /// content (ADR 0121) or a file's text base (ADR 0146).
@@ -943,6 +943,43 @@ pub(crate) struct BlobFetches {
 type Told = std::sync::Arc<Mutex<HashMap<BlobHash, Result<silt_proto::BlobState, String>>>>;
 
 impl BlobFetches {
+    /// The blobs a write waits for that are due a try at `now`, and their
+    /// families; never one being fetched or `not_kept`.
+    fn due(&self, now: Instant, not_kept: impl Fn(BlobHash) -> bool) -> Vec<(BlobHash, FamilyId)> {
+        self.waiting
+            .iter()
+            .filter(|(hash, _)| !self.fetching.contains(*hash))
+            .filter(|(hash, _)| !not_kept(**hash))
+            .filter(|(hash, _)| self.next_try.get(*hash).is_none_or(|at| *at <= now))
+            .map(|(hash, (family, _))| (*hash, *family))
+            .collect()
+    }
+
+    fn started(&mut self, hash: BlobHash) {
+        self.fetching.insert(hash);
+    }
+
+    /// Notes a try's outcome and when to try next; `true` when it's here.
+    fn fetched(&mut self, hash: BlobHash, result: &Result<Fetch, String>, now: Instant) -> bool {
+        self.fetching.remove(&hash);
+        let wait = match result {
+            Ok(Fetch::Stored) => {
+                self.next_try.remove(&hash);
+                return true;
+            }
+            Ok(Fetch::NotYet) => FETCH_RETRY,
+            Ok(Fetch::Withheld) => WITHHELD_RETRY,
+            Err(_) => DEFERRED_RETRY,
+        };
+        self.next_try.insert(hash, now + wait);
+        false
+    }
+
+    /// A write names blob `hash` again: it's asked for at the next chance.
+    fn named_again(&mut self, hash: BlobHash) {
+        self.next_try.remove(&hash);
+    }
+
     fn tell(&self, hash: BlobHash, said: Result<silt_proto::BlobState, String>) {
         self.told.lock().expect("never poisoned").insert(hash, said);
     }
@@ -972,22 +1009,22 @@ pub(crate) async fn acknowledge(store: &Store, family: FamilyId, hash: BlobHash)
 }
 
 /// Streams blob `hash` from the server into the store, going on from what
-/// an earlier try left. `false` when the server doesn't have it whole yet.
+/// an earlier try left.
 async fn fetch_blob(
     remote: &Remote,
     store: &Store,
     downloads: &std::path::Path,
     Fetched { family, hash, told }: Fetched<'_>,
-) -> Result<bool, RemoteError> {
+) -> Result<Fetch, RemoteError> {
     if store.blobs().contains(hash) {
-        return Ok(true);
+        return Ok(Fetch::Stored);
     }
     let state = remote.blob_state(hash).await?;
     note_if_not_kept(store, hash, &state);
-    let stored = state.stored;
+    let (stored, withheld) = (state.stored, state.refused.is_some() || state.not_kept);
     told.lock().expect("never poisoned").insert(hash, Ok(state));
     if !stored {
-        return Ok(false);
+        return Ok(if withheld { Fetch::Withheld } else { Fetch::NotYet });
     }
     tokio::fs::create_dir_all(downloads).await?;
     let partial = downloads.join(hash.to_string());
@@ -999,7 +1036,7 @@ async fn fetch_blob(
         return Err(RemoteError::Io(std::io::Error::other(format!("the server's copy of {hash} doesn't match its hash"))));
     }
     acknowledge(store, family, hash).await;
-    Ok(true)
+    Ok(Fetch::Stored)
 }
 
 /// Notes blob `hash` as not kept when its server says so, so this machine
@@ -1282,4 +1319,68 @@ async fn upload_blobs(
         uploaded.lock().expect("lock").insert(hash);
     }
     Ok(on_server)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many times a write waiting for `hash` asks the server over
+    /// `span`, the server answering `answer` each time.
+    fn asks(fetches: &mut BlobFetches, hash: BlobHash, answer: Fetch, start: Instant, span: Duration) -> usize {
+        let mut asked = 0;
+        let mut now = start;
+        while now < start + span {
+            for (due, _) in fetches.due(now, |_| false) {
+                assert_eq!(due, hash);
+                asked += 1;
+                fetches.started(due);
+                assert!(!fetches.fetched(due, &Ok(answer), now));
+            }
+            now += Duration::from_millis(100);
+        }
+        asked
+    }
+
+    fn waiting_for(hash: BlobHash) -> BlobFetches {
+        let mut fetches = BlobFetches::default();
+        let write = Parked {
+            checkout: CheckoutId(1),
+            inode: InodeId(DeltaId::new(silt_types::ActorId(1), silt_types::Lamport(7))),
+            force: false,
+        };
+        fetches.waiting.insert(hash, (FamilyId(1), vec![write]));
+        fetches
+    }
+
+    #[test]
+    fn a_refused_blob_is_asked_for_once_until_a_write_names_it_again() {
+        let hash = BlobHash([9; 32]);
+        let start = Instant::now();
+
+        // One still uploading is asked for every couple of seconds.
+        let uploading = asks(&mut waiting_for(hash), hash, Fetch::NotYet, start, Duration::from_secs(60));
+        assert!(uploading >= 20, "asked {uploading} times");
+
+        // A refused one once, and its write still waits.
+        let mut fetches = waiting_for(hash);
+        assert_eq!(asks(&mut fetches, hash, Fetch::Withheld, start, Duration::from_secs(60)), 1);
+        assert!(fetches.waiting.contains_key(&hash), "still listed as waiting");
+
+        // Named again by a write, it's asked for once more.
+        let later = start + Duration::from_secs(60);
+        fetches.named_again(hash);
+        assert_eq!(asks(&mut fetches, hash, Fetch::Withheld, later, Duration::from_secs(60)), 1);
+
+        // And after the long wait, again.
+        let much_later = later + WITHHELD_RETRY;
+        assert_eq!(asks(&mut fetches, hash, Fetch::Withheld, much_later, Duration::from_secs(60)), 1);
+    }
+
+    #[test]
+    fn a_blob_no_one_kept_is_never_asked_for() {
+        let hash = BlobHash([4; 32]);
+        let fetches = waiting_for(hash);
+        assert!(fetches.due(Instant::now(), |_| true).is_empty());
+    }
 }
