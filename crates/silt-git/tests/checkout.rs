@@ -269,10 +269,7 @@ fn a_managed_checkout_knows_its_clone_and_makes_none_in_itself() {
     assert!(inside.is_managed_checkout());
     assert_eq!(inside.managed_source().expect("its clone").root(), repo.root());
     assert_eq!(Repo::discover_clone(&checkout.path).expect("discovers").root(), repo.root());
-    assert!(matches!(
-        inside.create_managed_checkout("t9", base, None),
-        Err(silt_git::GitError::InManagedCheckout { .. })
-    ));
+    assert!(matches!(inside.create_managed_checkout("t9", base, None), Err(silt_git::GitError::InManagedCheckout { .. })));
     assert!(!checkout.path.join(".silt").exists(), "nothing made inside it");
 }
 
