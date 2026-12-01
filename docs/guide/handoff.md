@@ -37,7 +37,7 @@ Each machine keeps copies of the files its threads record, within a budget of 20
 { "blob_budget_gib": 50 }
 ```
 
-The daemon looks every few hours; `silt daemon evict` does it now and says how much the copies take.
+Or set it in **Settings › Storage**, which shows how much the copies take of the budget, when the daemon last looked, and, on request, why each is kept: held for Hand off, not on a server yet, and the like. Its **Free space now**, like `silt daemon evict`, does it at once; the daemon itself looks every few hours.
 
 ## On the other machine
 In a clone of the same repository, continue the thread:

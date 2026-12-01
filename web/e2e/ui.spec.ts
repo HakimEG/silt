@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import { allThreads, fixture, silt } from './fixture'
@@ -318,6 +318,47 @@ test('sharing memory between agents turns off and on', async ({ page }) => {
   await share.click()
   await expect(share).toBeChecked()
   expect(JSON.parse(readFileSync(join(siltHome, 'memory.json'), 'utf8')).share).toBe(true)
+})
+
+test('Settings › Storage sets the budget, frees space and says what is kept (ADR 0155)', async ({ page }) => {
+  const { url, siltHome } = fixture()
+  // A blob kept as a file, written just now, so nothing may evict it yet.
+  const dir = join(siltHome, 'blobs', 'ab')
+  const blob = join(dir, 'c'.repeat(62))
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(blob, Buffer.alloc(3 << 20, 7))
+  try {
+    await page.goto(url)
+    await page.goto(`${new URL(url).origin}/settings/storage`)
+    const budget = page.getByLabel('budget in GB')
+    await expect(budget).toHaveValue('20')
+    await expect(page.getByTestId('storage-use')).toContainText('3 MB of 20 GB')
+    await expect(page.getByRole('button', { name: 'Free space now' })).toHaveCount(0)
+
+    await budget.fill('twenty')
+    await expect(page.getByText('A number of GB, such as')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled()
+    await budget.fill('0.001')
+    await expect(page.getByText(/what’s kept is .* over/)).toBeVisible()
+    await page.getByRole('button', { name: 'Save' }).click()
+    await expect(page.getByText('Budget saved: 0.001 GB')).toBeVisible()
+    expect(JSON.parse(readFileSync(join(siltHome, 'storage.json'), 'utf8')).blob_budget_gib).toBe(0.001)
+    await expect(page.getByTestId('storage-use')).toContainText('over')
+
+    await page.getByRole('button', { name: 'Free space now' }).click()
+    await expect(page.getByText('Nothing on a server can go now', { exact: false })).toBeVisible()
+    await expect(page.getByTestId('storage-use')).toContainText('Checked just now')
+    expect(existsSync(blob)).toBe(true)
+
+    await page.getByRole('button', { name: 'Show what’s kept' }).click()
+    const kept = page.getByTestId('storage-kept')
+    await expect(kept.locator('[data-kind=recent]')).toContainText('3 MB')
+    await expect(kept.locator('li[data-kind]')).toHaveCount(1)
+    await expect(page.getByText('Nothing more can go now', { exact: false })).toBeVisible()
+  } finally {
+    rmSync(blob, { force: true })
+    rmSync(join(siltHome, 'storage.json'), { force: true })
+  }
 })
 
 test("a project's memory goes to Copilot Memory only on GitHub, and says when it can't", async ({ page }) => {

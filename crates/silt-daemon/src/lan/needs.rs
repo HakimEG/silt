@@ -81,6 +81,8 @@ impl Request {
             | Self::ThemeCss { .. }
             | Self::ArtifactSettings { .. }
             | Self::NetworkSettings { .. }
+            | Self::Storage
+            | Self::StorageKept
             | Self::Memory
             | Self::MemoryOf { .. }
             | Self::MemorySettings
@@ -291,6 +293,7 @@ impl Request {
             | Self::SetRecordLimit(_)
             | Self::Compact { .. }
             | Self::Evict { .. }
+            | Self::SetStorage { .. }
             | Self::Shutdown { .. }
             | Self::LanStatus { .. }
             | Self::LanTurn { .. }

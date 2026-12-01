@@ -179,6 +179,23 @@ impl Adoptions {
         })
     }
 
+    /// How many blobs are adopted, and how large they are, each once.
+    pub(crate) fn totals(&self) -> io::Result<(usize, u64)> {
+        if !self.exists() {
+            return Ok((0, 0));
+        }
+        self.reader.with(|connection| {
+            connection
+                .prepare_cached(
+                    "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM (SELECT MAX(size) AS size FROM adopted_blobs GROUP BY hash)",
+                )?
+                .query_row([], |row| {
+                    let (count, size) = (row.get::<_, i64>(0)?, row.get::<_, i64>(1)?);
+                    Ok((usize::try_from(count).unwrap_or_default(), u64::try_from(size).unwrap_or_default()))
+                })
+        })
+    }
+
     /// Every adopted blob, once, with when it was last adopted.
     pub(crate) fn list(&self) -> io::Result<Vec<(BlobHash, SystemTime)>> {
         if !self.exists() {

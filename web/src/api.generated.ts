@@ -2295,6 +2295,36 @@ dir: string | null,
  */
 preset: Preset, };
 
+export type StorageView = { used: number, files: number, budget: number, 
+/**
+ * The budget as `storage.json` says it, in GiB.
+ */
+budget_gib: number, 
+/**
+ * The last check since the daemon started, if any.
+ */
+checked: StorageCheck | null, };
+
+export type StorageCheck = { at_ms: number, freed: number, next_ms: number | null, };
+
+export type KeptKind = "held" | "refused" | "pending" | "local" | "always" | "recent" | "server";
+
+export type KeptPart = { kind: KeptKind, bytes: number, files: number, };
+
+export type HeldThread = { thread: string, title: string | null, bytes: number, files: number, };
+
+export type StorageKept = { 
+/**
+ * Only the kinds there are any of, in [`KeptKind`]'s order.
+ */
+parts: Array<KeptPart>, held: Array<HeldThread>, 
+/**
+ * Blobs adopted from working files, which aren't counted.
+ */
+adopted_files: number, adopted_bytes: number, };
+
+export type Eviction = { blobs: number, bytes: number, used: number, budget: number, };
+
 export type WorkspacesView = { default: WorkspaceId, 
 /**
  * Whether the person made any; until then there's the one Default,
