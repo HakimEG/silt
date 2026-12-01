@@ -1,3 +1,5 @@
+import { opensTurn } from './transcript'
+
 /**
  * What the agent streamed that its status dropped once the daemon recorded it. The status comes at once and the
  * history a fetch later, so the page shows these until the history has them rather than letting them blink out
@@ -26,7 +28,7 @@ export function recorded(text: string, kind: 'assistant' | 'thinking', entries: 
   for (let at = entries.length - 1; at >= 0; at--) {
     const entry = entries[at]
     if (entry.kind === kind && entry.text.trim() === said) return true
-    if (entry.index < after && (entry.kind === 'user' || entry.kind === 'wake')) return false
+    if (entry.index < after && opensTurn(entry)) return false
   }
   return false
 }

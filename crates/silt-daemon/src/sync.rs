@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use silt_crdt::InodeId;
-use silt_log::{Applied, Base, Content, ConvOp, Delta, FileView, LogError, Op};
+use silt_log::{Applied, Base, ConvOp, Delta, FileView, LogError, Op};
 use silt_proto::{Listing, ThreadInfo};
 use silt_store::{CheckoutId, SearchRow, Store, SyncState, ThreadRecord};
 use silt_sync::{ClientSync, Effect, Outcome};
@@ -68,14 +68,17 @@ impl Core {
         if self.deferred.running.load(Ordering::Acquire) || failed_lately || self.data_dir.join(HOLD_UPLOADS).exists() {
             return;
         }
-        let waiting: Vec<(BlobHash, Remote)> = self
+        let waiting: Vec<(BlobHash, FamilyId, Remote)> = self
             .store
             .blobs()
             .deferred_uploads()
             .unwrap_or_default()
             .into_iter()
             .filter(|(hash, _)| !self.deferred.awaiting_push.values().any(|(_, held)| held.contains(hash)))
-            .filter_map(|(hash, family)| Some((hash, self.remote_of(family.parse().ok()?)?.clone())))
+            .filter_map(|(hash, family)| {
+                let family = family.parse().ok()?;
+                Some((hash, family, self.remote_of(family)?.clone()))
+            })
             .collect();
         if waiting.is_empty() {
             return;
@@ -177,10 +180,10 @@ impl Core {
             })
             .collect();
         self.learn_secrets(found);
-        let (blobs, deferred) = referenced_blobs(&deltas, self.store.blobs());
+        let Referenced { before: blobs, after: deferred, held } = referenced_blobs(&deltas, self.store.blobs());
         let epoch = self.sync_epoch(family);
         self.deferred.awaiting_push.insert(family, (epoch, deferred.clone()));
-        Some(PushBatch { family, epoch, blobs, deferred, deltas })
+        Some(PushBatch { family, epoch, blobs, deferred, held, deltas })
     }
 
     /// Starts the family's sync over from `sync`. Answers to requests sent
@@ -706,12 +709,15 @@ impl Core {
         let remote = self.remote_of(family).ok_or_else(|| CoreError::Invalid(format!("blob {hash} is missing")))?;
         let fetching = |source| CoreError::Server { doing: "fetch a file", source };
         let state = remote.blob_state(hash).await.map_err(fetching)?;
+        note_if_not_kept(&self.store, hash, &state);
+        let fetched = Fetched { family, hash, told: &self.fetches.told };
         if state.stored && state.size.is_some_and(|size| size > silt_proto::BLOB_CHUNK) {
-            fetch_blob(remote, &self.store, &self.data_dir.join(DOWNLOADS), hash, &self.fetches.told).await.map_err(fetching)?;
+            fetch_blob(remote, &self.store, &self.data_dir.join(DOWNLOADS), fetched).await.map_err(fetching)?;
             return Ok(self.store.blobs().get(hash).await?);
         }
         let bytes = remote.get_blob(hash).await.map_err(fetching)?;
         self.store.blobs().put(&bytes).await?;
+        acknowledge(&self.store, family, hash).await;
         Ok(bytes)
     }
 
@@ -733,11 +739,13 @@ impl Core {
             }
         };
         self.fetches.tell(hash, Ok(state.clone()));
+        note_if_not_kept(&self.store, hash, &state);
         if !state.stored || state.size.is_none_or(|size| size > silt_proto::BLOB_CHUNK) {
             return Ok(false);
         }
         let bytes = remote.get_blob(hash).await.map_err(|source| CoreError::Server { doing: "fetch a file", source })?;
         self.store.blobs().put(&bytes).await?;
+        acknowledge(&self.store, family, hash).await;
         Ok(self.store.blobs().contains(hash))
     }
 
@@ -772,6 +780,10 @@ impl Core {
             let Some(checkout) = self.checkouts.get(&write.checkout) else {
                 continue;
             };
+            // Parked while it's written off the core, not waiting.
+            if self.writing.has(write.checkout, InodeId(write.inode)) {
+                continue;
+            }
             let parked = Parked { checkout: write.checkout, inode: InodeId(write.inode), force: write.force };
             self.park(checkout.family, write.blob, parked);
         }
@@ -787,6 +799,8 @@ impl Core {
             .waiting
             .iter()
             .filter(|(hash, _)| !self.fetches.fetching.contains(*hash))
+            // No one has it, so asking again finds nothing (ADR 0146).
+            .filter(|(hash, _)| self.store.blobs().not_kept(**hash).is_none())
             .filter(|(hash, _)| self.fetches.next_try.get(*hash).is_none_or(|at| *at <= now))
             .map(|(hash, (family, _))| (*hash, *family))
             .collect();
@@ -798,7 +812,8 @@ impl Core {
             let (events, store, downloads) = (self.events.clone(), self.store.clone(), self.data_dir.join(DOWNLOADS));
             let told = self.fetches.told.clone();
             tokio::spawn(async move {
-                let result = fetch_blob(&remote, &store, &downloads, hash, &told).await.map_err(|error| {
+                let fetched = Fetched { family, hash, told: &told };
+                let result = fetch_blob(&remote, &store, &downloads, fetched).await.map_err(|error| {
                     let error = error.to_string();
                     told.lock().expect("never poisoned").insert(hash, Err(error.clone()));
                     error
@@ -830,7 +845,16 @@ impl Core {
                     continue;
                 };
                 let text = matches!(view.file(write.inode), Some(FileView::TextBlob(base)) if base == *hash);
+                let not_kept = self.store.blobs().not_kept(*hash).filter(|_| told.get(hash).is_none());
                 let (why, size, received) = match told.get(hash) {
+                    None if let Some(note) = not_kept => {
+                        let from = if note.here {
+                            self.remote_of(*family_id).map(|remote| remote.config.name.clone())
+                        } else {
+                            note.from
+                        };
+                        (Waiting::NotKept { from }, note.size, 0)
+                    }
                     None => (Waiting::Asking, None, 0),
                     Some(Err(error)) => (Waiting::Unreachable { error: error.clone() }, None, 0),
                     Some(Ok(state)) => {
@@ -845,6 +869,11 @@ impl Core {
                 };
                 files.push(WaitingFile { path: path.clone(), text, size, received, why });
             }
+        }
+        // Here, and being written into the checkout.
+        let here = |id| self.checkouts.get(&id).is_some_and(|checkout| checkout.record.thread == thread);
+        for (path, size, received) in self.writing.progress(here) {
+            files.push(WaitingFile { path, text: false, size: Some(size), received, why: Waiting::Arriving });
         }
         silt_proto::view::waiting_listing(files)
     }
@@ -926,19 +955,35 @@ struct Parked {
     force: bool,
 }
 
+/// A blob to fetch from `family`'s home server, and where to say what the
+/// server said of it.
+struct Fetched<'a> {
+    family: FamilyId,
+    hash: BlobHash,
+    told: &'a Told,
+}
+
+/// Notes that `family`'s home server has blob `hash`, so eviction may drop
+/// it (ADR 0155). Not noted, it's only kept longer.
+pub(crate) async fn acknowledge(store: &Store, family: FamilyId, hash: BlobHash) {
+    if let Err(error) = store.blobs().acknowledge(family, vec![hash]).await {
+        warn!(%hash, %error, "could not note that the server has a file");
+    }
+}
+
 /// Streams blob `hash` from the server into the store, going on from what
 /// an earlier try left. `false` when the server doesn't have it whole yet.
 async fn fetch_blob(
     remote: &Remote,
     store: &Store,
     downloads: &std::path::Path,
-    hash: BlobHash,
-    told: &Told,
+    Fetched { family, hash, told }: Fetched<'_>,
 ) -> Result<bool, RemoteError> {
     if store.blobs().contains(hash) {
         return Ok(true);
     }
     let state = remote.blob_state(hash).await?;
+    note_if_not_kept(store, hash, &state);
     let stored = state.stored;
     told.lock().expect("never poisoned").insert(hash, Ok(state));
     if !stored {
@@ -953,7 +998,21 @@ async fn fetch_blob(
         store.blobs().remove(stored).await?;
         return Err(RemoteError::Io(std::io::Error::other(format!("the server's copy of {hash} doesn't match its hash"))));
     }
+    acknowledge(store, family, hash).await;
     Ok(true)
+}
+
+/// Notes blob `hash` as not kept when its server says so, so this machine
+/// stops asking for it and says why (ADR 0146).
+pub(crate) fn note_if_not_kept(store: &Store, hash: BlobHash, state: &silt_proto::BlobState) {
+    let blobs = store.blobs();
+    if !state.not_kept || state.stored || blobs.not_kept(hash).is_some() {
+        return;
+    }
+    let note = silt_store::NotKeptNote { size: state.size, from: state.from.clone(), sent: true, ..Default::default() };
+    if let Err(error) = blobs.note_not_kept(hash, &note) {
+        warn!(%hash, %error, "could not note a file as not kept");
+    }
 }
 
 pub(crate) fn thread_info(thread: &ThreadRecord) -> ThreadInfo {
@@ -1001,8 +1060,10 @@ pub(crate) struct PushBatch {
     deltas: Vec<Delta>,
     /// Uploaded before the deltas.
     blobs: Vec<BlobHash>,
-    /// Large files, uploaded after them (ADR 0121).
+    /// Large attachments, uploaded after them (ADR 0121).
     deferred: Vec<BlobHash>,
+    /// Large files of the tree, held back until Hand off (ADR 0146).
+    held: Vec<BlobHash>,
 }
 
 impl PushBatch {
@@ -1033,60 +1094,136 @@ pub(crate) async fn send_push(
     uploaded: &Mutex<HashSet<BlobHash>>,
     batch: PushBatch,
 ) -> PushAnswer {
-    let PushBatch { family, epoch, deltas, blobs, deferred } = batch;
+    let PushBatch { family, epoch, deltas, blobs, deferred, held } = batch;
+    // Lost before this push named it: now it's known for which family.
+    for hash in blobs.iter().chain(&held) {
+        if let Some(note) = store.blobs().not_kept(*hash).filter(|note| note.here && note.family.is_none()) {
+            let note = silt_store::NotKeptNote { family: Some(family.to_string()), ..note };
+            if let Err(error) = store.blobs().note_not_kept(*hash, &note) {
+                warn!(%hash, %error, "could not note a file as not kept");
+            }
+        }
+    }
     // Small blobs go before their deltas, so others can fetch what the
-    // deltas name; large ones after, noted first so a restart still sends
-    // them. A checkout lacking one leaves its file be until it arrives.
+    // deltas name; large attachments after, noted first so a restart still
+    // sends them; large files of the tree wait for Hand off. A checkout
+    // lacking one leaves its file be until it arrives.
     for hash in deferred {
         if let Err(error) = store.blobs().defer_upload(hash, &family.to_string()).await {
             tracing::warn!(%hash, %error, "could not note a file to upload");
         }
     }
-    if let Err(error) = upload_blobs(remote, store, uploaded, blobs).await {
-        return PushAnswer {
-            family,
-            epoch,
-            generation: None,
-            outcome: Outcome::Failed,
-            error: Some(format!("could not upload a file to the server: {error}")),
-        };
+    let held: Vec<silt_proto::HeldBlob> = held
+        .into_iter()
+        .filter(|hash| !uploaded.lock().expect("lock").contains(hash))
+        .filter_map(|hash| Some(silt_proto::HeldBlob { hash, size: store.blobs().size(hash)? }))
+        .collect();
+    for blob in &held {
+        if let Err(error) = store.blobs().hold_upload(blob.hash, &family.to_string()).await {
+            tracing::warn!(hash = %blob.hash, %error, "could not note a file held back");
+        }
     }
+    let on_server = match upload_blobs(remote, store, uploaded, blobs).await {
+        Ok(on_server) => on_server,
+        Err(error) => {
+            return PushAnswer {
+                family,
+                epoch,
+                generation: None,
+                outcome: Outcome::Failed,
+                error: Some(format!("could not upload a file to the server: {error}")),
+            };
+        }
+    };
     let (generation, outcome, error) = remote.push(family, deltas).await;
+    // Only once the deltas naming them are there too, so the server keeps
+    // them rather than collect them as named by nothing.
+    if error.is_none()
+        && let Err(error) = store.blobs().acknowledge(family, on_server).await
+    {
+        tracing::warn!(%error, "could not note which files the server has");
+    }
+    if error.is_none() {
+        send_not_kept(remote, store, family).await;
+    }
+    // Others can then say how large what they wait for is, and a server
+    // that won't keep one says so now rather than at Hand off.
+    if error.is_none()
+        && !held.is_empty()
+        && let Err(error) = remote.note_held(&held).await
+    {
+        tracing::warn!(%error, "could not tell the server the sizes of the files held back");
+    }
     PushAnswer { family, epoch, generation, outcome, error: error.map(|error| error.to_string()) }
 }
 
-/// The blobs the deltas name: those to upload before them, and the large
-/// files of the tree and of attachments, to upload after, so a large file
-/// never holds back the deltas, the conversation's included (ADR 0121).
-/// Others, such as a git bundle, go before: resuming needs them.
-fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> (Vec<BlobHash>, Vec<BlobHash>) {
-    let mut before = Vec::new();
-    let mut after = Vec::new();
+/// Tells the family's server, once each, of the blobs this machine held back
+/// for it and lost before uploading them (ADR 0146). Those still held back
+/// are looked at first, by their stat, which notes any changed since.
+pub(crate) async fn send_not_kept(remote: &Remote, store: &Store, family: FamilyId) {
+    let (family, blobs) = (family.to_string(), store.blobs());
+    for (hash, held_for) in blobs.held_uploads().unwrap_or_default() {
+        if held_for == family || held_for.is_empty() {
+            blobs.contains(hash);
+        }
+    }
+    let unsent: Vec<silt_proto::NotKeptBlob> = blobs
+        .not_kept_blobs()
+        .into_iter()
+        .filter(|(_, note)| note.here && !note.sent && note.family.as_deref() == Some(family.as_str()))
+        .map(|(hash, note)| silt_proto::NotKeptBlob { hash, size: note.size })
+        .collect();
+    if unsent.is_empty() {
+        return;
+    }
+    match remote.note_not_kept(unsent.clone()).await {
+        Ok(()) => {
+            for silt_proto::NotKeptBlob { hash, .. } in unsent {
+                if let Err(error) = blobs.sent_not_kept(hash) {
+                    warn!(%hash, %error, "could not note that the server heard a file wasn't kept");
+                }
+            }
+        }
+        Err(error) => warn!(%error, "could not tell the server which files weren't kept; trying again at the next push"),
+    }
+}
+
+/// The blobs a push's deltas name, by when each uploads.
+struct Referenced {
+    before: Vec<BlobHash>,
+    after: Vec<BlobHash>,
+    held: Vec<BlobHash>,
+}
+
+/// The blobs the deltas name, by [`silt_proto::upload_when`]: those to
+/// upload before them; large attachments, after, so a large file never
+/// holds back the conversation (ADR 0121); and large files of the tree,
+/// held back until Hand off (ADR 0146). A blob named both ways goes the
+/// soonest way.
+fn referenced_blobs(deltas: &[Delta], blobs: &silt_store::BlobStore) -> Referenced {
+    use silt_proto::UploadWhen;
+    let (mut before, mut after, mut held) = (Vec::new(), Vec::new(), Vec::new());
     for delta in deltas {
         let Some(hash) = delta.blob() else {
             continue;
         };
-        // A text base always goes first, so every machine can apply the
-        // edits on it and the server's views can read it (ADR 0146).
-        let deferrable = matches!(
-            delta.op,
-            Op::Create { content: Content::Blob(_), .. }
-                | Op::SetContent { content: Content::Blob(_), .. }
-                | Op::Conv(ConvOp::Attachment { .. })
-        );
-        let large = || blobs.size(hash).is_some_and(|size| size > silt_proto::BLOB_CHUNK);
-        if deferrable && large() { after.push(hash) } else { before.push(hash) }
+        match silt_proto::upload_when(&delta.op, blobs.size(hash)) {
+            UploadWhen::BeforeDeltas => before.push(hash),
+            UploadWhen::AfterDeltas => after.push(hash),
+            UploadWhen::OnHandoff => held.push(hash),
+        }
     }
     let mut seen = HashSet::new();
     after.retain(|hash| !before.contains(hash) && seen.insert(*hash));
-    (before, after)
+    held.retain(|hash| !before.contains(hash) && !after.contains(hash) && seen.insert(*hash));
+    Referenced { before, after, held }
 }
 
 /// Sends the large files waiting since their deltas went, one at a time,
 /// each going on from what the server has (ADR 0121). One that fails stays
 /// noted for the next try.
-pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, Remote)>) -> Result<(), String> {
-    for (hash, remote) in waiting {
+pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, FamilyId, Remote)>) -> Result<(), String> {
+    for (hash, family, remote) in waiting {
         let Ok(blob) = store.blobs().open(hash) else {
             // Erased since: nothing to send.
             let _ = store.blobs().uploaded(hash).await;
@@ -1095,6 +1232,7 @@ pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, Remot
         match remote.upload_blob(hash, blob).await {
             Ok(()) => {
                 let _ = store.blobs().uploaded(hash).await;
+                acknowledge(store, family, hash).await;
             }
             // Too large for this server: it stays on this machine, and isn't
             // tried again until the daemon starts again.
@@ -1109,16 +1247,21 @@ pub(crate) async fn upload_deferred(store: &Store, waiting: Vec<(BlobHash, Remot
     Ok(())
 }
 
-/// Sends the server the blobs it hasn't had from here yet. A blob missing
-/// here came from elsewhere, so the server has it already.
+/// Sends the server the blobs it hasn't had from here yet, and says which
+/// of those here it has. A blob missing here came from elsewhere, so the
+/// server has it already.
 async fn upload_blobs(
     remote: &Remote,
     store: &Store,
     uploaded: &Mutex<HashSet<BlobHash>>,
     blobs: Vec<BlobHash>,
-) -> Result<(), RemoteError> {
+) -> Result<Vec<BlobHash>, RemoteError> {
+    let mut on_server = Vec::new();
     for hash in blobs {
         if uploaded.lock().expect("lock").contains(&hash) {
+            if store.blobs().refused(hash).is_none() {
+                on_server.push(hash);
+            }
             continue;
         }
         let Ok(blob) = store.blobs().open(hash) else {
@@ -1131,9 +1274,12 @@ async fn upload_blobs(
                 warn!(%hash, %message, "the server won't keep this file");
                 let _ = store.blobs().note_refused(hash, &message).await;
             }
-            outcome => outcome?,
+            outcome => {
+                outcome?;
+                on_server.push(hash);
+            }
         }
         uploaded.lock().expect("lock").insert(hash);
     }
-    Ok(())
+    Ok(on_server)
 }

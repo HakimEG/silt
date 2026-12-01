@@ -276,6 +276,52 @@ fn hooks_capturing_in_their_own_process_record_what_the_daemon_would() {
     assert!(env.stdout(&["diff", &thread, "--turn", "1"]).contains("+fn farewell() {}"));
 }
 
+/// The largest file under `dir`, in its subfolders too.
+fn largest_file(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let meta = entry.metadata().expect("stat");
+            if meta.is_dir() { largest_file(&entry.path()) } else { meta.len() }
+        })
+        .max()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_large_binary_captured_without_a_daemon_is_adopted_not_copied() {
+    let env = Env::new();
+    // Over 8 MiB, and noise, as media is.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let bytes: Vec<u8> = (0..(9 << 20) / 8)
+        .flat_map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()
+        })
+        .collect();
+    fs::write(env.repo.join("model.bin"), &bytes).expect("writes");
+    let ran = env.run_with(&["claude"], &[("SILT_DAEMONLESS_CAPTURE", "1")]);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let thread = env.thread();
+    assert!(eventually(|| env.stdout(&["show", &thread]).contains("Done: farewell added.")));
+    if silt_os::clones_between(&env.repo, &env.silt_home) {
+        // Cloned instead, which costs no blocks either (ADR 0146).
+        return;
+    }
+    assert!(largest_file(&env.silt_home.join("blobs")) < 1 << 20, "no copy in blobs/");
+    let database = rusqlite::Connection::open(env.silt_home.join("silt.sqlite")).expect("opens");
+    let adopted: Vec<(String, i64)> = database
+        .prepare("SELECT path, size FROM adopted_blobs")
+        .and_then(|mut rows| rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+        .expect("reads");
+    assert_eq!(adopted.len(), 1, "{adopted:?}");
+    assert!(adopted[0].0.ends_with("model.bin") && adopted[0].1 == bytes.len() as i64, "{adopted:?}");
+}
+
 #[test]
 fn the_web_ui_reads_a_diff_a_page_of_files_at_a_time() {
     let env = Env::with_claude("tools");
@@ -874,6 +920,58 @@ fn said(entries: &[(String, String)]) -> Vec<(&str, &str)> {
         .filter(|(kind, _)| ["user", "wake", "assistant"].contains(&kind.as_str()))
         .map(|(kind, text)| (kind.as_str(), text.as_str()))
         .collect()
+}
+
+/// An ACP agent asked to edit a file a new thread's first scan hasn't read
+/// yet has it read before it's answered (#376): what the file held is the
+/// thread's base, recorded once, and the edit is the agent's. v1 names the
+/// file when it announces the call, v2 in its permission request.
+#[test]
+fn an_acp_agent_editing_a_file_not_yet_read_has_it_read_first() {
+    for agent in ["v1", "v2"] {
+        let env = Env::new();
+        // Changed since HEAD, so read rather than taken for git's, with files
+        // to read before it: more than the agent takes to edit it.
+        let mine = "fn main() { println!(\"mine\"); }\n";
+        fs::write(env.repo.join("src/main.rs"), mine).expect("write");
+        let ahead = env.repo.join("a");
+        fs::create_dir(&ahead).expect("mkdir");
+        for n in 0..3_000 {
+            fs::write(ahead.join(format!("{n:05}.txt")), format!("{n}\n")).expect("write");
+        }
+        let api = Api::open(&env);
+        let prompt = "add acp Ahead";
+        let thread = start_fake_acp_in(
+            &env,
+            &api,
+            &serde_json::json!({"clone": env.repo, "agent": agent, "prompt": prompt, "here": true}),
+        );
+        // The first scan's reading makes a slow runner slower to answer.
+        let done = format!("Done: {prompt}");
+        let answered = common::eventually(|| {
+            let history = api.ok("GET", &format!("/api/threads/{thread}/history?whole=true"), None);
+            history["entries"].as_array().is_some_and(|entries| entries.iter().any(|entry| entry["text"] == done.as_str()))
+        });
+        assert!(answered, "{agent}: the agent's edit was answered");
+        settled_history(&api, &thread, &done);
+        let read =
+            common::eventually(|| api.call("GET", &format!("/api/threads/{thread}/files/history?path=a/02999.txt"), None).0);
+        assert!(read, "{agent}: the first scan ends");
+
+        let history = api.ok("GET", &format!("/api/threads/{thread}/files/history?path=src/main.rs"), None);
+        let touches = history.as_array().expect("touches");
+        let (agents, others): (Vec<_>, Vec<_>) = touches.iter().partition(|touch| touch["by_agent"] == true);
+        // HEAD's, imported, then what the person changed since, read once.
+        let read: Vec<_> = others.iter().filter(|touch| touch["prompt"].is_string()).collect();
+        assert_eq!(read.len(), 1, "{agent}: the file is read once: {history}");
+        assert!(read[0]["inserted"].as_u64() > Some(0), "{agent}: what it held, not found unread: {history}");
+        let added = "fn acp() {}\n".chars().count();
+        assert_eq!(
+            (agents.len(), agents[0]["inserted"].as_u64(), agents[0]["deleted"].as_u64()),
+            (1, Some(added as u64), Some(0)),
+            "{agent}: the agent's edit, on what the file held: {history}"
+        );
+    }
 }
 
 /// Claude goes on by itself once a background task it started ends: an
@@ -3017,7 +3115,8 @@ fn a_sandboxed_agent_asks_for_a_folder_and_is_restarted_with_it() {
 
     let ask = format!("Folder {}", lib.display());
     api.ok("POST", &format!("/api/threads/{thread}/agent/prompt"), Some(serde_json::json!({"text": ask})));
-    // Restarted with it, the agent is told what's there and goes on.
+    // Restarted with it, the agent is told what's there, by Silt rather than
+    // as the person, and goes on.
     let told = format!(
         "{} is now in your sandbox, read-only, at that path. You were restarted for this; carry on where you left off.",
         lib.display()
@@ -3029,14 +3128,23 @@ fn a_sandboxed_agent_asks_for_a_folder_and_is_restarted_with_it() {
             .as_array()
             .expect("entries")
             .iter()
-            .map(|entry| entry["text"].as_str().unwrap_or_default().to_owned())
+            .map(|entry| {
+                (entry["kind"].as_str().unwrap_or_default().to_owned(), entry["text"].as_str().unwrap_or_default().to_owned())
+            })
             .collect();
         let idle = api.ok("GET", &format!("/api/threads/{thread}/live"), None)["agent"]["state"] == "idle";
         // The fake can't load its session in a new process, so the note goes with the conversation it's primed with.
-        idle && entries.iter().any(|text| text.starts_with("Done: ") && text.ends_with(&told))
+        idle && entries
+            .iter()
+            .any(|(_, text)| text.starts_with("Done: ") && text.contains(&told) && text.contains("from Silt, not from the user"))
     });
     assert!(restarted, "never restarted with the folder: {entries:?}");
-    assert!(entries.iter().any(|text| text == &format!("Done: {ask}")), "{entries:?}");
+    assert!(
+        entries.iter().any(|(kind, text)| kind == "notice" && text.contains(&told) && text.contains("folder request")),
+        "{entries:?}"
+    );
+    assert!(!entries.iter().any(|(kind, text)| kind == "user" && text.contains(&told)), "not the person's: {entries:?}");
+    assert!(entries.iter().any(|(_, text)| text == &format!("Done: {ask}")), "{entries:?}");
     let sent = api.ok("POST", &format!("/api/threads/{thread}/agent/prompt"), Some(serde_json::json!({"text": look})));
     assert!(sent == "sent" || sent == "queued", "{sent}");
     settled_history(&api, &thread, &format!("Done: {look}: notes.md"));
@@ -3134,14 +3242,16 @@ fn a_terminals_sandboxed_agent_is_restarted_with_the_folder_it_was_granted() {
     let ran = env.run_with(&["claude"], &[("FAKE_FOLDER", &lib.to_string_lossy())]);
     let said = String::from_utf8_lossy(&ran.stderr).into_owned();
     assert!(ran.status.success(), "{said}");
-    assert!(
-        said.contains(&format!("restarting Claude Code in its sandbox: {} is now in your sandbox, read-only", lib.display())),
-        "{said}"
-    );
+    let note = format!("{} is now in your sandbox, read-only", lib.display());
+    assert!(said.contains("restarting Claude Code in its sandbox: ") && said.contains(&note), "{said}");
     assert!(!env.repo.join("folder-not-restarted").exists(), "{said}");
     assert_eq!(fs::read_to_string(env.repo.join("folder-seen")).expect("resumed"), "notes.md", "{said}");
+    // Resumed with Silt's notice, not as if the person had said it.
     let told = fs::read_to_string(env.repo.join("folder-told")).expect("resumed");
-    assert!(told.starts_with(&format!("{} is now in your sandbox, read-only", lib.display())), "told: {told}");
+    assert!(
+        told.starts_with("<silt-notice>") && told.contains("from Silt, not from the user") && told.contains(&note),
+        "told: {told}"
+    );
     assert!(started.elapsed() < std::time::Duration::from_secs(25), "restarted at the turn's end, not after waiting");
 }
 

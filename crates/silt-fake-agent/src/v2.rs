@@ -272,7 +272,7 @@ pub async fn main() -> Result<()> {
                     let asked: v2::RequestPermissionRequest = parse(json!({
                         "sessionId": session.to_string(),
                         "title": "Edit src/main.rs",
-                        "subject": {"type": "tool_call", "toolCall": {"toolCallId": "edit-1", "kind": "edit", "title": "Edit src/main.rs"}},
+                        "subject": {"type": "tool_call", "toolCall": {"toolCallId": "edit-1", "kind": "edit", "title": "Edit src/main.rs", "locations": [{"path": cwd.join("src/main.rs")}]}},
                         "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]
                     }))?;
                     let answer = serde_json::to_value(worker.send_request(asked).block_task().await?)?;

@@ -19,7 +19,7 @@ use agent_client_protocol::{Agent, Client, ConnectTo};
 use serde_json::Value;
 
 use crate::host::{
-    Changing, Command, Event, HostError, Permission, Question, Shared, StopReason, TaskNews, Update, answered, label,
+    Changing, Command, Event, HostError, Located, Permission, Question, Shared, StopReason, TaskNews, Update, answered, label,
 };
 use crate::modes::{commands_of, modes_of, settings_of, with_change};
 use crate::prompt::{Accepts, blocks};
@@ -97,6 +97,8 @@ impl ConnectTo<Agent> for V1 {
         let asked = events.clone();
         let parked = waiting.clone();
         let following: Arc<Mutex<Following>> = Arc::default();
+        let located: Arc<Located> = Arc::default();
+        let locating = located.clone();
         // An update can come before the session's answer is read, as Copilot
         // sends its commands once the session is open; it waits for Ready.
         let early: Arc<Mutex<Option<Vec<Event>>>> = Arc::new(Mutex::new(Some(Vec::new())));
@@ -106,6 +108,7 @@ impl ConnectTo<Agent> for V1 {
             .name(crate::host::NAME)
             .on_receive_notification(
                 async move |notification: SessionNotification, _connection| {
+                    note_locations(&locating, &notification.update);
                     if !quiet.load(Ordering::SeqCst)
                         && let Some((agent, event)) = event_of(notification.update)
                     {
@@ -133,9 +136,11 @@ impl ConnectTo<Agent> for V1 {
                     let title = request.tool_call.fields.title.clone().unwrap_or_else(|| "a tool call".to_owned());
                     let tool_kind = request.tool_call.fields.kind.as_ref().map(label);
                     let tool_call_id = request.tool_call.tool_call_id.to_string();
+                    let asked_about = request.tool_call.fields.locations.iter().flatten().map(|at| at.path.clone()).collect();
+                    let locations = located.take(&tool_call_id, asked_about);
                     parked.lock().expect("lock").insert(id, responder);
-                    let _ =
-                        asked.send(Event::Permission(Permission { id, title, options, tool_kind, tool_call_id, option_kinds }));
+                    let permission = Permission { id, title, options, tool_kind, tool_call_id, option_kinds, locations };
+                    let _ = asked.send(Event::Permission(permission));
                     Ok(())
                 },
                 agent_client_protocol::on_receive_request!(),
@@ -597,6 +602,30 @@ fn simplify(update: SessionUpdate) -> Option<Update> {
         Some(parent) => Update::Within { parent, update: Box::new(simple) },
         None => simple,
     })
+}
+
+/// Notes the files a tool call's update names, for a permission request
+/// that doesn't repeat them.
+fn note_locations(located: &Located, update: &SessionUpdate) {
+    let paths = |locations: &[agent_client_protocol::v1::schema::ToolCallLocation]| {
+        locations.iter().map(|at| at.path.clone()).collect::<Vec<_>>()
+    };
+    match update {
+        SessionUpdate::ToolCall(call) => {
+            located.note(&call.tool_call_id.to_string(), Some(paths(&call.locations)), ended(Some(&call.status)));
+        }
+        SessionUpdate::ToolCallUpdate(update) => located.note(
+            &update.tool_call_id.to_string(),
+            update.fields.locations.as_deref().map(paths),
+            ended(update.fields.status.as_ref()),
+        ),
+        _ => {}
+    }
+}
+
+fn ended(status: Option<&agent_client_protocol::v1::schema::ToolCallStatus>) -> bool {
+    use agent_client_protocol::v1::schema::ToolCallStatus;
+    matches!(status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed))
 }
 
 fn simplify_own(update: SessionUpdate) -> Option<Update> {

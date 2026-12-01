@@ -47,10 +47,10 @@ impl Core {
         }
     }
 
-    pub(crate) fn announce_text(&self, thread: ThreadId, kind: TextKind, text: &str) {
+    pub(crate) fn announce_text(&self, thread: ThreadId, kind: TextKind, text: &str, after: Option<usize>) {
         if self.heard() && !text.is_empty() {
             let thread = thread.to_string();
-            self.announce(BusEvent::AgentText { thread, kind, text: text.to_owned(), tool_use_id: None, restart: false });
+            self.announce(BusEvent::AgentText { thread, kind, text: text.to_owned(), tool_use_id: None, restart: false, after });
         }
     }
 
@@ -68,6 +68,7 @@ impl Core {
             text,
             tool_use_id: Some(tool_use_id.to_owned()),
             restart,
+            after: None,
         });
     }
 }

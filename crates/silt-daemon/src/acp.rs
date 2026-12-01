@@ -131,6 +131,9 @@ pub(crate) struct AcpRun {
     own_turn: bool,
     /// When the agent last said something.
     said_at: Option<Instant>,
+    /// How many entries the history had when what `text` or `thought` holds
+    /// began.
+    said_after: Option<usize>,
     /// When browsers were last told how the agent stands in full, which
     /// words streamed tell them only now and then.
     status_told_at: Option<Instant>,
@@ -901,6 +904,7 @@ impl Core {
                 reports_work: false,
                 own_turn: false,
                 said_at: None,
+                said_after: None,
                 status_told_at: None,
                 calls_running: HashSet::new(),
                 edited: std::collections::BTreeSet::new(),
@@ -1188,8 +1192,7 @@ impl Core {
             return Ok(());
         };
         if let Some(note) = run.resume_note.take() {
-            let me = self.own_user(thread);
-            return self.send_prompt(thread, &me, &note, Given::default()).await;
+            return self.send_prompt(thread, crate::judges::SILT, &note, Given::default()).await;
         }
         if let Some((steer, files)) = run.steering.take() {
             let me = self.own_user(thread);
@@ -1225,9 +1228,13 @@ impl Core {
     ) -> Result<(), CoreError> {
         let mut authors = vec![author.to_owned()];
         let mut said = text.trim().to_owned();
-        for (user, draft) in self.teammates_draft_list(thread).await {
-            said.push_str(&format!("\n\n{user}: {draft}"));
-            authors.push(user);
+        // Silt's notice goes alone, to read back as Silt's; drafts wait for
+        // the person's next prompt.
+        if silt_agents::notice_text(&said).is_none() {
+            for (user, draft) in self.teammates_draft_list(thread).await {
+                said.push_str(&format!("\n\n{user}: {draft}"));
+                authors.push(user);
+            }
         }
         if said.trim().is_empty() {
             return Err(CoreError::Invalid("there is nothing to send".into()));
@@ -1413,6 +1420,17 @@ impl Core {
     /// it to Auto's check for an agent without an auto mode of its own
     /// (ADR 0132), and leaves the rest to the person (ADR 0022).
     async fn permission_asked(&mut self, thread: ThreadId, permission: Permission) {
+        // The agent waits for the answer, so the files it asks to change are
+        // read first, ahead of a new thread's first scan (#376).
+        let run = &self.acp[&thread];
+        let (checkout_id, cwd) = (run.checkout_id, run.checkout.clone());
+        let ahead: Vec<PathBuf> = permission.locations.iter().map(|path| cwd.join(path)).collect();
+        if !ahead.is_empty()
+            && self.checkouts.contains_key(&checkout_id)
+            && let Err(error) = self.capture_ahead(checkout_id, &ahead).await
+        {
+            warn!(%error, "could not read the files a tool call asks to change");
+        }
         let preset = self.capped_preset(thread, self.preset(thread));
         let run = self.acp.get_mut(&thread).expect("caller checked");
         if !run.presents_plans && plan_put(run, &permission.tool_call_id).is_some() {
@@ -1770,6 +1788,7 @@ impl Core {
             state: run.shown(),
             streaming: run.text.clone(),
             thinking: run.thought.clone(),
+            said_after: run.said_after.filter(|_| !run.text.is_empty() || !run.thought.is_empty()),
             permissions: run
                 .asking
                 .iter()
@@ -2135,7 +2154,8 @@ impl Core {
                 if !run.thought.is_empty() {
                     self.flush_acp(thread).await?;
                 }
-                self.announce_text(thread, TextKind::Message, &text);
+                let after = self.said_after(thread, |run| &run.text);
+                self.announce_text(thread, TextKind::Message, &text, after);
                 let run = self.acp.get_mut(&thread).expect("caller checked");
                 run.text.push_str(&text);
                 run.last_said.push_str(&text);
@@ -2144,7 +2164,8 @@ impl Core {
                 if !run.text.is_empty() {
                     self.flush_acp(thread).await?;
                 }
-                self.announce_text(thread, TextKind::Thought, &text);
+                let after = self.said_after(thread, |run| &run.thought);
+                self.announce_text(thread, TextKind::Thought, &text, after);
                 let run = self.acp.get_mut(&thread).expect("caller checked");
                 if run.thought.is_empty() {
                     run.thought_ms = now_ms();
@@ -2221,6 +2242,18 @@ impl Core {
             Update::Within { parent, update } => self.acp_within(thread, parent, *update).await?,
         }
         Ok(())
+    }
+
+    /// How many entries the history had when the words `held` holds began,
+    /// counted as they begin.
+    fn said_after(&mut self, thread: ThreadId, held: fn(&AcpRun) -> &String) -> Option<usize> {
+        let run = self.acp.get(&thread).expect("caller checked");
+        if !held(run).is_empty() {
+            return run.said_after;
+        }
+        let after = Some(self.history_entries(thread).len());
+        self.acp.get_mut(&thread).expect("caller checked").said_after = after;
+        after
     }
 
     /// The agent went on by itself, without a prompt: what it said before

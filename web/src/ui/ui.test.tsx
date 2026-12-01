@@ -1,7 +1,20 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { expect, test, vi } from 'vitest'
-import { Avatar, Banner, ContextMenu, IconButton, type MenuAt, Menu, Tabs, Toaster, Tooltip, toast, useMenuAt } from '.'
+import {
+  Avatar,
+  Banner,
+  ContextMenu,
+  DiffBlock,
+  IconButton,
+  type MenuAt,
+  Menu,
+  Tabs,
+  Toaster,
+  Tooltip,
+  toast,
+  useMenuAt,
+} from '.'
 
 function TwoTabs() {
   const [tab, setTab] = useState<'diff' | 'chat'>('chat')
@@ -182,4 +195,17 @@ test("a toast with the same key takes the last one's place", () => {
   expect([...container.querySelectorAll('[role="status"]')].map((shown) => shown.textContent)).toEqual(['Zoom 120%', 'Saved'])
   act(() => vi.advanceTimersByTime(6000))
   vi.useRealTimers()
+})
+
+test('a diff block keeps its file header sticky without creating an inner scroll container', () => {
+  const { container } = render(
+    <DiffBlock path="src/main.rs" added={35} removed={0}>
+      <div>lines</div>
+    </DiffBlock>,
+  )
+  const section = container.querySelector('section')
+  const header = container.querySelector('header')
+  expect(section).toHaveClass('overflow-clip')
+  expect(section).not.toHaveClass('overflow-hidden')
+  expect(header).toHaveClass('sticky', 'top-[var(--sticky-top,0px)]')
 })

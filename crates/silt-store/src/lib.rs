@@ -1,8 +1,11 @@
+mod acknowledged;
+mod adopted;
 mod blobs;
 mod chunks;
 mod file_states;
 mod folder_files;
 mod named;
+mod not_kept;
 mod packed;
 mod plugin_calls;
 mod queue;
@@ -18,9 +21,12 @@ use silt_types::{ActorId, BlobHash, DeltaId, FamilyId, Frontier, Lamport, Thread
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
 
-pub use blobs::{Blob, BlobStore, ChunkError, Chunked, hash_file};
+pub use adopted::{Adopted, NotKept, not_kept};
+pub use blobs::{Blob, BlobStore, ChunkError, Chunked, KeptFile, READ_TOUCH, hash_file};
 pub use file_states::FileStates;
 pub use folder_files::FolderFile;
+pub use named::Naming;
+pub use not_kept::NotKeptNote;
 pub use plugin_calls::{GrantRecord, PluginCallRecord};
 pub use queue::{QueuedFile, QueuedPrompt};
 pub use rows::ROW_MAX;
@@ -1898,6 +1904,15 @@ impl Store {
     pub async fn unpark_writes(&self, blob: BlobHash) -> Result<(), StoreError> {
         let blob = blob.0.as_slice();
         sqlx::query!("DELETE FROM parked_writes WHERE blob = ?", blob).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Forgets one checkout file's write of blob `blob`, now on disk.
+    pub async fn unpark_write(&self, checkout: CheckoutId, inode: DeltaId, blob: BlobHash) -> Result<(), StoreError> {
+        let (checkout, inode, blob) = (checkout.0, postcard::to_allocvec(&inode)?, blob.0.as_slice());
+        sqlx::query!("DELETE FROM parked_writes WHERE checkout_id = ? AND inode = ? AND blob = ?", checkout, inode, blob)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
