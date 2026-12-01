@@ -68,6 +68,11 @@ impl Kept {
         true
     }
 
+    /// When the next sweep, and eviction with it, is due.
+    pub(crate) fn next_sweep(&self) -> Instant {
+        self.sweep_at
+    }
+
     /// Whether to sweep at `now`, setting when to sweep next if so.
     fn sweep_due(&mut self, now: Instant) -> bool {
         if now < self.sweep_at {
@@ -315,7 +320,7 @@ impl Core {
     /// Then evicts what the server has, least recently read first, while
     /// the blobs take more than their budget (ADR 0155).
     fn start_blob_sweep(&self) {
-        let (store, data_dir) = (self.store.clone(), self.data_dir.clone());
+        let (store, data_dir, check) = (self.store.clone(), self.data_dir.clone(), self.blob_check.clone());
         let Some(before) = SystemTime::now().checked_sub(BLOB_GRACE) else {
             return;
         };
@@ -332,9 +337,10 @@ impl Core {
             }
             let budget = evicting.budget;
             match evict_blobs(&store, evicting).await {
-                Ok(Evicted { blobs: 0, .. }) => {}
+                Ok(Evicted { blobs: 0, .. }) => check.note(0),
                 Ok(Evicted { blobs, bytes }) => {
                     tracing::info!(blobs, bytes, budget, "evicted files the server has, least recently read first");
+                    check.note(bytes);
                     gone = true;
                 }
                 Err(error) => warn!(%error, "not evicting blobs: what names them couldn't all be read"),
@@ -362,6 +368,7 @@ impl Core {
         let evicting = self.evicting(unused_since);
         let budget = evicting.budget;
         let Evicted { blobs, bytes } = evict_blobs(&self.store, evicting).await?;
+        self.blob_check.note(bytes);
         if blobs > 0 {
             tracing::info!(blobs, bytes, budget, "evicted files the server has, least recently read first");
             crate::media::prune_previews(&self.data_dir, self.store.blobs());
@@ -405,6 +412,214 @@ impl Core {
             })
             .collect()
     }
+}
+
+/// When eviction last ran and what it freed, since the daemon started,
+/// for Settings › Storage. Shared with the sweep's task.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BlobCheck(std::sync::Arc<std::sync::Mutex<Option<(SystemTime, u64)>>>);
+
+impl BlobCheck {
+    fn note(&self, freed: u64) {
+        *self.0.lock().expect("lock") = Some((SystemTime::now(), freed));
+    }
+
+    fn last(&self) -> Option<(SystemTime, u64)> {
+        *self.0.lock().expect("lock")
+    }
+}
+
+fn millis(time: SystemTime) -> i64 {
+    time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
+impl Core {
+    /// How much the blobs kept as files take of their budget, and the last
+    /// check (ADR 0155): a listing of the blobs' files, read off the loop.
+    pub(crate) fn storage_view(
+        &self,
+    ) -> impl Future<Output = Result<crate::protocol::StorageView, crate::core::CoreError>> + use<> {
+        let settings = crate::storage::Storage::load(&self.data_dir);
+        let blobs = self.store.blobs().clone();
+        // Only a daemon that sweeps checks again.
+        let next = self.resident.then(|| {
+            let wait = self.kept.next_sweep().saturating_duration_since(Instant::now());
+            millis(SystemTime::now() + wait)
+        });
+        let checked =
+            self.blob_check.last().map(|(at, freed)| crate::protocol::StorageCheck { at_ms: millis(at), freed, next_ms: next });
+        async move {
+            let files = tokio::task::spawn_blocking(move || blobs.kept_files()).await.map_err(std::io::Error::other)??;
+            Ok(crate::protocol::StorageView {
+                used: files.iter().map(|file| file.size).sum(),
+                files: files.len(),
+                budget: settings.blob_budget(),
+                budget_gib: settings.blob_budget_gib.max(0.0),
+                checked,
+            })
+        }
+    }
+
+    /// What the blobs kept as files are kept for, each under the first
+    /// reason that applies ([`crate::protocol::KeptKind`]). It reads every
+    /// family's deltas, as eviction does, off the loop.
+    pub(crate) fn storage_kept(
+        &self,
+    ) -> impl Future<Output = Result<crate::protocol::StorageKept, crate::core::CoreError>> + use<> {
+        let store = self.store.clone();
+        let evicting = self.evicting(SystemTime::now().checked_sub(BLOB_GRACE).unwrap_or(SystemTime::UNIX_EPOCH));
+        let held_in = self.held_in_threads();
+        let titles: HashMap<ThreadId, Option<String>> =
+            held_in.values().flatten().map(|thread| (*thread, self.thread_title(*thread))).collect();
+        let families: HashSet<FamilyId> =
+            self.threads.values().map(|record| record.family).chain(self.homes.keys().copied()).collect();
+        let servered: HashMap<FamilyId, bool> =
+            families.into_iter().map(|family| (family, self.remote_of(family).is_some())).collect();
+        let servered_otherwise = !self.remotes.is_empty();
+        async move {
+            let kept = kept_kinds(&store, evicting, |family| servered.get(family).copied().unwrap_or(servered_otherwise)).await?;
+            let mut threads: HashMap<ThreadId, (u64, usize)> = HashMap::new();
+            for (hash, size) in &kept.held {
+                for thread in held_in.get(hash).into_iter().flatten() {
+                    let entry = threads.entry(*thread).or_default();
+                    entry.0 += size;
+                    entry.1 += 1;
+                }
+            }
+            let mut held: Vec<crate::protocol::HeldThread> = threads
+                .into_iter()
+                .map(|(thread, (bytes, files))| crate::protocol::HeldThread {
+                    thread: thread.to_string(),
+                    title: titles.get(&thread).cloned().flatten(),
+                    bytes,
+                    files,
+                })
+                .collect();
+            held.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.thread.cmp(&b.thread)));
+            let blobs = store.blobs().clone();
+            let (adopted_files, adopted_bytes) =
+                tokio::task::spawn_blocking(move || blobs.adopted_totals()).await.map_err(std::io::Error::other)??;
+            Ok(crate::protocol::StorageKept { parts: kept.parts, held, adopted_files, adopted_bytes })
+        }
+    }
+
+    /// For each blob held back for Hand off, the loaded threads whose
+    /// current files name it.
+    fn held_in_threads(&self) -> HashMap<BlobHash, Vec<ThreadId>> {
+        let held: HashSet<BlobHash> =
+            self.store.blobs().held_uploads().unwrap_or_default().into_iter().map(|(hash, _)| hash).collect();
+        let mut found: HashMap<BlobHash, Vec<ThreadId>> = HashMap::new();
+        if held.is_empty() {
+            return found;
+        }
+        for record in self.threads.values() {
+            let Some(family) = self.families.get(&record.family) else {
+                continue;
+            };
+            let view = family.thread_view(record.id);
+            let inodes: Vec<_> = view.paths().values().copied().collect();
+            let named: HashSet<BlobHash> = inodes
+                .into_iter()
+                .filter_map(|inode| match view.file(inode)? {
+                    silt_log::FileView::Blob(hash) if held.contains(&hash) => Some(hash),
+                    _ => None,
+                })
+                .collect();
+            for hash in named {
+                found.entry(hash).or_default().push(record.id);
+            }
+        }
+        found
+    }
+}
+
+/// The blobs kept as files by kind, and the held ones' sizes.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct KeptKinds {
+    pub(crate) parts: Vec<crate::protocol::KeptPart>,
+    pub(crate) held: Vec<(BlobHash, u64)>,
+}
+
+/// Counts each blob kept as a file under the first reason it's kept for,
+/// by what [`evict_blobs`] weighs. `servered` says whether a family has a
+/// server to acknowledge its blobs. A held-back version no current file
+/// names, which eviction may take, counts as on a server.
+pub(crate) async fn kept_kinds(
+    store: &silt_store::Store,
+    evicting: Evicting,
+    servered: impl Fn(&FamilyId) -> bool,
+) -> Result<KeptKinds, silt_store::StoreError> {
+    use crate::protocol::{KeptKind, KeptPart};
+    let Evicting { mut keep, droppable, unused_since, .. } = evicting;
+    let blobs = store.blobs();
+    let files = {
+        let blobs = blobs.clone();
+        tokio::task::spawn_blocking(move || blobs.kept_files()).await.map_err(std::io::Error::other)??
+    };
+    if files.is_empty() {
+        return Ok(KeptKinds::default());
+    }
+    let deferred: HashSet<BlobHash> = blobs.deferred_uploads()?.into_iter().map(|(hash, _)| hash).collect();
+    let refused: HashSet<BlobHash> = blobs.refused_blobs()?.into_iter().collect();
+    let held: HashSet<BlobHash> =
+        blobs.held_uploads()?.into_iter().map(|(hash, _)| hash).filter(|hash| !droppable.contains_key(hash)).collect();
+    keep.extend(store.parked_writes().await?.into_iter().map(|write| write.blob));
+    let naming = store.naming(files.iter().map(|file| file.hash).collect()).await?;
+    let acknowledged = blobs.acknowledged().await?;
+    let kind = |file: &silt_store::KeptFile| {
+        let hash = file.hash;
+        if held.contains(&hash) {
+            return KeptKind::Held;
+        }
+        if refused.contains(&hash) {
+            return KeptKind::Refused;
+        }
+        let recent = file.used >= unused_since || keep.contains(&hash);
+        // Nothing names it: the sweep removes it once it's old enough.
+        let Some(naming) = naming.get(&hash) else {
+            return if recent { KeptKind::Recent } else { KeptKind::Server };
+        };
+        let missing: Vec<&FamilyId> = naming
+            .families
+            .iter()
+            .filter(|family| {
+                droppable.get(&hash) != Some(*family) && !acknowledged.get(&hash).is_some_and(|by| by.contains(*family))
+            })
+            .collect();
+        if deferred.contains(&hash) || missing.iter().any(|family| servered(family)) {
+            return KeptKind::Pending;
+        }
+        if !missing.is_empty() {
+            return KeptKind::Local;
+        }
+        if !naming.only_as_file {
+            return KeptKind::Always;
+        }
+        if recent { KeptKind::Recent } else { KeptKind::Server }
+    };
+    const ORDER: [KeptKind; 7] = [
+        KeptKind::Held,
+        KeptKind::Refused,
+        KeptKind::Pending,
+        KeptKind::Local,
+        KeptKind::Always,
+        KeptKind::Recent,
+        KeptKind::Server,
+    ];
+    let mut parts: Vec<KeptPart> = ORDER.iter().map(|kind| KeptPart { kind: *kind, bytes: 0, files: 0 }).collect();
+    let mut kinds = KeptKinds::default();
+    for file in &files {
+        let found = kind(file);
+        if found == KeptKind::Held {
+            kinds.held.push((file.hash, file.size));
+        }
+        if let Some(part) = parts.iter_mut().find(|part| part.kind == found) {
+            part.bytes += file.size;
+            part.files += 1;
+        }
+    }
+    kinds.parts = parts.into_iter().filter(|part| part.files > 0).collect();
+    Ok(kinds)
 }
 
 /// What eviction keeps and how far it goes (ADR 0155).
@@ -917,6 +1132,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_kept_file_counts_under_the_first_reason_it_is_kept_for() {
+        use crate::protocol::{KeptKind, KeptPart};
+        let ops = |hashes: &[BlobHash]| {
+            vec![
+                file_of(hashes[0], "unacknowledged.bin"),
+                create("base.txt", silt_log::Content::TextBlob(hashes[1])),
+                file_of(hashes[2], "deferred.bin"),
+                file_of(hashes[3], "held.bin"),
+                file_of(hashes[4], "refused.bin"),
+                file_of(hashes[5], "shown.bin"),
+                file_of(hashes[6], "read-lately.bin"),
+                file_of(hashes[7], "local-too.bin"),
+                file_of(hashes[8], "evictable.bin"),
+                file_of(hashes[9], "held-but-unneeded.bin"),
+            ]
+        };
+        let mut ages = vec![4; 10];
+        ages[6] = 0;
+        let (_data, store, hashes) = store_of(ops, &ages).await;
+        let blobs = store.blobs();
+        blobs.acknowledge(FAMILY, hashes[1..].to_vec()).await.expect("acknowledged");
+        blobs.defer_upload(hashes[2], &FAMILY.to_string()).await.expect("defers");
+        blobs.hold_upload(hashes[3], &FAMILY.to_string()).await.expect("holds");
+        blobs.hold_upload(hashes[9], &FAMILY.to_string()).await.expect("holds");
+        blobs.note_refused(hashes[4], "too large").await.expect("notes");
+        // Also named by a family no server keeps.
+        let other = silt_types::FamilyId(0x77);
+        let record = ThreadRecord { id: ThreadId(0x77), family: other, ..store.threads().await.expect("threads")[0].clone() };
+        store.create_thread(&record).await.expect("thread");
+        let family = Family::new();
+        let delta =
+            family.delta(ActorId(3), record.id, Author::User, 5, family.thread_head(record.id), file_of(hashes[7], "copy.bin"));
+        store.append_deltas(other, &[delta]).await.expect("appends");
+
+        let weighing = || {
+            let mut weighing = evicting(0);
+            weighing.keep.insert(hashes[5]);
+            weighing.droppable.insert(hashes[9], FAMILY);
+            weighing
+        };
+        let kinds = kept_kinds(&store, weighing(), |family| *family != other).await.expect("counts");
+        let size = SIZE as u64;
+        let part = |kind, files: u64| KeptPart { kind, bytes: files * size, files: files as usize };
+        assert_eq!(
+            kinds.parts,
+            vec![
+                part(KeptKind::Held, 1),
+                part(KeptKind::Refused, 1),
+                part(KeptKind::Pending, 2),
+                part(KeptKind::Local, 1),
+                part(KeptKind::Always, 1),
+                part(KeptKind::Recent, 2),
+                part(KeptKind::Server, 2),
+            ]
+        );
+        assert_eq!(kinds.held, vec![(hashes[3], size)]);
+        assert_eq!(evict_blobs(&store, weighing()).await.expect("evicts").blobs, 2, "what's on a server is what can go");
+    }
+
+    #[tokio::test]
     async fn a_held_version_no_current_file_names_goes_with_its_note() {
         let (_data, store, hashes) = store_of(|hashes| vec![file_of(hashes[0], "model.bin")], &[4]).await;
         let blobs = store.blobs();
@@ -958,6 +1233,7 @@ mod tests {
         sweep_blobs(&store, HashSet::new(), SystemTime::now() - BLOB_GRACE).await.expect("sweeps");
         assert!(blobs.is_held(hash) && blobs.is_adopted(hash), "the only copy stays held, by its working file");
         assert_eq!(blobs.adopted(hash).expect("rows").len(), 1);
+        assert_eq!(blobs.adopted_totals().expect("totals"), (1, 1 << 20));
     }
 
     #[tokio::test]
