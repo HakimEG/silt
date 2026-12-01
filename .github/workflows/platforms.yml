@@ -39,7 +39,7 @@ env:
   SILT_SKIP_WEB_BUILD: "1"
   # Most arm64 jobs that get a runner at all get it within 10 minutes; the
   # ones that don't are dropped by GitHub after about 25.
-  ARM64_WAIT_MINUTES: 0
+  ARM64_WAIT_MINUTES: 10
 
 jobs:
   check:
