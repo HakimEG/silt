@@ -49,7 +49,8 @@ test("the ring fills with the fullest limit and opens on each limit's use", asyn
   expect(screen.getByText('Plan usage limits · Max')).toBeInTheDocument()
   expect(screen.getByRole('meter', { name: '5-hour limit' })).toHaveAttribute('aria-valuenow', '32')
   expect(screen.getByRole('meter', { name: 'Weekly · all models' })).toHaveAttribute('aria-valuenow', '6')
-  expect(screen.getByText(/Resets at .* 32%/)).toBeInTheDocument()
+  expect(screen.getByText(/Resets at .* · 32%/)).toBeInTheDocument()
+  expect(screen.getByText('6%')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'See all →' })).toHaveAttribute('href', 'https://claude.ai/settings/usage')
 })
 
@@ -87,4 +88,73 @@ test('antigravity asks for plan usage and shows its quota buckets', async () => 
   expect(screen.getByText('Plan usage limits · Google AI Pro')).toBeInTheDocument()
   expect(screen.getByRole('meter', { name: 'Gemini · 5-hour' })).toHaveAttribute('aria-valuenow', '10')
   expect(screen.getByRole('meter', { name: 'Gemini · Weekly' })).toHaveAttribute('aria-valuenow', '20')
+})
+
+test('the refresh icon asks the daemon anew, spins while pending, and updates the limits', async () => {
+  let resolveRefresh: ((value: AgentUsage) => void) | undefined
+  const usage = vi
+    .spyOn(api, 'usage')
+    .mockResolvedValueOnce({ ...MAX, read_ms: MORNING - 120_000 })
+    .mockImplementationOnce(
+      () =>
+        new Promise<AgentUsage>((resolve) => {
+          resolveRefresh = resolve
+        }),
+    )
+  shown('claude-acp', 'abc')
+  const ring = await screen.findByRole('button', { name: 'plan usage: 32% of the fullest limit used' })
+  fireEvent.click(ring)
+
+  const refresh = screen.getByRole('button', { name: 'Refresh plan usage' })
+  expect(refresh).toHaveAttribute('title', 'Refresh plan usage · updated 2m ago')
+  fireEvent.click(refresh)
+
+  await vi.waitFor(() => expect(usage).toHaveBeenCalledWith('claude-acp', 'abc', { refresh: true }))
+  expect(refresh).toBeDisabled()
+  expect(refresh).toHaveAttribute('aria-busy', 'true')
+  expect(refresh.querySelector('svg')).toHaveClass('animate-spin')
+  // Existing bars remain visible while refreshing.
+  expect(screen.getByRole('meter', { name: '5-hour limit' })).toHaveAttribute('aria-valuenow', '32')
+
+  resolveRefresh?.({
+    ...MAX,
+    limits: [
+      { name: '5-hour limit', used_percent: 48, resets_at_ms: MORNING + 3_600_000 },
+      { name: 'Weekly · all models', used_percent: 9, resets_at_ms: null },
+    ],
+    read_ms: MORNING,
+  })
+
+  await vi.waitFor(() => expect(refresh).toBeEnabled())
+  expect(refresh).not.toHaveAttribute('aria-busy')
+  expect(refresh).toHaveAttribute('title', 'Refresh plan usage · updated just now')
+  expect(screen.getByRole('meter', { name: '5-hour limit' })).toHaveAttribute('aria-valuenow', '48')
+  expect(screen.getByRole('meter', { name: 'Weekly · all models' })).toHaveAttribute('aria-valuenow', '9')
+  expect(screen.getByRole('button', { name: 'plan usage: 48% of the fullest limit used' })).toBeInTheDocument()
+})
+
+test('a failed refresh keeps the shown limits and reports why', async () => {
+  vi.spyOn(api, 'usage')
+    .mockResolvedValueOnce(MAX)
+    .mockRejectedValueOnce(new Error("Couldn't reach the daemon"))
+    .mockResolvedValueOnce({ ...MAX, limits: [], unavailable: 'plan usage is off in Settings › Network' })
+    .mockResolvedValueOnce({ ...MAX, recorded: true })
+
+  shown('claude-acp', 'abc')
+  const ring = await screen.findByRole('button', { name: 'plan usage: 32% of the fullest limit used' })
+  fireEvent.click(ring)
+
+  const refresh = screen.getByRole('button', { name: 'Refresh plan usage' })
+  fireEvent.click(refresh)
+  expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't reach the daemon")
+  expect(screen.getByRole('meter', { name: '5-hour limit' })).toHaveAttribute('aria-valuenow', '32')
+  expect(refresh).toBeEnabled()
+
+  fireEvent.click(refresh)
+  expect(await screen.findByRole('alert')).toHaveTextContent('plan usage is off in Settings › Network')
+  expect(screen.getByRole('meter', { name: '5-hour limit' })).toHaveAttribute('aria-valuenow', '32')
+
+  fireEvent.click(refresh)
+  expect(await screen.findByText('As Claude Code last recorded it; asking again failed.')).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).toBeNull()
 })
