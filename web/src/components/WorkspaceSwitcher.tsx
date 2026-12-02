@@ -119,7 +119,7 @@ function useWorkspaces(): {
       choices: [
         {
           name: 'Everything',
-          sub: 'every server and this machine',
+          sub: servers.length > 0 ? 'every server and this machine' : 'this machine',
           brief: servers.length > 0 ? 'every server and this machine' : 'this machine',
           long: 'everything',
           workspace: { kind: 'all' },

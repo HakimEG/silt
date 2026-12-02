@@ -198,17 +198,19 @@ export function ShareDialog({ thread }: { thread: ThreadSummary }) {
       },
     )
   }
-  const unshareable = thread.local_only
-    ? 'This thread stays on this machine only. To share it, choose a server for its project on the Projects page.'
-    : status.data && !status.data.server
+  const unshareable =
+    status.data && !status.data.server
       ? 'Sharing needs a server; sign in with `silt auth login`.'
-      : null
+      : thread.local_only
+        ? 'This thread stays on this machine only. To share it, choose a server for its project on the Projects page.'
+        : null
   return (
     <>
       <Button
         icon="link"
         onClick={() => setOpen(true)}
         aria-label="Share"
+        className="disabled:opacity-50"
         disabled={!hosted() && unshareable !== null}
         title={hosted() ? undefined : (unshareable ?? undefined)}
       >
