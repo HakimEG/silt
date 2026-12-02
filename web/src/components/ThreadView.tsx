@@ -118,7 +118,7 @@ import {
   useGroupingChoice,
 } from '../detail'
 import { draftOf, keepDraft, threadDraft, useDraft } from '../drafts'
-import { SeasonalLights } from './Seasonal'
+import { SeasonalLights, ThreadSnow } from './Seasonal'
 
 // The panel's viewer and list load only once there is an artifact to show.
 // Drawn again only when what it shows changes: beside the conversation, every key typed and every word streamed
@@ -2553,6 +2553,14 @@ function ThreadBody({
                               )}
                             </div>
                             <div className="sticky bottom-0 z-10 mt-auto bg-bg pt-1 pb-3 before:pointer-events-none before:absolute before:inset-x-0 before:-top-6 before:h-6 before:bg-gradient-to-t before:from-bg before:to-transparent md:pb-5">
+                              <ThreadSnow
+                                quiet={
+                                  agent?.state !== 'working' &&
+                                  agent?.state !== 'starting' &&
+                                  pending.text === '' &&
+                                  waitingPrompts.length === 0
+                                }
+                              />
                               <div className="mb-2 flex flex-col gap-2 empty:hidden">
                                 <RunningStrip labels={taskLabels} />
                                 <AskStrip thread={thread} />

@@ -1,7 +1,7 @@
 // The desktop app's seasonal touches (ADR 0133): which season it is, when
 // they show, and whether anything in them may move.
 
-import { useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { SeasonalSettings } from './api'
 import { inDesktop } from './desktop'
 import { useNow } from './now'
@@ -82,4 +82,42 @@ function hearMotion(changed: () => void) {
 /** Less motion, as Settings › Text and layout or the system asks (ADR 0107). */
 export function useMotionReduced(): boolean {
   return useSyncExternalStore(hearMotion, motionReduced)
+}
+
+const INPUT = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'] as const
+
+/**
+ * Whether the person has left Silt alone for `ms`: no pointer, keys or
+ * scrolling, however long the window was hidden. Any input brings them back.
+ */
+export function useAway(ms: number): boolean {
+  const [away, setAway] = useState(false)
+  useEffect(() => {
+    let last = Date.now()
+    let gone = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // The timer isn't set again on every input, as a moving pointer sends many: when it fires, it waits out what's left.
+    const wait = (left: number) => {
+      timer = setTimeout(() => {
+        const since = Date.now() - last
+        if (since < ms) return wait(ms - since)
+        gone = true
+        setAway(true)
+      }, left)
+    }
+    const input = () => {
+      last = Date.now()
+      if (!gone) return
+      gone = false
+      setAway(false)
+      wait(ms)
+    }
+    wait(ms)
+    for (const kind of INPUT) window.addEventListener(kind, input, { capture: true, passive: true })
+    return () => {
+      clearTimeout(timer)
+      for (const kind of INPUT) window.removeEventListener(kind, input, { capture: true })
+    }
+  }, [ms])
+  return away
 }
