@@ -449,8 +449,8 @@ fn optional_text(field: &silt_acp::QuestionField) -> bool {
 }
 
 /// An answer in the person's own words, as Claude Code words a result.
-/// Cancels the agent's turn to say `said` once it ends, after what earlier
-/// steers left to say.
+/// Interrupts the agent's turn to say `said` once it ends, after what earlier
+/// steers left to say. What it left running in the background goes on.
 fn cancel_to_say(run: &mut AcpRun, said: String, files: Given) {
     run.steering = Some(match run.steering.take() {
         Some((before, mut given)) => {
@@ -460,7 +460,7 @@ fn cancel_to_say(run: &mut AcpRun, said: String, files: Given) {
         }
         None => (said, files),
     });
-    send(run, Command::Cancel);
+    send(run, Command::Interrupt);
 }
 
 fn own_answer(question: &Question, text: &str) -> String {
@@ -1356,8 +1356,10 @@ impl Core {
             run.asking.retain(|asked| asked.id != *id);
             run.auto.unchecked.remove(id);
         }
-        if command == Command::Cancel {
-            run.stopped = true;
+        if matches!(command, Command::Cancel | Command::Interrupt) {
+            // An interrupt is to get a steer in sooner: what the agent left
+            // running may still set it going again.
+            run.stopped = command == Command::Cancel;
             // A steer the agent hasn't taken in yet goes once the turn ends,
             // rather than with it: stopping the turn is how it's sent now.
             let waiting = std::mem::take(&mut run.waiting_steers);

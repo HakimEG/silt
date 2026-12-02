@@ -77,7 +77,7 @@ Commands stand on their own, as `$ command` with the last lines of their output,
 
 **Prompting.** ⏎ sends and ⇧⏎ starts a new line. There's no send arrow, except on a touch screen, where ⏎ starts a new line and the arrow sends.
 - **Send** prompts the agent now.
-- While it works, ⏎ **steers** an agent that can take a prompt mid-turn (Claude, Codex, OpenCode): it hears your prompt once the step it's on ends, such as the command it's running, and goes on in the same turn. Your prompt shows dashed where it will land until the agent takes it in; **Send now** beside it stops the turn and sends it at once. **Queue** (⌘⏎, Ctrl+⏎) holds it for when the turn ends instead. If the agent refuses a steer, it waits in the queue.
+- While it works, ⏎ **steers** an agent that can take a prompt mid-turn (Claude, Codex, OpenCode): it hears your prompt once the step it's on ends, such as the command it's running, and goes on in the same turn. Your prompt shows dashed where it will land until the agent takes it in; **Send now** beside it stops the turn and sends it at once; subagents and commands the agent left running in the background keep running. **Queue** (⌘⏎, Ctrl+⏎) holds it for when the turn ends instead. If the agent refuses a steer, it waits in the queue.
 - For any other agent, ⏎ **queues** your prompt until the agent is ready, and **Steer now** (⌘⏎, Ctrl+⏎) cancels its turn, which ends what it was running, and sends your prompt next. Queued prompts can be edited, reordered and removed until they're sent.
 - **Stop the turn** (Esc, or the square beside the microphone), or **Stop agent** at the bottom of the agent's menu, its logo under the composer.
 

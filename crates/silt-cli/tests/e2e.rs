@@ -3546,6 +3546,27 @@ fn a_cancel_while_a_steer_waits_sends_it_once_the_turn_ends() {
     assert!(!said.iter().any(|(_, text)| text.contains("Heard")), "{said:?}");
 }
 
+/// Send now on a waiting steer stops the turn to send it, and leaves the
+/// subagent the agent runs in the background running; stopping the agent
+/// still stops it (ADR 0163).
+#[test]
+fn send_now_leaves_a_background_subagent_running() {
+    let env = Env::new();
+    let api = Api::open(&env);
+    let thread = start_steerable(&env, &api, "v2", "queueing", "Long build Aside");
+    steer_while_the_command_runs(&api, &thread, "stop and use the release profile");
+    api.ok("POST", &format!("/api/threads/{thread}/agent/interrupt"), None);
+    let entries = settled_history(&api, &thread, "Done: stop and use the release profile");
+    let said = said(&entries);
+    let users: Vec<&str> = said.iter().filter(|(kind, _)| *kind == "user").map(|(_, text)| *text).collect();
+    assert_eq!(users, ["Long build Aside", "stop and use the release profile"], "sent once: {said:?}");
+    assert_eq!(listed_background(&api, &thread), 1, "the subagent still runs");
+    assert_eq!(task_news(&api, &thread, "aside-1"), ["running"]);
+    api.ok("POST", &format!("/api/threads/{thread}/agent/cancel"), None);
+    assert!(eventually(|| listed_background(&api, &thread) == 0), "the subagent stopped with the agent");
+    assert_eq!(task_news(&api, &thread, "aside-1"), ["running", "stopped"]);
+}
+
 /// A steer that finds no turn running, as one sent as the turn ends, comes
 /// back to Silt (`promptRequired`): the command runs to its end and the
 /// steer is the next prompt, as the person wrote it.
