@@ -4,6 +4,7 @@ import { api, type ThreadSummary } from '../api'
 import { useNow } from '../now'
 import { keys, message } from '../query'
 import { Button, Dialog, Input, Select, cx, toast } from '../ui'
+import { hosted } from '../served'
 import { Mock } from './Mock'
 
 /**
@@ -167,7 +168,7 @@ function Who({
 /** Who sees the thread and who may write into it (ADR 0013, ADR 0014). */
 export function ShareDialog({ thread }: { thread: ThreadSummary }) {
   const [open, setOpen] = useState(false)
-  const status = useQuery({ queryKey: keys.status, queryFn: api.status, enabled: open })
+  const status = useQuery({ queryKey: keys.status, queryFn: api.status, enabled: !hosted() })
   const queries = useQueryClient()
   const [team, setTeam] = useState('')
   const [user, setUser] = useState('')
@@ -197,9 +198,20 @@ export function ShareDialog({ thread }: { thread: ThreadSummary }) {
       },
     )
   }
+  const unshareable = thread.local_only
+    ? 'This thread stays on this machine only. To share it, choose a server for its project on the Projects page.'
+    : status.data && !status.data.server
+      ? 'Sharing needs a server; sign in with `silt auth login`.'
+      : null
   return (
     <>
-      <Button icon="link" onClick={() => setOpen(true)} aria-label="Share">
+      <Button
+        icon="link"
+        onClick={() => setOpen(true)}
+        aria-label="Share"
+        disabled={!hosted() && unshareable !== null}
+        title={hosted() ? undefined : (unshareable ?? undefined)}
+      >
         <span className="max-md:sr-only @max-xl/head:sr-only">Share</span>
       </Button>
       <Dialog open={open} onClose={() => setOpen(false)} title={thread.title ? `Share “${thread.title}”` : 'Share this thread'}>

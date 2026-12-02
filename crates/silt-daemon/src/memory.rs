@@ -568,7 +568,11 @@ pub(crate) async fn kept_kinds(
     let acknowledged = blobs.acknowledged().await?;
     let kind = |file: &silt_store::KeptFile| {
         let hash = file.hash;
-        if held.contains(&hash) {
+        // Held back with no server to hand it off to, it's only here as all
+        // of its thread is.
+        if held.contains(&hash)
+            && naming.get(&hash).is_none_or(|naming| naming.families.iter().any(|family| servered(family)))
+        {
             return KeptKind::Held;
         }
         if refused.contains(&hash) {
@@ -1189,6 +1193,19 @@ mod tests {
         );
         assert_eq!(kinds.held, vec![(hashes[3], size)]);
         assert_eq!(evict_blobs(&store, weighing()).await.expect("evicts").blobs, 2, "what's on a server is what can go");
+    }
+
+    #[tokio::test]
+    async fn a_held_file_with_no_server_to_hand_it_off_to_is_local() {
+        use crate::protocol::{KeptKind, KeptPart};
+        let (_data, store, hashes) = store_of(|hashes| vec![file_of(hashes[0], "model.bin")], &[4]).await;
+        store.blobs().hold_upload(hashes[0], &FAMILY.to_string()).await.expect("holds");
+        let size = SIZE as u64;
+        let kinds = kept_kinds(&store, evicting(0), |_| false).await.expect("counts");
+        assert_eq!(kinds.parts, vec![KeptPart { kind: KeptKind::Local, bytes: size, files: 1 }]);
+        assert!(kinds.held.is_empty(), "nothing to hand off");
+        let kinds = kept_kinds(&store, evicting(0), |_| true).await.expect("counts");
+        assert_eq!(kinds.held, vec![(hashes[0], size)], "a server makes it one to hand off");
     }
 
     #[tokio::test]

@@ -116,20 +116,46 @@ fn a_thread_continues_on_another_machine() {
     assert!(!desk.stdout(&["show", &thread]).contains(token));
 }
 
-#[test]
-fn a_large_file_waits_for_handoff_and_reaches_the_other_machine_once_it_arrives() {
-    // Not text, and larger than the 8 MiB a blob goes whole up to; zstd
-    // can't make it smaller, so it's kept raw.
+/// Not text, and larger than the 8 MiB a blob goes whole up to; zstd can't
+/// make it smaller, so it's kept raw.
+fn incompressible() -> Vec<u8> {
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
-    let large: Vec<u8> = (0..9 * 1024 * 1024 + 7u32)
+    (0..9 * 1024 * 1024 + 7u32)
         .map(|_| {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
             (state >> 32) as u8
         })
-        .collect();
-    large_file_reaches_the_other_machine(&large, false);
+        .collect()
+}
+
+#[test]
+fn a_large_file_waits_for_handoff_and_reaches_the_other_machine_once_it_arrives() {
+    large_file_reaches_the_other_machine(&incompressible(), false);
+}
+
+#[test]
+fn a_large_file_on_a_machine_with_no_server_waits_for_no_handoff() {
+    let root = common::temp_root("silt-sync");
+    let laptop = Machine::without_server(root.path(), "laptop", &origin(root.path()));
+    let large = incompressible();
+    fs::write(laptop.repo.join("assets.bin"), &large).expect("write");
+    laptop.silt(&["claude"]);
+    let thread = thread_of(&laptop);
+    let hash = blake3::hash(&large).to_hex().to_string();
+    if !silt_os::clones_between(&laptop.repo, &laptop.silt_home) {
+        assert!(laptop.silt_home.join("blobs/.held").join(&hash).is_file(), "adopted, it's held back as on any machine");
+    }
+
+    let view = laptop.web("GET", &format!("/api/threads/{thread}/handoff"), None);
+    assert_eq!(view["only_on"], serde_json::json!([]), "with no server there's nothing to hand off: {view}");
+    let kept = laptop.web("GET", "/api/storage/kept", None);
+    assert_eq!(kept["held"], serde_json::json!([]), "{kept}");
+    assert!(
+        kept["parts"].as_array().expect("parts").iter().all(|part| part["kind"] != "held"),
+        "nothing is held for Hand off: {kept}"
+    );
 }
 
 #[test]
