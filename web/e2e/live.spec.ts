@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AxeBuilder from '@axe-core/playwright'
 import { type Page, expect, test } from '@playwright/test'
-import { chip, pick, pickModel, runFixture, stopAgent, teardown } from './fixture'
+import { chip, compare, pick, pickModel, runFixture, stopAgent, teardown } from './fixture'
 
 const SILT = join(import.meta.dirname, '..', '..', 'target', 'debug', 'silt')
 
@@ -1330,7 +1330,7 @@ test("a review of the agent's changes goes back to it as one prompt", async ({ p
   await expect(page.getByText('Done: Rewrite main')).toBeVisible()
 
   const changes = page.getByRole('region', { name: 'changes' })
-  await page.getByLabel('compare').selectOption({ label: 'Last turn' })
+  await compare(page, 'Last turn')
   await expect(changes.getByTestId('diff')).toContainText('+ fn acp() {}')
   // Comments on a deleted line and on an added one wait in the review.
   await changes
@@ -1363,12 +1363,12 @@ test("a review of the agent's changes goes back to it as one prompt", async ({ p
   ).toBeVisible()
 
   // Both are comments now, sent; the deleted line's shows beside it against the thread's start.
-  await page.getByLabel('compare').selectOption({ label: 'This thread' })
+  await compare(page, 'This thread')
   await expect(changes.getByText('alice: keep this one')).toBeVisible()
   await expect(changes.getByText('alice: give it a better name')).toBeVisible()
   await expect(changes.getByText('Sent', { exact: true })).toHaveCount(2)
 
-  await page.getByLabel('compare').selectOption({ label: 'Against main' })
+  await compare(page, 'Against main')
   await expect(changes.getByTestId('diff')).toContainText('+ fn acp() {}')
 })
 
