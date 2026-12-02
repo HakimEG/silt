@@ -570,9 +570,7 @@ pub(crate) async fn kept_kinds(
         let hash = file.hash;
         // Held back with no server to hand it off to, it's only here as all
         // of its thread is.
-        if held.contains(&hash)
-            && naming.get(&hash).is_none_or(|naming| naming.families.iter().any(|family| servered(family)))
-        {
+        if held.contains(&hash) && naming.get(&hash).is_none_or(|naming| naming.families.iter().any(&servered)) {
             return KeptKind::Held;
         }
         if refused.contains(&hash) {
