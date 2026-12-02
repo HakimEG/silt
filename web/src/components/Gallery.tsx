@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useMemo, useState } from 'react'
 import { api, blobUrl, short, type ArtifactListed } from '../api'
-import { thumbSrc } from '../mediaInfo'
+import { formatOf, sizeOf, thumbSrc } from '../mediaInfo'
 import { artifactPath, kindLabel, listingMatches } from '../artifacts'
 import { useTopic } from '../bus'
 import { useNow } from '../now'
@@ -133,8 +133,8 @@ export function Gallery() {
 }
 
 /**
- * A version's thumbnail where one has been drawn, else its kind's icon; an image shows its smallest preview, and a
- * video its first frame (ADR 0121).
+ * A version's thumbnail where one has been drawn, else its kind's icon; an image shows its smallest preview, a video
+ * its first frame (ADR 0121), and a sound its format and size, as decoding every sound to draw it would cost too much.
  */
 function Thumbnail({ row }: { row: ArtifactListed }) {
   const { artifact } = row
@@ -150,6 +150,15 @@ function Thumbnail({ row }: { row: ArtifactListed }) {
     retry: false,
   })
   const box = 'flex h-24 items-center justify-center overflow-hidden rounded-sm bg-surface-1 text-fg-2'
+  if (artifact.kind === 'audio')
+    return (
+      <span className={cx(box, 'flex-col gap-1.5')} data-testid="gallery-thumbnail">
+        <KindIcon kind="audio" className="h-7 w-7" />
+        <span className="font-mono text-2xs">
+          {formatOf(artifact.media_type)} · {sizeOf(artifact.size)}
+        </span>
+      </span>
+    )
   if (artifact.kind === 'video')
     return (
       <span className={box}>
