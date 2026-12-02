@@ -1,6 +1,6 @@
 [package]
 name = "silt-media"
-description = "What an image or a video is, from its first bytes, and images' previews"
+description = "What an image, a video or a sound is, from its first bytes, and images' previews"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

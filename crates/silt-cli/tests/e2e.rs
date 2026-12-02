@@ -1995,6 +1995,65 @@ fn an_agent_the_web_ui_runs_shows_an_image_and_versions_an_artifact() {
     assert!(artifact_text(&api, &fork, &inherited[0]).starts_with("<h1>Rescan benchmark</h1>"));
 }
 
+/// An agent shows the person a sound with `silt_show` (#499): it's kept as
+/// an artifact of kind audio, served by range as the player reads it, and
+/// may be an artifact of its own. A file that isn't one Silt shows is
+/// refused with the formats it takes.
+#[test]
+fn an_agent_shows_a_sound_and_a_file_it_cant_show_is_refused() {
+    let env = Env::new();
+    let api = Api::open(&env);
+    let fake = env.fake.with_file_name(format!("silt-fake-agent{}", std::env::consts::EXE_SUFFIX));
+    let agents = serde_json::json!([{"id": "v1", "name": "Fake v1", "command": fake}]);
+    fs::write(env.silt_home.join("agents.json"), agents.to_string()).expect("write agents.json");
+    let started = api.ok(
+        "POST",
+        "/api/agents/start",
+        Some(serde_json::json!({"clone": env.repo, "agent": "v1", "prompt": "Show me the sound"})),
+    );
+    let thread = started.as_str().map(str::to_owned).unwrap_or_else(|| started["thread"].as_str().expect("thread").to_owned());
+    let said = settled_history(&api, &thread, "Done: Show me the sound");
+    let shown = artifacts_of(&api, &thread);
+    assert_eq!(shown.len(), 1, "{said:?}");
+    assert_eq!(
+        (&shown[0]["kind"], &shown[0]["media_type"], &shown[0]["inline"], &shown[0]["caption"]),
+        (&"audio".into(), &"audio/mpeg".into(), &true.into(), &"Welcome message, voice Aria".into())
+    );
+    let mp3 = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../silt-fake-agent/fixtures/welcome.mp3")).expect("the clip");
+    assert_eq!(shown[0]["size"], mp3.len());
+
+    let blob = shown[0]["blob"].as_str().expect("blob");
+    let output = Command::new("curl")
+        .args(["-s", "-D", "-", "-H", "Range: bytes=0-15"])
+        .arg(format!("{}/api/threads/{thread}/blobs/{blob}", api.base.trim_end_matches('/')))
+        .args(["-H", &format!("Authorization: Bearer {}", api.token)])
+        .output()
+        .expect("curl runs");
+    let served = String::from_utf8_lossy(&output.stdout).into_owned();
+    let head = served.split_once("\r\n\r\n").map_or(served.as_str(), |(head, _)| head).to_ascii_lowercase();
+    assert!(head.contains(" 206 ") && head.contains("content-type: audio/mpeg"), "read by range: {head}");
+    let (whole, _) = api.call("GET", &format!("/api/threads/{thread}/artifacts/{blob}"), None);
+    assert!(!whole, "a sound isn't read whole");
+
+    let prompt = |text: &str| {
+        api.ok("POST", &format!("/api/threads/{thread}/agent/prompt"), Some(serde_json::json!({"text": text})));
+        settled_history(&api, &thread, &format!("Done: {text}"))
+    };
+    prompt("Artifact audio");
+    let all = artifacts_of(&api, &thread);
+    assert_eq!(
+        (&all[1]["kind"], &all[1]["inline"], &all[1]["title"]),
+        (&"audio".into(), &false.into(), &"Welcome message".into())
+    );
+
+    let said = prompt("Show me the tape");
+    assert_eq!(artifacts_of(&api, &thread).len(), 2, "nothing more is shown");
+    assert!(
+        said.iter().any(|(_, text)| text.contains("or a sound (MP3, WAV, Ogg (Vorbis or Opus), FLAC, M4A, AAC or WebM)")),
+        "the refusal names what it takes: {said:?}"
+    );
+}
+
 /// A page saves itself as the next version for the person, refused over a
 /// version that's no longer the latest; it learns who views it; and it asks
 /// this machine's Claude Code a question, with no tools (ADR 0072).
