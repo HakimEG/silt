@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { allThreads, fixture, silt } from './fixture'
+import { allThreads, compare, fixture, silt } from './fixture'
 
 test('the prompt box undoes deleted text and restores its selection', async ({ page }) => {
   await page.goto(fixture().url)
@@ -128,7 +128,7 @@ test('shows a thread with compaction, turn diffs and comments', async ({ page })
   await expect(page.getByTestId('diff').first()).toContainText('+ fn farewell() {}')
   // The changes are open beside the conversation (ADR 0044).
   const changes = page.getByRole('region', { name: 'changes' })
-  await page.getByLabel('compare').selectOption({ label: 'Other…' })
+  await compare(page, 'Other…')
   await page.getByLabel('diff base').selectOption('last-commit')
   await expect(changes.getByTestId('diff')).toContainText('+ fn farewell() {}')
   // Hiding git's changes leaves them out of the Changes tab's counts too, whatever the panel compares.
@@ -145,7 +145,7 @@ test('shows a thread with compaction, turn diffs and comments', async ({ page })
   await page.getByRole('button', { name: 'Comment', exact: true }).click()
   await expect(page.getByText(/: clear prompt/)).toBeVisible()
 
-  await page.getByLabel('compare').selectOption({ label: 'This thread' })
+  await compare(page, 'This thread')
   await changes.getByRole('button', { name: 'comment on src/main.rs line 2' }).click()
   await page.getByLabel('code comment').fill('needs a doc comment')
   await page.getByRole('button', { name: 'Add single comment' }).click()
@@ -188,7 +188,7 @@ test("the palette finds threads and runs the page's actions, which keys run too"
   await page.keyboard.press('ControlOrMeta+k')
   await palette.getByLabel('command').fill('against main')
   await page.keyboard.press('Enter')
-  await expect(page.getByLabel('compare')).toHaveValue('main')
+  await expect(page.getByTestId('diff-compared')).toHaveText(/^Against main/)
 
   await page.keyboard.press('n')
   await expect(page).toHaveURL(/:\d+\/(\?.*)?$/)

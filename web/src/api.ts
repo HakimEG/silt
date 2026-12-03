@@ -731,6 +731,8 @@ export const api = {
   setSetting: (id: string, setting: string, value: string) =>
     request<string>('POST', `${thread(id)}/agent/setting`, { id: setting, value }),
   cancelTurn: (id: string) => request<string>('POST', `${thread(id)}/agent/cancel`),
+  /** Stops the turn only: what the agent left running in the background goes on. */
+  interruptTurn: (id: string) => request<string>('POST', `${thread(id)}/agent/interrupt`),
   /** Ends a command the agent left running in the background, by the call that started it. */
   stopTask: (id: string, call: string) => request<string>('POST', `${thread(id)}/agent/tasks/${encodeURIComponent(call)}/stop`),
   answer: (id: string, permission: number, option: string | null) =>

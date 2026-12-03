@@ -1373,8 +1373,9 @@ ended_ms: number | null, };
 
 export type HandoffView = { 
 /**
- * The answering machine's own held-back files first, then each other
- * machine's.
+ * The answering machine's own held-back files first, when it's a
+ * machine whose thread has a server to hand them off to, then each
+ * other machine's.
  */
 only_on: Array<OnlyOn>, run: HandoffRun | null, };
 

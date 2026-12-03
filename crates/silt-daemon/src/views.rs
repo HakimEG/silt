@@ -543,7 +543,7 @@ impl Core {
             }
             FileView::Blob(hash) => {
                 not_kept = self.not_kept_file([Some(hash)]);
-                // An image or a video plays on the page, by its blob (ADR 0121).
+                // An image, a video or a sound plays on the page, by its blob (ADR 0121).
                 media = not_kept.is_none().then(|| self.file_media(hash, &query.path)).flatten();
                 if media.is_some() {
                     self.shows_file(thread, hash);
@@ -618,7 +618,7 @@ impl Core {
         has_checkout && source(&then).is_some_and(|then| Some(then) == source(&now))
     }
 
-    /// What a binary file is when it's an image or a video: by its first
+    /// What a binary file is when it's an image, a video or a sound: by its first
     /// bytes when it's here, else by its name, as the server has it.
     fn file_media(&self, hash: silt_types::BlobHash, path: &str) -> Option<silt_proto::view::FileMedia> {
         let (media_type, size) = match self.store.blobs().open(hash) {
@@ -1370,7 +1370,7 @@ pub(crate) fn prompt_marks(family: &Family, thread: ThreadId) -> Vec<Frontier> {
         .collect()
 }
 
-/// An image's or a video's media type by its file's extension.
+/// An image's, a video's or a sound's media type by its file's extension.
 fn media_type_by_name(path: &str) -> Option<&'static str> {
     let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match extension.as_str() {
@@ -1382,6 +1382,14 @@ fn media_type_by_name(path: &str) -> Option<&'static str> {
         "mov" => "video/quicktime",
         "webm" => "video/webm",
         "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "weba" => "audio/webm",
+        "mka" => "audio/x-matroska",
         _ => return None,
     })
 }

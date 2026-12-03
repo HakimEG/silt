@@ -2,12 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams, useRouterState } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { api, blobUrl, short, type FileMedia as Shown, type NotKeptFile, type UnrecordedFile, type WaitingFile } from '../api'
-import { formatOf, isVideo, sizeOf, VIEWER_EDGE } from '../mediaInfo'
+import { formatOf, isAudio, isVideo, sizeOf, VIEWER_EDGE } from '../mediaInfo'
 import { appHref, filePath, type LineRange, linesHash, parseLines } from '../permalink'
 import { keys, message } from '../query'
 import { hosted } from '../served'
 import { Button, Icon, toast } from '../ui'
 import { CopyLink } from './CopyLink'
+import { AudioPlayer } from './Audio'
 import { VideoPlayer, ZoomableImage } from './Media'
 import { Page } from './Page'
 
@@ -112,7 +113,7 @@ export function FileRoute() {
   )
 }
 
-/** An image or a video in the repository, which plays or zooms where a binary file said only that (ADR 0121). */
+/** An image, a video or a sound in the repository, which plays or zooms where a binary file said only that (ADR 0121). */
 function FileMedia({ thread, path, media }: { thread: string; path: string; media: Shown }) {
   const name = path.split('/').pop() ?? path
   const original = blobUrl(thread, media.blob)
@@ -120,7 +121,15 @@ function FileMedia({ thread, path, media }: { thread: string; path: string; medi
   const large = media.size > 4 << 20
   return (
     <div className="mt-3 overflow-hidden rounded-md border border-line" data-testid="file-media">
-      {isVideo(media.media_type) ? (
+      {isAudio(media.media_type) ? (
+        <div className="bg-surface-1 px-6 py-8">
+          <AudioPlayer
+            media={{ kind: 'audio', title: name, src: original, mediaType: media.media_type, size: media.size }}
+            variant="panel"
+            framed={false}
+          />
+        </div>
+      ) : isVideo(media.media_type) ? (
         <VideoPlayer
           media={{ kind: 'video', title: name, src: original, mediaType: media.media_type }}
           variant="panel"

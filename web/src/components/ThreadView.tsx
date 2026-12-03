@@ -84,7 +84,7 @@ import {
 } from '../tasks'
 import { RunningStrip, TaskCard } from './Tasks'
 import { AskCard, AskStrip, AskedNote } from './Asks'
-import { askOfCall, askedIn, useAsks } from '../asks'
+import { askFor, askOfCall, askedIn, useAsks } from '../asks'
 import { Avatar, Button, Counts, Dot, Icon, Input, Kbd, KeyValue, Popover, Skeleton, Tabs, buttonClass, cx, toast } from '../ui'
 import { AgentDock, AgentTail, EscalationCard, PermissionCard, PlanCard, SignInCard } from './Agent'
 import { AccessPanel, Approvals } from './Sandbox'
@@ -372,15 +372,15 @@ function SendingPrompt({ item }: { item: Sending }) {
 }
 
 /** A steer on its way to the agent, where it will land, until the agent takes it in at its next step. Send now stops
- * the turn, and the steer goes as it ends (ADR 0138). */
+ * the turn, and the steer goes as it ends (ADR 0138); what the agent left in the background goes on (ADR 0163). */
 function WaitingSteer({ thread, text }: { thread: string; text: string }) {
   return (
     <div data-testid="steer-waiting" className="flex items-center justify-end gap-2" aria-busy="true">
       <Button
         variant="ghost"
         size="sm"
-        title="Stops the turn, and what it runs, to send this at once"
-        onClick={() => void api.cancelTurn(thread).catch((failure: unknown) => toast(message(failure), 'danger'))}
+        title="Stops the turn to send this at once. Subagents and commands in the background keep running."
+        onClick={() => void api.interruptTurn(thread).catch((failure: unknown) => toast(message(failure), 'danger'))}
       >
         Send now
       </Button>
@@ -1223,6 +1223,7 @@ const TranscriptRow = memo(function TranscriptRow({
 }: EntryProps & { row: Row; running?: boolean; last?: boolean; onUnfold?: () => void }) {
   const [summary, setSummary] = useState(false)
   const tasks = useContext(TasksContext)
+  const asks = useAsks()
   const grouping = useContext(TranscriptGrouping)
   const verbose = useContext(TranscriptDetail) === 'verbose'
   const thoughts = useContext(ThoughtsOpen)
@@ -1271,6 +1272,11 @@ const TranscriptRow = memo(function TranscriptRow({
   // A subagent or background command stays in sight while it runs; once done it folds with the rest of the work.
   const runs = (piece: Piece) => {
     if (piece.kind !== 'step' || !tasked(piece.step, tasks)) return false
+    // An ask's call answers at once, while the asked agent works on: it runs as long as the ask does (ADR 0120).
+    if (askOfCall(piece.step.call!)) {
+      const ask = askFor(asks, props.thread, piece.step.call!)
+      return ask ? ask.state === 'running' : !piece.step.result
+    }
     const id = piece.step.call?.tool?.id
     const task = id ? tasks.byCall.get(id) : undefined
     return task ? task.status === 'running' : !piece.step.result
@@ -2302,8 +2308,9 @@ function ThreadBody({
   // The review across the page, where there's room for it and a daemon to read the diff from.
   const openReview = () => void navigate({ to: '/t/$id/review', params: { id: thread } })
   const roomy = desktop && !hosted()
-  // Where the changes panel puts what it compares and how, so the inspector keeps one row of tabs.
-  const [diffControls, setDiffControls] = useState<HTMLElement | null>(null)
+  // Where the changes panel puts how it shows, in the tabs' row, and what it compares when not the whole thread, under it.
+  const [diffOptions, setDiffOptions] = useState<HTMLElement | null>(null)
+  const [diffCompared, setDiffCompared] = useState<HTMLElement | null>(null)
   const stickyInspectorBar = useStickyTop()
   const showChanges = () => {
     const phone = window.matchMedia('(max-width: 1023px)').matches
@@ -2386,6 +2393,14 @@ function ThreadBody({
                                               {totals && (totals.added > 0 || totals.removed > 0) && (
                                                 <Counts added={totals.added} removed={totals.removed} />
                                               )}
+                                              {files && files.length > 0 && (
+                                                <span
+                                                  className="font-mono text-2xs font-normal text-fg-2"
+                                                  title={`${files.length} ${files.length === 1 ? 'file' : 'files'}`}
+                                                >
+                                                  · {files.length}
+                                                </span>
+                                              )}
                                             </>
                                           ),
                                         },
@@ -2409,10 +2424,10 @@ function ThreadBody({
                                       value={tab}
                                       onChange={setTab}
                                     />
+                                    {tab === 'changes' && <span ref={setDiffOptions} className="ml-auto flex items-center" />}
                                     {tab === 'changes' && roomy && (
                                       <Button
                                         variant="ghost"
-                                        className="ml-auto"
                                         aria-label="Expand the review"
                                         onClick={openReview}
                                         title="The changes across the page, to review (⇧D)"
@@ -2421,13 +2436,11 @@ function ThreadBody({
                                       </Button>
                                     )}
                                   </div>
-                                  {/* What the diff shows and how, under the tabs, filled by the diff itself. */}
+                                  {/* What the diff compares, under the tabs, when it isn't the whole thread; filled by the diff. */}
                                   {tab === 'changes' && (
                                     <div
-                                      ref={setDiffControls}
-                                      role="toolbar"
-                                      aria-label="what the diff shows"
-                                      className="flex min-h-10 flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-1 text-xs text-fg-2"
+                                      ref={setDiffCompared}
+                                      className="flex min-h-10 flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-1 text-xs text-fg-2 empty:hidden"
                                     />
                                   )}
                                 </div>
@@ -2467,7 +2480,8 @@ function ThreadBody({
                                       agent={agent?.agent}
                                       working={busy}
                                       wide
-                                      controlsIn={diffControls}
+                                      optionsIn={diffOptions}
+                                      comparedIn={diffCompared}
                                     />
                                   </div>
                                 )}

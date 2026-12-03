@@ -32,13 +32,8 @@ export function FilesByStats({
     if (!next.delete(path)) next.add(path)
     setOpen(next)
   }
-  const total = stats.reduce((sum, stat) => sum + stat.size, 0)
   return (
     <div data-testid="diff-by-file" className="flex flex-col gap-2">
-      <p role="note" className="text-xs text-fg-2">
-        {stats.length.toLocaleString()} files, {bytes(total)} of changes: too much to read at once, so each file is read as it's
-        opened.
-      </p>
       <ul className="flex flex-col gap-1">
         {stats.slice(0, listed).map((stat) => (
           <li key={stat.path} className="overflow-clip rounded-md border border-line bg-elevated">

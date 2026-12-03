@@ -1,0 +1,1 @@
+- The Changes panel has one row above the diff: the Changes tab counts the files after the lines added and removed (`+12405 −0 · 561`), and what the diff compares is picked in its options, beside how it shows. Comparing anything but the whole thread says so in a bar under the tabs, as `Last turn +1 −0 · 1`. The note on a large diff being read file by file is gone.
