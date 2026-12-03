@@ -5,8 +5,9 @@
 //! stopped. A prompt saying `Later` makes it go on by itself once it
 //! stopped, as Claude does when a background task ends, and stop again.
 //! `Subagent` makes it run a subagent in a session of its own, as Claude's
-//! Agent tool does, and `Aside` one left running past the turn until it is
-//! cancelled; `Background` makes it leave a command running, which
+//! Agent tool does, and `Aside` one left running past the turn until its
+//! own session is cancelled, as a cancel of the parent's spares it, with a
+//! `Long` prompt too; `Background` makes it leave a command running, which
 //! ends after the turn and sets the agent going again, unless cancelled.
 //! `Keep` makes it leave a real process running in the background, `silt-fake-agent
 //! keep-running <cwd>`, whose end it reports, as Claude does, and goes on about.
@@ -110,19 +111,28 @@ fn say(connection: &ConnectionTo<Client>, session: &v2::SessionId, update: Value
     connection.send_notification(v2::UpdateSessionNotification::new(session.clone(), parse::<v2::SessionUpdate>(update)?))
 }
 
+/// The session of the subagent an `Aside` prompt leaves running.
+const ASIDE: &str = "fake-child-2";
+
 pub async fn main() -> Result<()> {
     let state = Arc::new(Mutex::new(State::default()));
     let (created, resumed, configured, prompted, initialized) =
         (state.clone(), state.clone(), state.clone(), state.clone(), state);
     let stopping = Arc::new(AtomicBool::new(false));
     let cancelling = stopping.clone();
+    let asides = Arc::new(AtomicBool::new(false));
+    let aside_cancelling = asides.clone();
     Agent
         .v2()
         .name("silt-fake-agent")
         .on_receive_notification(
-            async move |_cancel: v2::CancelSessionNotification, _connection: ConnectionTo<Client>| {
-                cancelling.store(true, Ordering::SeqCst);
-                crate::steering::cancel();
+            async move |cancel: v2::CancelSessionNotification, _connection: ConnectionTo<Client>| {
+                if cancel.session_id.to_string() == ASIDE {
+                    aside_cancelling.store(true, Ordering::SeqCst);
+                } else {
+                    cancelling.store(true, Ordering::SeqCst);
+                    crate::steering::cancel();
+                }
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -203,6 +213,7 @@ pub async fn main() -> Result<()> {
                 responder.respond(parse(json!({"messageId": "user-1"}))?)?;
                 let state = prompted.clone();
                 let cancelled = stopping.clone();
+                let aside_cancelled = asides.clone();
                 let worker = connection.clone();
                 connection.spawn(async move {
                     let session = request.session_id.clone();
@@ -230,6 +241,19 @@ pub async fn main() -> Result<()> {
                     }
                     say(&worker, &session, json!({"sessionUpdate": "agent_thought_chunk", "messageId": "thought-1", "content": {"type": "text", "text": "Thinking about the prompt."}}))?;
                     say(&worker, &session, json!({"sessionUpdate": "usage_update", "used": 53_000, "size": 200_000}))?;
+                    if prompt.contains("Aside") {
+                        aside_cancelled.store(false, Ordering::SeqCst);
+                        say(&worker, &session, json!({"sessionUpdate": "subagent_update", "sessionId": ASIDE, "title": "general-purpose", "description": "Watch the tests", "capabilities": {"cancel": {}}, "state": {"state": "running"}}))?;
+                        say(&worker, &session, json!({"sessionUpdate": "session_message", "messageId": "aside-1", "senderSessionId": session.to_string(), "recipientSessionId": ASIDE, "content": [{"type": "text", "text": "Watch the tests until told to stop."}]}))?;
+                        let (ended, session) = (worker.clone(), session.clone());
+                        let aside_cancelled = aside_cancelled.clone();
+                        worker.spawn(async move {
+                            while !aside_cancelled.load(Ordering::SeqCst) {
+                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            }
+                            say(&ended, &session, json!({"sessionUpdate": "subagent_update", "sessionId": ASIDE, "state": {"state": "idle", "stopReason": "cancelled"}}))
+                        })?;
+                    }
                     if prompt.contains("Long") {
                         say(&worker, &session, json!({"sessionUpdate": "tool_call_update", "toolCallId": "long-1", "name": "Bash", "rawInput": {"command": "cargo build"}, "status": "in_progress", "title": "cargo build", "kind": "execute", "content": [{"type": "terminal", "terminalId": "long-1"}]}))?;
                         let mut heard = 0;
@@ -302,11 +326,6 @@ pub async fn main() -> Result<()> {
                         say(&worker, &child, json!({"sessionUpdate": "agent_message_chunk", "messageId": "child-1", "content": {"type": "text", "text": "Counted the lines."}}))?;
                         say(&worker, &session, json!({"sessionUpdate": "subagent_update", "sessionId": "fake-child-1", "state": {"state": "idle", "stopReason": "end_turn"}}))?;
                         say(&worker, &session, json!({"sessionUpdate": "session_message", "messageId": "agent-1:reply", "senderSessionId": "fake-child-1", "recipientSessionId": session.to_string(), "content": [{"type": "text", "text": "2 lines"}]}))?;
-                    }
-                    let aside = prompt.contains("Aside");
-                    if aside {
-                        say(&worker, &session, json!({"sessionUpdate": "subagent_update", "sessionId": "fake-child-2", "title": "general-purpose", "description": "Watch the tests", "capabilities": {"cancel": {}}, "state": {"state": "running"}}))?;
-                        say(&worker, &session, json!({"sessionUpdate": "session_message", "messageId": "aside-1", "senderSessionId": session.to_string(), "recipientSessionId": "fake-child-2", "content": [{"type": "text", "text": "Watch the tests until told to stop."}]}))?;
                     }
                     let background = prompt.contains("Background");
                     if background {
@@ -405,12 +424,6 @@ pub async fn main() -> Result<()> {
                         say(&worker, &session, json!({"sessionUpdate": "state_update", "state": "running"}))?;
                         say(&worker, &session, json!({"sessionUpdate": "agent_message_chunk", "messageId": "later-deleg", "content": {"type": "text", "text": "The delegated work ended."}}))?;
                         return say(&worker, &session, json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}));
-                    }
-                    if aside {
-                        while !cancelled.load(Ordering::SeqCst) {
-                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                        }
-                        return say(&worker, &session, json!({"sessionUpdate": "subagent_update", "sessionId": "fake-child-2", "state": {"state": "idle", "stopReason": "cancelled"}}));
                     }
                     if prompt.contains("Later") {
                         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
