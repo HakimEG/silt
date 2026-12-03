@@ -53,13 +53,18 @@ impl Core {
             .collect()
     }
 
-    /// The thread's Handoff section as this machine sees it.
+    /// The thread's Handoff section as this machine sees it. With no server
+    /// to hand off to, it has nothing of its own to say: its files are only
+    /// here as all of the thread is.
     pub(crate) fn handoff_view(&self, thread: ThreadId) -> HandoffView {
         let family = self.threads.get(&thread).map(|record| record.family);
-        let device = family.and_then(|family| self.remote_of(family)).map(|remote| remote.config.name.clone());
-        let files = self.held_here(thread).into_iter().map(|held| HeldFile { path: held.path, size: Some(held.size) }).collect();
+        let here = family.and_then(|family| self.remote_of(family)).map(|remote| {
+            let files =
+                self.held_here(thread).into_iter().map(|held| HeldFile { path: held.path, size: Some(held.size) }).collect();
+            OnlyOn::new(Some(remote.config.name.clone()), true, files)
+        });
         let run = self.handoffs.runs.get(&thread).map(|running| running.run.lock().expect("never poisoned").clone());
-        silt_proto::view::handoff_view(Some(OnlyOn::new(device, true, files)), &self.waiting_files(thread), run)
+        silt_proto::view::handoff_view(here, &self.waiting_files(thread), run)
     }
 
     /// Starts uploading the thread's held-back files, going on from what
