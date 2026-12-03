@@ -17,6 +17,8 @@ pub enum DesktopError {
     NoSilt,
     #[error("Silt isn't installed in the WSL distribution {0}; install it there, then pick it again")]
     NoSiltIn(String),
+    #[error("WSL couldn't start the distribution {0}")]
+    NoDistribution(String),
     #[error("could not run {0}")]
     Run(String),
     #[error("{0}")]
@@ -142,17 +144,29 @@ pub fn answer_of(response: &[u8]) -> Answer {
     }
 }
 
-/// Looks at the UI at `ui`. A daemon that takes longer than `wait` to answer
-/// is busy, not gone.
-pub fn check(ui: &Url, wait: Duration) -> Answer {
+/// Whether the start of an HTTP response says the request was answered.
+pub fn is_ok(response: &[u8]) -> bool {
+    let line = response.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    line.split(|byte| *byte == b' ').nth(1) == Some(b"200")
+}
+
+/// What asking the UI for its status heard.
+enum Heard {
+    Nothing,
+    /// It took the request but didn't answer in time.
+    Silence,
+    Start(Vec<u8>),
+}
+
+fn hear(ui: &Url, wait: Duration) -> Heard {
     let (Some(request), Some(port)) = (status_request(ui), ui.port()) else {
-        return Answer::Gone;
+        return Heard::Nothing;
     };
     let Ok(mut stream) = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), wait) else {
-        return Answer::Gone;
+        return Heard::Nothing;
     };
     if stream.set_read_timeout(Some(wait)).is_err() || stream.write_all(request.as_bytes()).is_err() {
-        return Answer::Gone;
+        return Heard::Nothing;
     }
     let mut start = [0; 16];
     let mut read = 0;
@@ -162,11 +176,28 @@ pub fn check(ui: &Url, wait: Duration) -> Answer {
             Ok(more) => read += more,
             // A signal, such as a child's exit, isn't the daemon's answer.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Answer::Up,
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Heard::Silence,
             Err(_) => break,
         }
     }
-    answer_of(&start[..read])
+    Heard::Start(start[..read].to_vec())
+}
+
+/// Looks at the UI at `ui`. A daemon that takes longer than `wait` to answer
+/// is busy, not gone.
+pub fn check(ui: &Url, wait: Duration) -> Answer {
+    match hear(ui, wait) {
+        Heard::Nothing => Answer::Gone,
+        Heard::Silence => Answer::Up,
+        Heard::Start(start) => answer_of(&start),
+    }
+}
+
+/// Whether the UI at `ui` answers its token within `wait`. Stricter than
+/// `check`, for an address kept from an earlier launch, whose port anything
+/// could have taken since.
+pub fn answers(ui: &Url, wait: Duration) -> bool {
+    matches!(hear(ui, wait), Heard::Start(start) if is_ok(&start))
 }
 
 /// How long to wait before running `silt open` again after `failures`
@@ -344,6 +375,17 @@ mod tests {
         assert_eq!(check(&serve(None), wait), Answer::Up, "busy");
         let free = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
         assert_eq!(check(&Url::parse(&format!("http://127.0.0.1:{free}/#token=abc")).expect("url"), wait), Answer::Gone);
+    }
+
+    #[test]
+    fn only_an_answer_to_the_token_confirms_a_kept_address() {
+        let wait = Duration::from_millis(300);
+        assert!(answers(&serve(Some("HTTP/1.1 200 OK\r\n\r\n")), wait));
+        assert!(!answers(&serve(Some("HTTP/1.1 401 Unauthorized\r\n\r\n")), wait));
+        assert!(!answers(&serve(Some("HTTP/1.1 502 Bad Gateway\r\n\r\n")), wait));
+        assert!(!answers(&serve(None), wait), "busy");
+        assert!(is_ok(b"HTTP/1.1 200 OK\r\n"));
+        assert!(!is_ok(b"HTTP/1.1 2000 OK\r\n"));
     }
 
     #[test]

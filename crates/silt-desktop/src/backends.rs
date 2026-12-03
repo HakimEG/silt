@@ -174,6 +174,14 @@ pub fn distributions(output: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// Boots a distribution, and WSL's VM first if it's down, and does nothing
+/// else: what's slow about a distribution's first start, apart from Silt's.
+pub fn boot(distribution: &str) -> Command {
+    let mut command = Command::new("wsl.exe");
+    command.args(["-d", distribution, "--exec", "true"]);
+    command
+}
+
 /// Looks for `silt` in a distribution through a login shell, once, so the
 /// commands after never depend on shell startup files.
 pub fn find_silt(distribution: &str) -> Command {

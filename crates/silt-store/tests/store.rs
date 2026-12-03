@@ -560,6 +560,25 @@ async fn sync_state_round_trips() {
 }
 
 #[tokio::test]
+async fn an_agents_open_sessions_end_together() {
+    let (_dir, store) = store_with_thread().await;
+    let checkout = store.add_checkout(THREAD, &PathBuf::from("/repo"), ActorId(5), false, 1).await.expect("checkout");
+    for (agent, id, created) in [("acp", "a1", 1), ("acp", "a2", 2), ("acp", "a3", 3), ("claude-code", "c1", 4)] {
+        let session = SessionRecord { agent: agent.into(), session_id: id.into(), thread: THREAD, checkout_id: checkout.id };
+        store.add_session(&session, created).await.expect("session");
+    }
+    store.session_ended("acp", "a3", 5).await.expect("ended");
+
+    assert_eq!(store.end_open_sessions("acp", 10).await.expect("ended"), 2);
+    let ended = store.ended_sessions().await.expect("ended");
+    let expected = [("acp", "a1"), ("acp", "a2"), ("acp", "a3")].map(|(agent, id)| (agent.to_owned(), id.to_owned()));
+    assert_eq!(ended, expected.into_iter().collect());
+    let ended_at: Vec<_> =
+        store.session_activity().await.expect("activity").into_iter().map(|session| session.ended_ms).collect();
+    assert_eq!(ended_at, [Some(10), Some(10), Some(5), None], "one already ended keeps when it did");
+}
+
+#[tokio::test]
 async fn an_agents_presence_and_messages_are_kept_once() {
     let (_dir, store) = store_with_thread().await;
     const OTHER: ThreadId = ThreadId(14);
@@ -601,6 +620,7 @@ async fn an_agents_presence_and_messages_are_kept_once() {
     store.session_revived("claude-code", "s1", 40).await.expect("revived");
     let revived = &store.session_activity().await.expect("activity")[0];
     assert_eq!((revived.seen_ms, revived.ended_ms, revived.idle), (Some(40), None, false));
+    assert!(store.ended_sessions().await.expect("ended").is_empty());
 
     for (path, at) in [("a.rs", 1), ("b.rs", 2), ("a.rs", 3)] {
         store.touch_file("claude-code", "s1", path, at).await.expect("touched");

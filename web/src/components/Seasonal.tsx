@@ -3,8 +3,11 @@
 // events and is hidden from screen readers, and takes its colours from the
 // theme's tokens, so the theme stays as it is.
 
-import { useEffect, useId, useRef, useState } from 'react'
-import { greetedYear, untilMidnight, useMotionReduced, useSeasonal } from '../seasonal'
+import { useContext, useEffect, useId, useRef, useState } from 'react'
+import { MainScroll } from '../scroll'
+import { greetedYear, untilMidnight, useAway, useMotionReduced, useSeasonal } from '../seasonal'
+import { snowCanvas } from '../snowcanvas'
+import { IDLE_MS } from '../snowpile'
 import { cx } from '../ui'
 
 /** The bulbs' and baubles' colours, in turn: the theme's own. */
@@ -661,5 +664,80 @@ export function Snowfall() {
       style={{ color: SNOW }}
       className="pointer-events-none absolute inset-0 h-full w-full"
     />
+  )
+}
+
+/** The thread's header, which snow falls from under. */
+const HEADER = 48
+/** How far in from the composer's sides its rounded corners leave a flat top to rest on. */
+const CORNER = 6
+
+/**
+ * Snow falling on a thread left alone while no agent works on it, piling up
+ * on the composer; it's wiped off when the person comes back. It goes in the
+ * box the composer sticks in, which holds the `data-snow-ground` box snow
+ * rests on, and spans the conversation's scroller from under its header.
+ */
+export function ThreadSnow({ quiet }: { quiet: boolean }) {
+  const { snow, season } = useSeasonal()
+  return snow && season === 'christmas' ? <SnowOnThread quiet={quiet} /> : null
+}
+
+function SnowOnThread({ quiet }: { quiet: boolean }) {
+  const away = useAway(IDLE_MS)
+  const reduced = useMotionReduced()
+  const scroller = useContext(MainScroll)
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const drawn = useRef<ReturnType<typeof snowCanvas> | null>(null)
+  useEffect(() => {
+    const element = canvas.current
+    const box = element?.parentElement
+    if (!element || !box) return
+    const colours = () => {
+      element.style.color = SNOW
+      const snow = getComputedStyle(element).color
+      element.style.color = 'var(--fg-3)'
+      const blade = getComputedStyle(element).color
+      const light = luminance(getComputedStyle(document.body).backgroundColor) > 0.5
+      return { snow, blade, edge: light ? 'rgba(0, 0, 0, 0.3)' : 'transparent' }
+    }
+    const drawing = snowCanvas(element, colours)
+    drawn.current = drawing
+    const place = () => {
+      const scroll = scroller.current
+      if (!scroll) return
+      const outer = scroll.getBoundingClientRect()
+      const inner = box.getBoundingClientRect()
+      const top = outer.top + scroll.clientTop + HEADER
+      const left = outer.left + scroll.clientLeft
+      const width = Math.floor(scroll.clientWidth)
+      const height = Math.max(0, Math.floor(inner.bottom - top))
+      element.style.left = `${left - inner.left}px`
+      element.style.top = `${top - inner.top}px`
+      element.style.width = `${width}px`
+      element.style.height = `${height}px`
+      const ground = box.querySelector('[data-snow-ground]')?.getBoundingClientRect()
+      drawing.layout({
+        width,
+        height,
+        shelf: ground && { left: ground.left - left + CORNER, right: ground.right - left - CORNER, top: ground.top - top + 1 },
+      })
+    }
+    place()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    observer?.observe(box)
+    if (scroller.current) observer?.observe(scroller.current)
+    window.addEventListener('resize', place)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', place)
+      drawing.dispose()
+      drawn.current = null
+    }
+  }, [scroller])
+  useEffect(() => drawn.current?.reduce(reduced), [reduced])
+  useEffect(() => drawn.current?.snowing(quiet && away), [quiet, away])
+  return (
+    <canvas ref={canvas} aria-hidden="true" data-testid="seasonal-thread-snow" className="pointer-events-none absolute z-[2]" />
   )
 }

@@ -118,7 +118,7 @@ import {
   useGroupingChoice,
 } from '../detail'
 import { draftOf, keepDraft, threadDraft, useDraft } from '../drafts'
-import { SeasonalLights } from './Seasonal'
+import { SeasonalLights, ThreadSnow } from './Seasonal'
 
 // The panel's viewer and list load only once there is an artifact to show.
 // Drawn again only when what it shows changes: beside the conversation, every key typed and every word streamed
@@ -372,15 +372,15 @@ function SendingPrompt({ item }: { item: Sending }) {
 }
 
 /** A steer on its way to the agent, where it will land, until the agent takes it in at its next step. Send now stops
- * the turn, and the steer goes as it ends (ADR 0138). */
+ * the turn, and the steer goes as it ends (ADR 0138); what the agent left in the background goes on (ADR 0163). */
 function WaitingSteer({ thread, text }: { thread: string; text: string }) {
   return (
     <div data-testid="steer-waiting" className="flex items-center justify-end gap-2" aria-busy="true">
       <Button
         variant="ghost"
         size="sm"
-        title="Stops the turn, and what it runs, to send this at once"
-        onClick={() => void api.cancelTurn(thread).catch((failure: unknown) => toast(message(failure), 'danger'))}
+        title="Stops the turn to send this at once. Subagents and commands in the background keep running."
+        onClick={() => void api.interruptTurn(thread).catch((failure: unknown) => toast(message(failure), 'danger'))}
       >
         Send now
       </Button>
@@ -2553,6 +2553,14 @@ function ThreadBody({
                               )}
                             </div>
                             <div className="sticky bottom-0 z-10 mt-auto bg-bg pt-1 pb-3 before:pointer-events-none before:absolute before:inset-x-0 before:-top-6 before:h-6 before:bg-gradient-to-t before:from-bg before:to-transparent md:pb-5">
+                              <ThreadSnow
+                                quiet={
+                                  agent?.state !== 'working' &&
+                                  agent?.state !== 'starting' &&
+                                  pending.text === '' &&
+                                  waitingPrompts.length === 0
+                                }
+                              />
                               <div className="mb-2 flex flex-col gap-2 empty:hidden">
                                 <RunningStrip labels={taskLabels} />
                                 <AskStrip thread={thread} />
