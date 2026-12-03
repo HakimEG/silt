@@ -74,3 +74,12 @@ A 400 MB screen recording can't go that way. Even a 20 MB screenshot is a poor t
 - **Uploads ask the server first.** A blob of any size is sent only when the server's state says it doesn't have it, and a small one is streamed from its file rather than read into memory.
 
 Nothing changes on the wire: a delta could already name a blob the server didn't have, as one it refused.
+
+## Amendment (2026-12-02): sounds
+Agents make speech, sound effects and music, with tools such as ElevenLabs', and people want to hear them in the conversation (#499). Sounds are a third kind of media, kept and served as videos are:
+- **What's a sound.** `silt_media` tells MP3, WAV, Ogg (Vorbis or Opus), FLAC, M4A, AAC and WebM or Matroska audio apart by their first bytes. A WebM or Matroska file is a sound when its first 4 KB name only audio tracks; otherwise it stays a video, which plays the sound all the same.
+- **Where.** `silt_show` shows a sound in the conversation; `silt_artifact` takes `kind: "audio"`; a sound attached to a prompt goes to the agent as a file, as no agent takes sound in a prompt; a sound file of the tree plays on its page. Like a video, a sound is kept as given, has no size limit and is read by range.
+- **The player.** Silt's own, as the video's is, but on the conversation's surface rather than black, as a sound has no picture: play, a waveform to seek on, time, speed, volume and Download, with loop and a volume slider beside the conversation and on a file's page. One sound or video plays at a time.
+- **The waveform is drawn in the browser.** The machine makes nothing of a sound, as it makes nothing of a video: the player decodes the file at a low rate, once per blob, for sounds of up to 50 MB, which decoding reads whole. A longer one, or one the browser can't decode, has a plain seek bar. The gallery shows a sound's format and size, not its waveform, so listing artifacts decodes nothing.
+
+Nothing changes on the wire: an artifact's kind and media type are strings, and an older web UI shows a sound as an image it can't load.

@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-11-27
 - Amends: [ADR 0111](0111-steering-without-stopping.md) (what a refused steer does, and how Claude is steered), [ADR 0062](0062-the-composer-plus-and-enter.md) (what ⏎ does while a turn runs)
+- Amended by: [ADR 0163](0163-send-now-leaves-background-work-running.md): Send now stops only the turn, leaving background work running
 - Builds on: [ADR 0022](0022-agent-runtime.md) (the queue)
 
 ## Context

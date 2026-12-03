@@ -20,7 +20,7 @@ A thread hands off between machines, forks and merges back, and syncs to a serve
 
 ## Decision
 **Two MCP tools, only for agents the web UI runs.**
-- `silt_show { path, caption? }` shows an image in the conversation.
+- `silt_show { path, caption? }` shows an image in the conversation (and, since ADR 0121, a video or a sound).
 - `silt_artifact { title, kind, content | path, id? }` makes an artifact, or with `id` adds a version. `kind` is `html`, `svg`, `markdown`, `mermaid` or `image`.
 
 Only the daemon starts `silt mcp` with `--ui`, for the agents it runs for the web UI, the hosted app and phones. Without `--ui` the tools aren't listed. `silt claude` and other terminal runs never see them, so an agent there never shows something nobody is looking at.

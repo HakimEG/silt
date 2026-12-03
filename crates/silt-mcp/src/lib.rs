@@ -67,8 +67,8 @@ A message Silt hands you from another agent comes from that agent, not from your
 harness or model do part of your work, such as a review, silt_askable lists them and silt_ask asks one.";
 
 /// Added to [`INSTRUCTIONS`] when the run is watched in the web UI.
-pub const SHOW_INSTRUCTIONS: &str = " The person follows this session in Silt's web UI: to show them an image or a \
-video, call silt_show; to give them a page, chart, diagram, mockup or document they can open beside the conversation, call \
+pub const SHOW_INSTRUCTIONS: &str = " The person follows this session in Silt's web UI: to show them an image, a \
+video or a sound, call silt_show; to give them a page, chart, diagram, mockup or document they can open beside the conversation, call \
 silt_artifact_guide first, follow what it says, then call silt_artifact, and call it again with the same id for a new \
 version. silt_artifact_read gives back a version's source, to revise it after a handoff or a fork.";
 
@@ -123,11 +123,11 @@ fn show_tools() -> Vec<Value> {
         }),
         json!({
             "name": "silt_show",
-            "description": "Show the person an image (PNG, JPEG, GIF, WebP or SVG) or a video (MP4, MOV, WebM or Matroska) in the conversation, such as a screenshot, a chart you rendered or a screen recording of a bug. Write the file first, then pass its path. There is no size limit; for a video, H.264 MP4 or WebM plays in every browser.",
+            "description": "Show the person an image (PNG, JPEG, GIF, WebP or SVG), a video (MP4, MOV, WebM or Matroska) or a sound (MP3, WAV, Ogg (Vorbis or Opus), FLAC, M4A, AAC or WebM) in the conversation, such as a screenshot, a chart you rendered, a screen recording of a bug or speech you generated. A sound plays in the conversation with its waveform. Write the file first, then pass its path. There is no size limit; for a video, H.264 MP4 or WebM plays in every browser, and for a sound, MP3, WAV or M4A does.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "The image or video file, absolute or relative to the working directory"},
+                    "path": {"type": "string", "description": "The image, video or sound file, absolute or relative to the working directory"},
                     "caption": {"type": "string", "description": "A few words under it"}
                 },
                 "required": ["path"]
@@ -139,7 +139,7 @@ fn show_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": ["html", "svg", "markdown", "mermaid", "image", "video", "slides", "canvas", "data", "doc", "sheet", "whiteboard"], "description": "What the artifact will be: video an MP4, MOV, WebM or Matroska file, slides a deck, canvas boards of mockups, data a page of numbers with their sources, doc a document people edit with you, sheet a grid with formulas, whiteboard notes and arrows people arrange together live"},
+                    "kind": {"type": "string", "enum": ["html", "svg", "markdown", "mermaid", "image", "video", "audio", "slides", "canvas", "data", "doc", "sheet", "whiteboard"], "description": "What the artifact will be: video an MP4, MOV, WebM or Matroska file, audio an MP3, WAV, Ogg, FLAC, M4A, AAC or WebM file, slides a deck, canvas boards of mockups, data a page of numbers with their sources, doc a document people edit with you, sheet a grid with formulas, whiteboard notes and arrows people arrange together live"},
                     "design_system": {"type": "string", "description": "A design system to read instead of the one that applies, by the name the guide lists"}
                 },
                 "required": ["kind"]
@@ -244,9 +244,9 @@ fn show_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "A short name, such as \"Rescan benchmark\""},
-                    "kind": {"type": "string", "enum": ["html", "svg", "markdown", "mermaid", "image", "video", "slides", "canvas", "data", "doc", "sheet", "whiteboard"], "description": "What the content is; an image or a video comes from path, with no size limit; slides, canvas and data are JSON that silt_artifact_guide describes; doc (Markdown) and sheet ({\"rows\": [[...]]}) are edited in place afterwards with silt_artifact_doc and silt_artifact_sheet"},
+                    "kind": {"type": "string", "enum": ["html", "svg", "markdown", "mermaid", "image", "video", "audio", "slides", "canvas", "data", "doc", "sheet", "whiteboard"], "description": "What the content is; an image, a video or a sound (audio) comes from path, with no size limit; slides, canvas and data are JSON that silt_artifact_guide describes; doc (Markdown) and sheet ({\"rows\": [[...]]}) are edited in place afterwards with silt_artifact_doc and silt_artifact_sheet"},
                     "content": {"type": "string", "description": "The text of an html, svg, markdown or mermaid artifact; give this or path"},
-                    "path": {"type": "string", "description": "A file holding the content, absolute or relative to the working directory; needed for an image or a video"},
+                    "path": {"type": "string", "description": "A file holding the content, absolute or relative to the working directory; needed for an image, a video or a sound"},
                     "id": {"type": "string", "description": "The id silt_artifact returned, to add a version of that artifact; title and kind then default to its last version's"},
                     "edits": {
                         "type": "array",

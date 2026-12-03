@@ -315,6 +315,7 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/make-project", post(make_project))
         .route("/api/threads/{id}/agent/prompt", post(agent_prompt).layer(DefaultBodyLimit::max(PROMPT_BODY_BYTES)))
         .route("/api/threads/{id}/agent/cancel", post(agent_cancel))
+        .route("/api/threads/{id}/agent/interrupt", post(agent_interrupt))
         .route("/api/threads/{id}/agent/tasks/{call}/stop", post(agent_stop_task))
         .route("/api/threads/{id}/agent/answer", post(agent_answer))
         .route("/api/threads/{id}/agent/reply", post(agent_reply))
@@ -2334,6 +2335,10 @@ async fn agent_prompt(State(web): State<Web>, Path(thread): Path<String>, Json(b
 
 async fn agent_cancel(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
     ask(&web, Request::AcpCancel { thread }).await
+}
+
+async fn agent_interrupt(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::AcpInterrupt { thread }).await
 }
 
 async fn agent_stop_task(State(web): State<Web>, Path((thread, call)): Path<(String, String)>) -> HttpResponse {

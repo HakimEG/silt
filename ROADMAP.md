@@ -25,6 +25,7 @@ Live multiplayer comes last.
 - **M26: Claude Code cloud sessions** reach your machines like any other ([ADR 0038](docs/adr/0038-cloud-sessions.md)).
 - **M32: Sandboxed agents and plugins:** what's left of Silt's sandbox, such as Landlock, Seatbelt on a real Mac and heavier backends ([ADR 0093](docs/adr/0093-silt-sandboxes-the-agents-it-starts.md)).
 - **M35: Plugin marketplace** ([ADR 0105](docs/adr/0105-the-plugin-marketplace.md)).
+- **M37: Computer use.** Agents see and drive a computer: a sandboxed virtual desktop per thread first, then the person's own. Each model family gets its native format mirrored through MCP, and other models get an agnostic one ([#478](https://github.com/Urcra/silt/issues/478)).
 
 ## Done
 - **M0–M4:** the CRDT, local capture, a self-hosted server with handoff, and forks with merge requests.
