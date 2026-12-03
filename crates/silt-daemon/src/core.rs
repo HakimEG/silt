@@ -640,13 +640,24 @@ impl Core {
         core.remember_clones_threads_ran_in().await;
         core.share_workspace_homes();
         let families: HashSet<FamilyId> = core.threads.values().map(|thread| thread.family).collect();
+        // Each family's clone is its first thread's found on disk. Most
+        // families share a few clones, and finding one takes a millisecond
+        // or more on Windows: each is looked for once.
+        let mut found: HashMap<&Path, Option<PathBuf>> = HashMap::new();
+        let mut clones: HashMap<FamilyId, PathBuf> = HashMap::new();
+        for thread in core.threads.values().filter(|thread| !thread.repo_root.as_os_str().is_empty()) {
+            if clones.contains_key(&thread.family) {
+                continue;
+            }
+            let clone = found
+                .entry(&thread.repo_root)
+                .or_insert_with(|| Repo::discover(&thread.repo_root).ok().map(|repo| repo.root().to_owned()));
+            if let Some(clone) = clone {
+                clones.insert(thread.family, clone.clone());
+            }
+        }
         for family_id in families.iter().copied() {
-            let repo = core
-                .threads
-                .values()
-                .filter(|thread| thread.family == family_id && !thread.repo_root.as_os_str().is_empty())
-                .find_map(|thread| Repo::discover(&thread.repo_root).ok());
-            core.families.know(family_id, repo.map(|repo| repo.root().to_owned()));
+            core.families.know(family_id, clones.remove(&family_id));
             let state = core.store.sync_state(family_id).await?;
             core.syncs
                 .insert(family_id, ClientSync::new(state.generation, state.pushed, state.pulled, state.last_pulled, state.view));
@@ -659,6 +670,9 @@ impl Core {
             core.start_checkout(record, entries)?;
         }
         core.take_parked_writes().await?;
+        // No ACP agent outlives the daemon that ran it, even one killed with
+        // the machine, which ended none of their sessions.
+        core.store.end_open_sessions(silt_agents::acp::AGENT, now_ms()).await?;
         core.load_sessions().await?;
         core.load_agent_runs().await?;
         core.load_thread_states().await?;
@@ -1889,6 +1903,7 @@ impl Core {
                 Err(error) => Response::error(error),
             },
             Request::AcpCancel { thread } => to_response(self.acp_command(&thread, silt_acp::Command::Cancel).await),
+            Request::AcpInterrupt { thread } => to_response(self.acp_command(&thread, silt_acp::Command::Interrupt).await),
             Request::AcpStopTask { thread, call } => to_response(self.stop_task(&thread, &call).await),
             Request::AcpAnswer { thread, id, option } => {
                 to_response(self.acp_command(&thread, silt_acp::Command::Answer { id, option }).await)

@@ -372,15 +372,15 @@ function SendingPrompt({ item }: { item: Sending }) {
 }
 
 /** A steer on its way to the agent, where it will land, until the agent takes it in at its next step. Send now stops
- * the turn, and the steer goes as it ends (ADR 0138). */
+ * the turn, and the steer goes as it ends (ADR 0138); what the agent left in the background goes on (ADR 0163). */
 function WaitingSteer({ thread, text }: { thread: string; text: string }) {
   return (
     <div data-testid="steer-waiting" className="flex items-center justify-end gap-2" aria-busy="true">
       <Button
         variant="ghost"
         size="sm"
-        title="Stops the turn, and what it runs, to send this at once"
-        onClick={() => void api.cancelTurn(thread).catch((failure: unknown) => toast(message(failure), 'danger'))}
+        title="Stops the turn to send this at once. Subagents and commands in the background keep running."
+        onClick={() => void api.interruptTurn(thread).catch((failure: unknown) => toast(message(failure), 'danger'))}
       >
         Send now
       </Button>

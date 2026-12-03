@@ -535,6 +535,7 @@ fn imported_session(
         recorded: HashSet::new(),
         snapshot_running: false,
         last_snapshot: None::<Instant>,
+        log_unread: false,
     }
 }
 
