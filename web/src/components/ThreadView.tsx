@@ -2308,8 +2308,9 @@ function ThreadBody({
   // The review across the page, where there's room for it and a daemon to read the diff from.
   const openReview = () => void navigate({ to: '/t/$id/review', params: { id: thread } })
   const roomy = desktop && !hosted()
-  // Where the changes panel puts what it compares and how, so the inspector keeps one row of tabs.
-  const [diffControls, setDiffControls] = useState<HTMLElement | null>(null)
+  // Where the changes panel puts how it shows, in the tabs' row, and what it compares when not the whole thread, under it.
+  const [diffOptions, setDiffOptions] = useState<HTMLElement | null>(null)
+  const [diffCompared, setDiffCompared] = useState<HTMLElement | null>(null)
   const stickyInspectorBar = useStickyTop()
   const showChanges = () => {
     const phone = window.matchMedia('(max-width: 1023px)').matches
@@ -2392,6 +2393,14 @@ function ThreadBody({
                                               {totals && (totals.added > 0 || totals.removed > 0) && (
                                                 <Counts added={totals.added} removed={totals.removed} />
                                               )}
+                                              {files && files.length > 0 && (
+                                                <span
+                                                  className="font-mono text-2xs font-normal text-fg-2"
+                                                  title={`${files.length} ${files.length === 1 ? 'file' : 'files'}`}
+                                                >
+                                                  · {files.length}
+                                                </span>
+                                              )}
                                             </>
                                           ),
                                         },
@@ -2415,10 +2424,10 @@ function ThreadBody({
                                       value={tab}
                                       onChange={setTab}
                                     />
+                                    {tab === 'changes' && <span ref={setDiffOptions} className="ml-auto flex items-center" />}
                                     {tab === 'changes' && roomy && (
                                       <Button
                                         variant="ghost"
-                                        className="ml-auto"
                                         aria-label="Expand the review"
                                         onClick={openReview}
                                         title="The changes across the page, to review (⇧D)"
@@ -2427,13 +2436,11 @@ function ThreadBody({
                                       </Button>
                                     )}
                                   </div>
-                                  {/* What the diff shows and how, under the tabs, filled by the diff itself. */}
+                                  {/* What the diff compares, under the tabs, when it isn't the whole thread; filled by the diff. */}
                                   {tab === 'changes' && (
                                     <div
-                                      ref={setDiffControls}
-                                      role="toolbar"
-                                      aria-label="what the diff shows"
-                                      className="flex min-h-10 flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-1 text-xs text-fg-2"
+                                      ref={setDiffCompared}
+                                      className="flex min-h-10 flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-1 text-xs text-fg-2 empty:hidden"
                                     />
                                   )}
                                 </div>
@@ -2473,7 +2480,8 @@ function ThreadBody({
                                       agent={agent?.agent}
                                       working={busy}
                                       wide
-                                      controlsIn={diffControls}
+                                      optionsIn={diffOptions}
+                                      comparedIn={diffCompared}
                                     />
                                   </div>
                                 )}
