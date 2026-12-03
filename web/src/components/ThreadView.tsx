@@ -84,7 +84,7 @@ import {
 } from '../tasks'
 import { RunningStrip, TaskCard } from './Tasks'
 import { AskCard, AskStrip, AskedNote } from './Asks'
-import { askOfCall, askedIn, useAsks } from '../asks'
+import { askFor, askOfCall, askedIn, useAsks } from '../asks'
 import { Avatar, Button, Counts, Dot, Icon, Input, Kbd, KeyValue, Popover, Skeleton, Tabs, buttonClass, cx, toast } from '../ui'
 import { AgentDock, AgentTail, EscalationCard, PermissionCard, PlanCard, SignInCard } from './Agent'
 import { AccessPanel, Approvals } from './Sandbox'
@@ -1223,6 +1223,7 @@ const TranscriptRow = memo(function TranscriptRow({
 }: EntryProps & { row: Row; running?: boolean; last?: boolean; onUnfold?: () => void }) {
   const [summary, setSummary] = useState(false)
   const tasks = useContext(TasksContext)
+  const asks = useAsks()
   const grouping = useContext(TranscriptGrouping)
   const verbose = useContext(TranscriptDetail) === 'verbose'
   const thoughts = useContext(ThoughtsOpen)
@@ -1271,6 +1272,11 @@ const TranscriptRow = memo(function TranscriptRow({
   // A subagent or background command stays in sight while it runs; once done it folds with the rest of the work.
   const runs = (piece: Piece) => {
     if (piece.kind !== 'step' || !tasked(piece.step, tasks)) return false
+    // An ask's call answers at once, while the asked agent works on: it runs as long as the ask does (ADR 0120).
+    if (askOfCall(piece.step.call!)) {
+      const ask = askFor(asks, props.thread, piece.step.call!)
+      return ask ? ask.state === 'running' : !piece.step.result
+    }
     const id = piece.step.call?.tool?.id
     const task = id ? tasks.byCall.get(id) : undefined
     return task ? task.status === 'running' : !piece.step.result
