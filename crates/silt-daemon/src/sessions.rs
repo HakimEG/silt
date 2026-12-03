@@ -108,6 +108,10 @@ pub(crate) struct Session {
     pub(crate) recorded: HashSet<String>,
     pub(crate) snapshot_running: bool,
     pub(crate) last_snapshot: Option<Instant>,
+    /// Its `agent_cwd`, readers and `recorded` aren't read from its family's
+    /// log yet: [`Core::read_log_of`] does at its first use, as loading the
+    /// family of every session at startup took a daemon seconds.
+    pub(crate) log_unread: bool,
 }
 
 impl Session {
@@ -190,7 +194,8 @@ pub(crate) fn read_recorded(sessions: &mut [Session], deltas: &[silt_log::Delta]
         sessions.iter().enumerate().map(|(index, session)| (session.reference(), index)).collect();
     // Most agents' readers keep nothing between lines, and a long session's
     // lines would each be looked at for nothing.
-    let wanted: Vec<bool> = sessions.iter().map(reads_recorded).collect();
+    // One whose log is unread is shown all of it when it's read.
+    let wanted: Vec<bool> = sessions.iter().map(|session| !session.log_unread && reads_recorded(session)).collect();
     for delta in deltas {
         match &delta.op {
             Op::Conv(ConvOp::Native { session, file, line }) => {
@@ -210,7 +215,7 @@ pub(crate) fn read_recorded(sessions: &mut [Session], deltas: &[silt_log::Delta]
                 }
             }
             Op::Conv(ConvOp::SessionStarted { session, cwd, .. }) => {
-                if let Some(index) = by_reference.get(session) {
+                if let Some(index) = by_reference.get(session).filter(|index| !sessions[**index].log_unread) {
                     sessions[*index].agent_cwd = PathBuf::from(cwd);
                 }
             }
@@ -261,6 +266,9 @@ impl Core {
         already_ran: bool,
     ) -> Result<SessionStarted, CoreError> {
         let agent = resolve_agent(agent)?;
+        if let Some(id) = session_id.filter(|_| already_ran) {
+            self.read_log_of(id);
+        }
         // A `SessionStart` hook runs again when a session resumes or clears.
         if let Some(session) = session_id.and_then(|id| self.session(id))
             && already_ran
@@ -595,6 +603,7 @@ impl Core {
             recorded,
             snapshot_running: false,
             last_snapshot: None,
+            log_unread: false,
         });
         self.append_session_started(new.family, new.thread, reference, &new.agent_cwd, &new.checkout_root).await?;
         if new.restored.is_empty() {
@@ -644,10 +653,16 @@ impl Core {
             .collect())
     }
 
-    /// Takes on the sessions of `records`, reading what each recorded so far
-    /// from its family's log.
+    /// Takes on the sessions of `records`. What each recorded so far is read
+    /// from its family's log now only when the family is held, or a session
+    /// not ended needs it to read on; the others read it at their first use.
     pub(crate) async fn take_sessions(&mut self, records: Vec<SessionRecord>) -> Result<(), CoreError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let ended = self.store.ended_sessions().await?;
         let mut loaded: Vec<Session> = Vec::new();
+        let mut needed: HashSet<FamilyId> = HashSet::new();
         for record in records {
             let Some(family) = self.threads.get(&record.thread).map(|thread| thread.family) else {
                 continue;
@@ -656,7 +671,7 @@ impl Core {
                 continue;
             };
             let offsets = self.stored_offsets(&record).await?;
-            loaded.push(Session {
+            let session = Session {
                 transcript: offsets.get("main").map(|offset| offset.path.clone()),
                 record,
                 family,
@@ -672,10 +687,21 @@ impl Core {
                 recorded: HashSet::new(),
                 snapshot_running: false,
                 last_snapshot: None,
-            });
+                log_unread: true,
+            };
+            if reads_recorded(&session) && !ended.contains(&(session.record.agent.clone(), session.record.session_id.clone())) {
+                needed.insert(family);
+            }
+            loaded.push(session);
         }
         let families: HashSet<FamilyId> = loaded.iter().map(|session| session.family).collect();
         for family in families {
+            if !needed.contains(&family) && !self.families.is_loaded(&family) {
+                continue;
+            }
+            for session in loaded.iter_mut().filter(|session| session.family == family) {
+                session.log_unread = false;
+            }
             // A projection knows where each session started, so its log is
             // read only for readers that need what came before.
             let projected = self.families.get(&family);
@@ -693,6 +719,42 @@ impl Core {
         }
         self.sessions.extend(loaded);
         Ok(())
+    }
+
+    /// Records the session again as its agent continues it in `checkout`,
+    /// unless it's no longer recorded here.
+    pub(crate) async fn continue_session(&mut self, id: &str, checkout: CheckoutId) -> Result<bool, CoreError> {
+        if self.session(id).is_none() {
+            return Ok(false);
+        }
+        self.read_log_of(id);
+        let session = self.session_mut(id).expect("checked above");
+        session.live = true;
+        session.record.checkout_id = checkout;
+        let agent = session.record.agent.clone();
+        self.store.session_revived(&agent, id, now_ms()).await?;
+        Ok(true)
+    }
+
+    /// Reads what the session's family log holds of it, if its taking left
+    /// that for its first use: where its agent ran, and for agents that read
+    /// on from them, the lines recorded so far. Loads the family if needed.
+    pub(crate) fn read_log_of(&mut self, session_id: &str) {
+        let Some(session) =
+            self.sessions.iter_mut().find(|session| session.record.session_id == session_id && session.log_unread)
+        else {
+            return;
+        };
+        session.log_unread = false;
+        let family = session.family;
+        let session = std::slice::from_mut(session);
+        let projected = self.families.get(&family);
+        if reads_recorded(&session[0]) || projected.is_none() {
+            read_recorded(session, crate::sync::log_of(&self.families, family));
+        }
+        if let Some(cwd) = projected.and_then(|projected| projected.session_cwd(&session[0].reference())) {
+            session[0].agent_cwd = PathBuf::from(cwd);
+        }
     }
 
     /// Finds sessions waiting to be discovered and reads sessions kept in a
@@ -814,6 +876,7 @@ impl Core {
     }
 
     async fn record_snapshot(&mut self, session_id: &str, lines: Vec<String>) -> Result<(), CoreError> {
+        self.read_log_of(session_id);
         let session = self.session(session_id).expect("caller checked");
         let fresh: Vec<String> = lines
             .into_iter()
@@ -887,6 +950,7 @@ impl Core {
             .collect();
         let mut checkouts = HashSet::new();
         for id in &ids {
+            self.read_log_of(id);
             let session = self.session(id).expect("listed above");
             let in_turn = self.families().get(&session.family).is_some_and(|family| family.in_turn(&session.reference()));
             let session = self.session_mut(id).expect("listed above");
@@ -1008,6 +1072,9 @@ impl Core {
     /// Records what the session wrote since it was last read: up to about
     /// `limit` bytes of each transcript, or the whole of a store.
     async fn read_session(&mut self, session_id: &str, limit: u64) -> Result<(), CoreError> {
+        if self.session(session_id).is_some_and(|session| session.agent.capture() == Capture::Snapshot) {
+            self.read_log_of(session_id);
+        }
         let snapshot = self.session(session_id).and_then(|session| {
             let found = Found { id: session_id.to_owned(), transcript: session.transcript.clone()? };
             let agent = session.agent;
@@ -1064,6 +1131,9 @@ impl Core {
 
     /// Whether any of the session's transcripts has more to read.
     async fn tail_session_up_to(&mut self, session_id: &str, limit: u64) -> Result<bool, CoreError> {
+        if self.session(session_id).is_some_and(|session| session.transcript.is_none()) {
+            self.read_log_of(session_id);
+        }
         let Some(session) = self.session(session_id) else {
             return Ok(false);
         };
@@ -1190,6 +1260,7 @@ impl Core {
     /// indexes and the turn marks it carries for agents without Silt's
     /// hooks.
     pub(crate) fn stage_line(&mut self, session_id: &str, key: &str, line: String) -> Result<StagedLine, CoreError> {
+        self.read_log_of(session_id);
         // An agent still running may send a line after its thread was
         // purged here.
         let session = self

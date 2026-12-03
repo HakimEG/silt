@@ -2093,6 +2093,8 @@ impl Core {
             if let Some(session) = self.session_mut(&id) {
                 session.live = false;
                 session.in_turn = false;
+                let agent = session.record.agent.clone();
+                self.store.session_ended(&agent, &id, now_ms()).await?;
             }
         }
         Ok(())
@@ -2110,10 +2112,9 @@ impl Core {
         let (checkout_id, checkout, agent_id, name) =
             (run.checkout_id, run.checkout.clone(), run.info.id.clone(), run.info.name.clone());
         let earlier = run.load.take().filter(|(_, earlier)| loaded && earlier == native);
-        if let Some(session) = earlier.and_then(|(id, _)| self.session_mut(&id)) {
-            session.live = true;
-            session.record.checkout_id = checkout_id;
-            let id = session.record.session_id.clone();
+        if let Some((id, _)) = earlier
+            && self.continue_session(&id, checkout_id).await?
+        {
             self.acp.get_mut(&thread).expect("caller checked").session = Some(id);
             return Ok(());
         }

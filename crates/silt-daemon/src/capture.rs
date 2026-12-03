@@ -92,6 +92,7 @@ impl Core {
     /// what the agent should hear.
     pub(crate) async fn capture(&mut self, event: &str, input: &HookInput) -> Result<HookReply, CoreError> {
         let session_id = input.session_id.as_str();
+        self.read_log_of(session_id);
         let Some(session) = self.session(session_id) else {
             return Ok(HookReply::default());
         };
