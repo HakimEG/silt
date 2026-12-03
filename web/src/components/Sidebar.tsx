@@ -599,7 +599,30 @@ function kindLine(backend: Backend): { said: string; tone: DotTone } {
       return { said: `couldn’t connect${backend.reason ? `: ${backend.reason}` : ''}`, tone: 'danger' }
     return { said: 'over SSH · not connected', tone: 'idle' }
   }
-  return { said: backend.kind === 'wsl' ? 'WSL' : 'this computer', tone: 'ok' }
+  if (backend.kind === 'wsl') return wslLine(backend)
+  return { said: 'this computer', tone: 'ok' }
+}
+
+/** A distribution's daemon as the desktop app brings it up (ADR 0160); an older app tells nothing of it. */
+function wslLine(backend: Backend): { said: string; tone: DotTone } {
+  switch (backend.state) {
+    case 'connecting':
+      return { said: `WSL · ${backend.step ?? 'starting'}…`, tone: 'idle' }
+    case 'connected':
+      return { said: 'WSL · connected', tone: 'ok' }
+    case 'failed':
+      return { said: `couldn’t start${backend.reason ? `: ${backend.reason}` : ''}`, tone: 'danger' }
+    case 'idle':
+      return { said: 'WSL · not running', tone: 'idle' }
+    default:
+      return { said: 'WSL', tone: 'ok' }
+  }
+}
+
+/** Whether a backend answers: this computer always, a machine over SSH or a distribution once connected (ADR 0160). */
+function isConnected(backend: Backend): boolean {
+  if (backend.kind === 'ssh' || (backend.kind === 'wsl' && backend.state)) return backend.state === 'connected'
+  return true
 }
 
 /**
@@ -657,9 +680,7 @@ function MachineMenu({
     close()
     void navigate({ to: '/settings/$section', params: { section } })
   }
-  const connected = backends.filter(
-    (backend) => backend.id === current || backend.kind !== 'ssh' || backend.state === 'connected',
-  ).length
+  const connected = backends.filter((backend) => backend.id === current || isConnected(backend)).length
   const waitingAll =
     waiting + listings.filter((listing) => listing.id !== current).reduce((sum, listing) => sum + countsOf(listing).needsYou, 0)
   const runningAll =
@@ -806,17 +827,21 @@ function MachineFooter({
   const shownName = backends.find((backend) => backend.id === current)?.label ?? 'This computer'
   const isLost = new Set(lost.map((backend) => backend.id))
   const connected = backends.filter(
-    (backend) => (backend.id === current || backend.kind !== 'ssh' || backend.state === 'connected') && !isLost.has(backend.id),
+    (backend) => (backend.id === current || isConnected(backend)) && !isLost.has(backend.id),
   ).length
+  // A distribution coming up, which the window doesn't show or switch to (ADR 0160).
+  const starting = backends.filter(
+    (backend) => backend.kind === 'wsl' && backend.state === 'connecting' && backend.id !== current && !backend.switching,
+  )
   const allSaid = all
     ? lost.length > 0
       ? `${connected} connected · lost ${lost.map(machineName).join(', ')}`
       : `${connected} connected · showing ${shownName}`
     : null
-  const said = [
-    sync ? 'Sync failing' : signIn ? 'Synced' : 'Not synced',
-    running > 0 ? `${running} running` : 'nothing running',
-  ].join(' · ')
+  // With no server signed in to, there's no sync to speak of.
+  const said = [sync ? 'Sync failing' : signIn ? 'Synced' : null, running > 0 ? `${running} running` : 'nothing running']
+    .filter(Boolean)
+    .join(' · ')
   return (
     <div className="relative flex flex-col gap-1 border-t border-line pt-1.5">
       <SnowDrift seed={3} />
@@ -850,19 +875,31 @@ function MachineFooter({
           <span className="truncate">
             {switching.kind === 'ssh' && switching.state !== 'connected'
               ? `Connecting to ${switching.label}…`
-              : `Opening it on ${machineName(switching)}…`}
+              : switching.kind === 'wsl' && switching.state === 'connecting'
+                ? `Starting ${switching.label}…${switching.step ? ` ${switching.step}` : ''}`
+                : `Opening it on ${machineName(switching)}…`}
           </span>
         </div>
       )}
+      {starting.map((backend) => (
+        <div key={backend.id} role="status" className="flex items-center gap-2 px-2 text-xs text-fg-2">
+          <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+            <Spinner />
+          </span>
+          <span className="truncate">Starting {backend.label}…</span>
+        </div>
+      ))}
       {all &&
-        loading.map((backend) => (
-          <div key={backend.id} role="status" className="flex items-center gap-2 px-2 text-xs text-fg-2">
-            <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-              <Spinner />
-            </span>
-            <span className="truncate">Getting {machineName(backend)}’s threads…</span>
-          </div>
-        ))}
+        loading
+          .filter((backend) => !starting.some((coming) => coming.id === backend.id))
+          .map((backend) => (
+            <div key={backend.id} role="status" className="flex items-center gap-2 px-2 text-xs text-fg-2">
+              <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                <Spinner />
+              </span>
+              <span className="truncate">Getting {machineName(backend)}’s threads…</span>
+            </div>
+          ))}
     </div>
   )
 }

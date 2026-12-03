@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { SeasonalShow } from '../api'
-import { untilMidnight } from '../seasonal'
-import { BranchFireworks, SeasonalHat, SeasonalLights, SeasonalTree, SnowDrift } from './Seasonal'
+import { untilMidnight, useAway } from '../seasonal'
+import { BranchFireworks, SeasonalHat, SeasonalLights, SeasonalTree, SnowDrift, ThreadSnow } from './Seasonal'
 
-function decorations(show: SeasonalShow) {
+function decorations(show: SeasonalShow, snow = true) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async () =>
@@ -17,7 +17,7 @@ function decorations(show: SeasonalShow) {
           light: 'nous-light',
           dark: 'nous-dark',
           text: {},
-          seasonal: { show, snow: true },
+          seasonal: { show, snow },
         },
       }),
     ),
@@ -34,6 +34,9 @@ function decorations(show: SeasonalShow) {
       <h2 className="relative">
         <SeasonalTree />
       </h2>
+      <div className="relative">
+        <ThreadSnow quiet />
+      </div>
     </QueryClientProvider>,
   )
 }
@@ -108,4 +111,39 @@ test('in the new year the fireworks go off the first time, and not again', async
 
 test('on 31 December they wait for local midnight', () => {
   expect(untilMidnight(new Date(2026, 11, 31, 23, 59, 30).getTime())).toBe(30_000)
+})
+
+test('at Christmas a quiet thread has a canvas for snow, hidden from screen readers; not with Falling snow off', async () => {
+  window.__siltDesktop = {}
+  decorations('auto')
+  const canvas = await screen.findByTestId('seasonal-thread-snow')
+  expect(canvas.getAttribute('aria-hidden')).toBe('true')
+  cleanup()
+  decorations('auto', false)
+  await screen.findByTestId('seasonal-lights')
+  await waitFor(() => expect(screen.queryByTestId('seasonal-thread-snow')).toBeNull())
+})
+
+test('at New Year no snow falls on a thread', async () => {
+  vi.setSystemTime(new Date(2027, 0, 2, 12))
+  window.__siltDesktop = {}
+  decorations('auto')
+  await screen.findByTestId('seasonal-streamers')
+  expect(screen.queryByTestId('seasonal-thread-snow')).toBeNull()
+})
+
+test('left alone long enough the person is away, and any input brings them back', () => {
+  vi.useFakeTimers()
+  const { result } = renderHook(() => useAway(1000))
+  expect(result.current).toBe(false)
+  act(() => vi.advanceTimersByTime(900))
+  fireEvent.pointerMove(window)
+  act(() => vi.advanceTimersByTime(900))
+  expect(result.current).toBe(false)
+  act(() => vi.advanceTimersByTime(1200))
+  expect(result.current).toBe(true)
+  act(() => {
+    fireEvent.keyDown(window, { key: 'a' })
+  })
+  expect(result.current).toBe(false)
 })

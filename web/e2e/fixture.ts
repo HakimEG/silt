@@ -136,3 +136,10 @@ export async function pickModel(scope: Page | Locator, name: string) {
   const page = 'page' in scope && typeof scope.page === 'function' ? (scope as Locator).page() : (scope as Page)
   await page.getByRole('menu', { name: 'model' }).getByRole('menuitemradio', { name }).click()
 }
+
+/** Picks what the thread's changes compare, from the options of how the diff shows. */
+export async function compare(page: Page, label: string) {
+  await page.getByRole('button', { name: 'How the diff shows' }).click()
+  await page.getByRole('radiogroup', { name: 'compare' }).getByRole('radio', { name: label }).check()
+  await page.keyboard.press('Escape')
+}

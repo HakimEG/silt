@@ -119,7 +119,7 @@ function useWorkspaces(): {
       choices: [
         {
           name: 'Everything',
-          sub: 'every server and this machine',
+          sub: servers.length > 0 ? 'every server and this machine' : 'this machine',
           brief: servers.length > 0 ? 'every server and this machine' : 'this machine',
           long: 'everything',
           workspace: { kind: 'all' },
@@ -144,18 +144,23 @@ function useWorkspaces(): {
         ],
       }
     }),
-    {
-      label: 'Not synced',
-      choices: [
-        {
-          name: 'This machine',
-          sub: `${counted(projectCount(null, null), 'project', 'projects')} · history stays here`,
-          brief: 'not synced',
-          long: 'this machine',
-          workspace: { kind: 'local' },
-        },
-      ],
-    },
+    // With no server, everything is this machine's, as "Everything" says.
+    ...(servers.length === 0
+      ? []
+      : [
+          {
+            label: 'Not synced',
+            choices: [
+              {
+                name: 'This machine',
+                sub: `${counted(projectCount(null, null), 'project', 'projects')} · history stays here`,
+                brief: 'not synced',
+                long: 'this machine',
+                workspace: { kind: 'local' } as Workspace,
+              },
+            ],
+          },
+        ]),
   ]
   const workspaces = useQuery({ queryKey: keys.workspaces, queryFn: api.workspaces, enabled: !hosted() })
   if (!hosted() && workspaces.data?.saved) {

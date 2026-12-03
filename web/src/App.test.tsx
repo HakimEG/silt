@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from './App'
 import type { ThreadSummary } from './api'
+import type { Backend } from './desktop'
 import { legacyPath } from './legacy'
 import { projectName, projects } from './projects'
 import { queryClient } from './query'
@@ -230,6 +231,54 @@ test('the sidebar names the workspace at its top, and at its bottom the machine,
   expect(within(menu).getByRole('button', { name: /This computer/ })).toHaveTextContent('laptop · 1 running')
   expect(within(menu).queryByRole('button', { name: 'Add a machine' })).toBeNull()
   expect(within(menu).getByRole('button', { name: /Devices and sync/ })).toHaveTextContent('silt.example.dev')
+})
+
+test('a WSL distribution coming up while the window shows This computer says how it stands, as a machine over SSH does', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path: string) => {
+      const body = path.startsWith('/api/status') ? { servers: [], sync_error: null } : []
+      return new Response(JSON.stringify(body), { status: 200 })
+    }),
+  )
+  const backends = (wsl: Partial<Backend>) => {
+    act(() => {
+      window.__siltBackends = [
+        { id: 'native', label: 'This computer', kind: 'native' },
+        { id: 'wsl:Ubuntu-24.04', label: 'WSL: Ubuntu-24.04', kind: 'wsl', ...wsl },
+      ]
+      window.dispatchEvent(new CustomEvent('silt-backends'))
+    })
+  }
+  window.__siltBackend = 'native'
+  window.__siltDesktop = { commit: 'abc', key: 'k', view: { list: 'one', mark: 'chip', markHere: false } }
+  backends({ state: 'connecting', step: 'starting the distribution' })
+  try {
+    render(<App />)
+    const machine = await screen.findByRole('button', { name: 'machine: This computer' })
+    await waitFor(() => expect(screen.getByText('Starting WSL: Ubuntu-24.04…')).toBeInTheDocument())
+    fireEvent.click(machine)
+    const row = () => within(screen.getByRole('dialog', { name: 'Switch machine' })).getByRole('button', { name: /^WSL/ })
+    expect(row()).toHaveTextContent('WSL · starting the distribution…')
+    expect(screen.getByRole('button', { name: /^All machines/ })).toHaveTextContent('1 connected')
+
+    backends({ state: 'connected' })
+    expect(row()).toHaveTextContent('WSL · connected')
+    expect(screen.getByRole('button', { name: /^All machines/ })).toHaveTextContent('2 connected')
+    expect(screen.queryByText('Starting WSL: Ubuntu-24.04…')).toBeNull()
+
+    backends({ state: 'failed', reason: 'Silt isn’t installed in the WSL distribution Ubuntu-24.04' })
+    expect(row()).toHaveTextContent('couldn’t start: Silt isn’t installed in the WSL distribution Ubuntu-24.04')
+
+    // Picked while it starts, the window stays here and says so.
+    backends({ state: 'connecting', step: 'starting Silt', switching: true })
+    expect(screen.getByText('Starting WSL: Ubuntu-24.04… starting Silt')).toBeInTheDocument()
+    expect(screen.queryByText('Starting WSL: Ubuntu-24.04…')).toBeNull()
+  } finally {
+    delete window.__siltBackends
+    delete window.__siltBackend
+    delete window.__siltDesktop
+  }
 })
 
 test('All machines lists every connected machine’s threads, marked with their machine, and the menu says how each stands', async () => {

@@ -35,6 +35,7 @@ pub(crate) fn routes() -> Router<Server> {
         .route("/app/api/threads/{id}/agent/prompt", post(prompt))
         .route("/app/api/threads/{id}/agent/steer", post(steer))
         .route("/app/api/threads/{id}/agent/cancel", post(cancel))
+        .route("/app/api/threads/{id}/agent/interrupt", post(interrupt))
         .route("/app/api/threads/{id}/agent/answer", post(answer))
         .route("/app/api/threads/{id}/agent/reply", post(reply))
         .route("/app/api/threads/{id}/agent/stop", post(stop))
@@ -660,6 +661,14 @@ async fn cancel(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, Refused> {
     relayed(&server, browser, &id, RemoteCommand::Cancel, false).await
+}
+
+async fn interrupt(
+    State(server): State<Server>,
+    Extension(browser): Extension<Browser>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Refused> {
+    relayed(&server, browser, &id, RemoteCommand::Interrupt, false).await
 }
 
 async fn stop(

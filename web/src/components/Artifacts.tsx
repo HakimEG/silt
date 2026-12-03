@@ -37,6 +37,7 @@ import { Button, Dialog, Icon, IconButton, Menu, type MenuItem, Spinner, cx, toa
 import { ArtifactCommentsButton, AskForChange } from './ArtifactComments'
 import { KindIcon, ShownImage } from './ArtifactCards'
 import { artifactMedia } from '../mediaInfo'
+import { AudioPlayer } from './Audio'
 import { VideoPlayer, ZoomableImage } from './Media'
 import { Markdown } from './Markdown'
 import { mermaidSvg, withDiagramsDrawn } from '../mermaid'
@@ -75,8 +76,8 @@ export function ArtifactList({
   if (groups.length === 0 && images.length === 0)
     return (
       <p className="px-5 py-6 text-sm text-fg-2">
-        Nothing yet. When an agent you run here makes a page, a chart or a document for you, it shows here, and images it shows
-        you are kept here too.
+        Nothing yet. When an agent you run here makes a page, a chart or a document for you, it shows here, and the images, videos
+        and sounds it shows you are kept here too.
       </p>
     )
   return (
@@ -112,7 +113,7 @@ export function ArtifactList({
       )}
       {images.length > 0 && (
         <section aria-label="images the agent showed" className="flex flex-col gap-2">
-          <h3 className="font-mono text-2xs tracking-[0.08em] text-fg-2 uppercase">Images and videos the agent showed</h3>
+          <h3 className="font-mono text-2xs tracking-[0.08em] text-fg-2 uppercase">What the agent showed</h3>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
             {images.map((image) => (
               <ShownImage key={image.entry.index} thread={thread} entry={image.entry} tile />
@@ -241,7 +242,7 @@ export function ArtifactViewer({
   const content = useQuery({
     queryKey: keys.artifact(thread, shown?.artifact.blob ?? ''),
     queryFn: () => api.artifact(thread, shown!.artifact.blob),
-    // An image or a video is read by range from its blob rather than whole (ADR 0121).
+    // An image, a video or a sound is read by range from its blob rather than whole (ADR 0121).
     enabled: Boolean(shown) && !readByBlob(shown!.artifact),
     staleTime: Infinity,
   })
@@ -928,17 +929,28 @@ function ArtifactPage({
   return <ZoomableImage layout="floating" media={{ kind: 'image', title: artifact.title, src: dataUrl(content) }} />
 }
 
-/** The kinds that are a picture, which zoom and pan rather than take the page's zoom. */
-const PICTURES = new Set(['image', 'video', 'svg', 'mermaid'])
+/** The kinds that are a picture, which zoom and pan rather than take the page's zoom, and a sound, which has neither. */
+const PICTURES = new Set(['image', 'video', 'audio', 'svg', 'mermaid'])
 
-/** An image or a video, which the panel reads by range from its blob (ADR 0121); an SVG is read as text. */
+/** An image, a video or a sound, which the panel reads by range from its blob (ADR 0121); an SVG is read as text. */
 function readByBlob(artifact: ArtifactView): boolean {
-  return artifact.kind === 'video' || (artifact.kind === 'image' && artifact.media_type !== 'image/svg+xml')
+  return (
+    artifact.kind === 'video' ||
+    artifact.kind === 'audio' ||
+    (artifact.kind === 'image' && artifact.media_type !== 'image/svg+xml')
+  )
 }
 
-/** An artifact's image, zoomable, or its video, beside the conversation. */
+/** An artifact's image, zoomable, its video or its sound, beside the conversation. */
 function PanelMedia({ thread, artifact }: { thread: string; artifact: ArtifactView }) {
   const media = artifactMedia(thread, artifact)
+  if (media.kind === 'audio')
+    return (
+      <div className="absolute inset-0 flex flex-col justify-center gap-2 overflow-auto bg-bg p-6">
+        <AudioPlayer media={media} variant="panel" />
+        <p className="text-2xs text-fg-3">{media.meta}</p>
+      </div>
+    )
   if (media.kind === 'video')
     return (
       <div className="absolute inset-0 grid place-items-center overflow-auto bg-bg p-4">

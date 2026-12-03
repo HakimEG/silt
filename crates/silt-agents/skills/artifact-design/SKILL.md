@@ -70,7 +70,7 @@ Silt inserts its policy and a small script right after the doctype. Leave the re
 - **Comments.** The person selects text in the page to comment on it, and the comments come back to you as a prompt for a new version. Keep text selectable (never `user-select: none` on content), and keep the words you'd expect them to quote in real text, not in images or canvas.
 - **Width.** The page opens in a panel beside the conversation, often only 420–700px wide, and in a full view as wide as the window. On a phone it fills the screen, at about 360px. Design it to work at every one of those.
 
-**Size.** A page is at most 10 MiB, everything inlined included. An image or a video shown as its own artifact has no limit.
+**Size.** A page is at most 10 MiB, everything inlined included. An image, a video or a sound shown as its own artifact has no limit.
 
 **No redaction.** An artifact is kept and synced as written. Never put a secret, token, password, private key or anything from an `.env` file into one, even as an example.
 

@@ -568,7 +568,9 @@ pub(crate) async fn kept_kinds(
     let acknowledged = blobs.acknowledged().await?;
     let kind = |file: &silt_store::KeptFile| {
         let hash = file.hash;
-        if held.contains(&hash) {
+        // Held back with no server to hand it off to, it's only here as all
+        // of its thread is.
+        if held.contains(&hash) && naming.get(&hash).is_none_or(|naming| naming.families.iter().any(&servered)) {
             return KeptKind::Held;
         }
         if refused.contains(&hash) {
@@ -798,9 +800,9 @@ fn budget() -> u64 {
 mod tests {
     use std::process::Command;
 
-    use silt_log::{Author, ConvOp, Delta, Family, GitOp, Op};
+    use silt_log::{Author, ConvOp, Delta, Family, GitOp, Op, SessionRef};
     use silt_proto::view::GraphQuery;
-    use silt_store::{Store, ThreadRecord};
+    use silt_store::{SessionRecord, Store, ThreadRecord};
     use silt_types::ActorId;
     use tokio::sync::{mpsc, oneshot};
 
@@ -1189,6 +1191,19 @@ mod tests {
         );
         assert_eq!(kinds.held, vec![(hashes[3], size)]);
         assert_eq!(evict_blobs(&store, weighing()).await.expect("evicts").blobs, 2, "what's on a server is what can go");
+    }
+
+    #[tokio::test]
+    async fn a_held_file_with_no_server_to_hand_it_off_to_is_local() {
+        use crate::protocol::{KeptKind, KeptPart};
+        let (_data, store, hashes) = store_of(|hashes| vec![file_of(hashes[0], "model.bin")], &[4]).await;
+        store.blobs().hold_upload(hashes[0], &FAMILY.to_string()).await.expect("holds");
+        let size = SIZE as u64;
+        let kinds = kept_kinds(&store, evicting(0), |_| false).await.expect("counts");
+        assert_eq!(kinds.parts, vec![KeptPart { kind: KeptKind::Local, bytes: size, files: 1 }]);
+        assert!(kinds.held.is_empty(), "nothing to hand off");
+        let kinds = kept_kinds(&store, evicting(0), |_| true).await.expect("counts");
+        assert_eq!(kinds.held, vec![(hashes[0], size)], "a server makes it one to hand off");
     }
 
     #[tokio::test]
@@ -1666,5 +1681,96 @@ mod tests {
             .find(|summary| summary.id == THREAD.to_string())
             .and_then(|summary| summary.title);
         assert_eq!(title.as_deref(), Some("renamed while held"));
+    }
+
+    #[tokio::test]
+    async fn families_sharing_a_clone_each_know_it_at_start() {
+        let (data, repo, store) = store_with_thread().await;
+        let elsewhere = tempfile::tempdir().expect("temp dir");
+        let roots = [repo.path(), repo.path(), elsewhere.path(), std::path::Path::new("")];
+        for (n, root) in (20..).zip(roots) {
+            let thread = ThreadRecord {
+                id: ThreadId(n),
+                family: FamilyId(n),
+                repo_root: root.to_owned(),
+                repo: String::new(),
+                created_ms: 2,
+                owner: String::new(),
+            };
+            store.create_thread(&thread).await.expect("thread");
+        }
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let clone = silt_git::Repo::discover(repo.path()).expect("a clone").root().to_owned();
+        let known: Vec<_> = [FAMILY, FamilyId(20), FamilyId(21), FamilyId(22), FamilyId(23)]
+            .iter()
+            .map(|family| core.families.root(family).map(ToOwned::to_owned))
+            .collect();
+        assert_eq!(known, [Some(clone.clone()), Some(clone.clone()), Some(clone), None, None]);
+    }
+
+    fn started(agent: &str, id: &str) -> Op {
+        Op::Conv(ConvOp::SessionStarted {
+            session: SessionRef { agent: agent.into(), id: id.into() },
+            cwd: "/work/sub".into(),
+            checkout_root: "/work".into(),
+        })
+    }
+
+    /// Records `sessions`, as agent and id, as working in the thread's clone.
+    async fn with_sessions(store: &Store, repo: &std::path::Path, sessions: &[(&str, &str)]) {
+        let checkout = store.add_checkout(THREAD, repo, ActorId(5), false, 1).await.expect("checkout");
+        for (agent, id) in sessions {
+            let record =
+                SessionRecord { agent: (*agent).into(), session_id: (*id).into(), thread: THREAD, checkout_id: checkout.id };
+            store.add_session(&record, 2).await.expect("session");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_reads_a_sessions_family_only_once_the_session_is_used() {
+        let (data, repo, store) = store_with(vec![started("claude-code", "s1"), started("acp", "a1")]).await;
+        with_sessions(&store, repo.path(), &[("claude-code", "s1"), ("acp", "a1")]).await;
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        assert!(!core.families.is_loaded(&FAMILY), "neither agent needs what its session recorded to read on");
+
+        let resumed = core.start_session(repo.path(), "claude-code", Some("s1"), false, true).await.expect("resumes");
+        assert_eq!(resumed.thread, THREAD.to_string(), "a resumed session stays in its own thread");
+        assert_eq!(resumed.agent_cwd, std::path::PathBuf::from("/work/sub"));
+        assert!(core.families.is_loaded(&FAMILY), "read once used");
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_agent_reads_on_is_read_at_start_unless_it_ended() {
+        for ended in [false, true] {
+            let (data, repo, store) = store_with(vec![started("codex", "x1")]).await;
+            with_sessions(&store, repo.path(), &[("codex", "x1")]).await;
+            if ended {
+                store.session_ended("codex", "x1", 3).await.expect("ended");
+            }
+            let (events, _inbox) = mpsc::unbounded_channel();
+            let core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+            assert_eq!(core.families.is_loaded(&FAMILY), !ended, "ended: {ended}");
+            assert_eq!(core.session("x1").expect("taken either way").log_unread, ended);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_acp_session_ends_with_its_daemon_and_runs_again_when_its_agent_loads_it() {
+        let (data, repo, store) = store_with(vec![started("acp", "a1")]).await;
+        with_sessions(&store, repo.path(), &[("acp", "a1")]).await;
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
+        let ended = core.store.ended_sessions().await.expect("ended");
+        assert!(ended.contains(&("acp".to_owned(), "a1".to_owned())), "no ACP agent outlives its daemon");
+
+        let checkout = core.session("a1").expect("taken").record.checkout_id;
+        assert!(core.continue_session("a1", checkout).await.expect("continues"));
+        assert!(core.store.ended_sessions().await.expect("ended").is_empty(), "it runs again");
+        let session = core.session("a1").expect("taken");
+        assert!(session.live && !session.log_unread);
+        assert_eq!(session.agent_cwd, std::path::PathBuf::from("/work/sub"));
+        assert!(!core.continue_session("gone", checkout).await.expect("answers"), "one not recorded here starts its own");
     }
 }

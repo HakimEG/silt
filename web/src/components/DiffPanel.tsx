@@ -8,8 +8,7 @@ import { keptView } from '../reviewView'
 import { itemOf, useReview } from '../review'
 import { useActions } from '../shortcuts'
 import { useThreadDiff } from '../threadDiff'
-import { Button, Counts, Icon, Input, Popover, Select, Skeleton, Tabs, buttonClass } from '../ui'
-import { ChipSelect } from './ChipSelect'
+import { Button, Counts, Icon, Input, Popover, Select, Skeleton, Tabs, buttonClass, cx } from '../ui'
 import { type DiffLayout, DiffView } from './DiffView'
 import { useTextSettings } from '../text'
 import { FinishReview } from './FinishReview'
@@ -29,7 +28,8 @@ export const DiffPanel = memo(function DiffPanel({
   agent,
   working = false,
   wide = false,
-  controlsIn,
+  optionsIn,
+  comparedIn,
 }: {
   thread: string
   /** After a comment is made or changes, for the thread's other views of them. */
@@ -40,8 +40,10 @@ export const DiffPanel = memo(function DiffPanel({
   working?: boolean
   /** Room for the diff side by side. */
   wide?: boolean
-  /** The panel's toolbar under its tabs, for what it compares and how; above the diff without it. */
-  controlsIn?: HTMLElement | null
+  /** Where the button for how the diff shows goes, in the row of the panel's tabs; above the diff without it. */
+  optionsIn?: HTMLElement | null
+  /** Where what the diff compares is said when it isn't the whole thread, under the tabs; above the diff without it. */
+  comparedIn?: HTMLElement | null
 }) {
   const [view, setView] = useState<View>('thread')
   // Side by side only where both sides fit, until the person picks.
@@ -91,49 +93,75 @@ export const DiffPanel = memo(function DiffPanel({
   const listed = stats.data ?? []
   const added = listed.reduce((sum, file) => sum + file.added, 0)
   const removed = listed.reduce((sum, file) => sum + file.removed, 0)
-  // How much the diff shown changed and what it compares, then how it shows, which is set once in a while.
-  const controls = (
-    <>
-      {stats.data && (
-        <span className="flex items-center gap-2 whitespace-nowrap">
-          <span className="text-fg-1">
-            {listed.length} {listed.length === 1 ? 'file' : 'files'}
-          </span>
-          {(added > 0 || removed > 0) && <Counts added={added} removed={removed} />}
-        </span>
-      )}
-      <ChipSelect
-        label="compare"
-        value={view}
-        onChange={(chosen) => setView(chosen as View)}
-        options={VIEWS.map((choice) => ({ id: choice.id, name: choice.label }))}
-      />
-      <span className="ml-auto">
-        <Popover
-          label="How the diff shows"
-          triggerLabel="How the diff shows"
-          align="right"
-          triggerClassName={buttonClass('ghost')}
-          panelClassName="flex w-64 flex-col gap-1.5 p-2"
-          trigger={<Icon name="sliders" className="h-4 w-4" />}
-        >
-          <p className="px-1 text-2xs text-fg-2">Layout</p>
-          <Tabs label="layout" tabs={LAYOUTS} value={layout} onChange={setPicked} />
-          <div className="my-0.5 border-t border-line-subtle" />
-          <span className="px-1">
-            <HideGitBox on={hideGitSetting} onChange={setHideGit} disabled={view === 'main'} />
-            {shared && <HideOthersBox on={hideOthersSetting} onChange={setHideOthers} disabled={view === 'main'} />}
-          </span>
-        </Popover>
+  // How it shows, and what it compares, which is set once in a while; the tab above already counts the whole thread.
+  const options = (
+    <Popover
+      label="How the diff shows"
+      triggerLabel="How the diff shows"
+      align="right"
+      triggerClassName={buttonClass('ghost')}
+      panelClassName="flex w-64 flex-col gap-1.5 p-2"
+      trigger={<Icon name="sliders" className="h-4 w-4" />}
+    >
+      <p className="px-1 text-2xs text-fg-2">Compare</p>
+      <div role="radiogroup" aria-label="compare" className="flex flex-col px-1">
+        {VIEWS.map((choice) => (
+          <label
+            key={choice.id}
+            className={cx(
+              'flex min-h-8 items-center gap-1.5 text-xs max-md:min-h-11',
+              choice.id === view ? 'text-fg-1' : 'text-fg-2',
+            )}
+          >
+            <input
+              type="radio"
+              name="compare"
+              checked={choice.id === view}
+              onChange={() => setView(choice.id)}
+              className="accent-[var(--accent)] max-md:h-5 max-md:w-5"
+            />
+            {choice.label}
+          </label>
+        ))}
+      </div>
+      <div className="my-0.5 border-t border-line-subtle" />
+      <p className="px-1 text-2xs text-fg-2">Layout</p>
+      <Tabs label="layout" tabs={LAYOUTS} value={layout} onChange={setPicked} />
+      <div className="my-0.5 border-t border-line-subtle" />
+      <span className="px-1">
+        <HideGitBox on={hideGitSetting} onChange={setHideGit} disabled={view === 'main'} />
+        {shared && <HideOthersBox on={hideOthersSetting} onChange={setHideOthers} disabled={view === 'main'} />}
       </span>
-    </>
+    </Popover>
+  )
+  const compared = view !== 'thread' && (
+    <span
+      data-testid="diff-compared"
+      className="inline-flex items-center gap-1.5 rounded-sm border border-line bg-elevated px-2 py-0.5 text-xs text-fg-1 max-md:min-h-11"
+    >
+      {comparedLabel(view, other, commit)}
+      {stats.data && (
+        <>
+          {(added > 0 || removed > 0) && <Counts added={added} removed={removed} />}
+          <span className="font-mono text-2xs text-fg-2" title={`${listed.length} ${listed.length === 1 ? 'file' : 'files'}`}>
+            · {listed.length}
+          </span>
+        </>
+      )}
+    </span>
   )
   return (
     <section ref={section} aria-label="changes" className="flex flex-col gap-3">
-      {controlsIn ? (
-        createPortal(controls, controlsIn)
+      {optionsIn && comparedIn ? (
+        <>
+          {createPortal(options, optionsIn)}
+          {compared && createPortal(compared, comparedIn)}
+        </>
       ) : (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-fg-2">{controls}</div>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-fg-2">
+          {compared}
+          <span className="ml-auto">{options}</span>
+        </div>
       )}
       {view === 'other' && (
         <div className="flex flex-wrap items-center gap-2">
@@ -229,6 +257,14 @@ export function HiddenNote({ hidden }: { hidden: Hidden }) {
       Without {left.join(', or ')}; what's on disk may differ.
     </p>
   )
+}
+
+/** What a diff other than the whole thread's compares, as the bar under the tabs says. */
+function comparedLabel(view: View, other: string, commit: string): string {
+  if (view !== 'other') return VIEWS.find((choice) => choice.id === view)?.label ?? view
+  if (other === 'last-commit') return 'Since the last commit'
+  if (other === 'commit') return commit ? `Since ${commit}` : 'Since a commit'
+  return 'Since the merge base'
 }
 
 /** How wide the panel must be for a diff side by side, in pixels. */

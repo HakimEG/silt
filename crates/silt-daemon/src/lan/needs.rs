@@ -150,6 +150,7 @@ impl Request {
             | Self::MayUpload
             | Self::AcpSteer { .. }
             | Self::AcpCancel { .. }
+            | Self::AcpInterrupt { .. }
             | Self::QueueAdd { .. }
             | Self::QueueEdit { .. }
             | Self::QueueMove { .. }
@@ -325,6 +326,7 @@ mod tests {
         assert_eq!(Request::Status.needs().allowed(&phone), Ok(()));
         assert_eq!(Request::AcpCancel { thread: thread() }.needs().allowed(&phone), Err("send prompts"));
         assert_eq!(Request::AcpCancel { thread: thread() }.needs().allowed(&Capabilities::ALL), Ok(()));
+        assert_eq!(Request::AcpInterrupt { thread: thread() }.needs().allowed(&phone), Err("send prompts"));
         assert_eq!(Request::LanTurn { on: false }.needs().allowed(&Capabilities::ALL), Err("change this machine's settings"));
         assert_eq!(Request::Shutdown.needs().allowed(&Capabilities::ALL), Err("change this machine's settings"));
     }

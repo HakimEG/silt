@@ -1,5 +1,5 @@
-// What the viewer and the player show (ADR 0121): an image by its previews and its original, a video by its blob,
-// and how each reads in a caption.
+// What the viewer and the players show (ADR 0121): an image by its previews and its original, a video or a sound by
+// its blob, and how each reads in a caption.
 
 import { blobUrl, type ArtifactView, type ImageView, type PreviewView } from './api'
 
@@ -32,7 +32,22 @@ export interface VideoMedia {
   state?: { thread: string; blob: string; size: number }
 }
 
-export type Media = ImageMedia | VideoMedia
+export interface AudioMedia {
+  kind: 'audio'
+  title: string
+  meta?: string
+  src: string
+  mediaType: string
+  /** How many bytes it is, which says whether its waveform is drawn. */
+  size: number
+  download?: string
+  state?: { thread: string; blob: string; size: number }
+}
+
+/** What opens in the viewer over the whole window; a sound plays where it is. */
+export type Viewable = ImageMedia | VideoMedia
+
+export type Media = Viewable | AudioMedia
 
 /** The long edge of the preview the viewer opens on. */
 export const VIEWER_EDGE = 2048
@@ -45,7 +60,7 @@ export function sizeOf(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
-/** A time in a video: `0:06`, `12:40`, `1:02:09`. */
+/** A time in a video or a sound: `0:06`, `12:40`, `1:02:09`. */
 export function clock(seconds: number): string {
   const total = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0
   const hours = Math.floor(total / 3600)
@@ -61,22 +76,44 @@ export function formatOf(mediaType: string): string {
     'video/quicktime': 'MOV',
     'video/webm': 'WebM',
     'video/x-matroska': 'MKV',
+    'audio/mpeg': 'MP3',
+    'audio/mp4': 'M4A',
+    'audio/x-matroska': 'MKA',
     'image/svg+xml': 'SVG',
     'image/jpeg': 'JPEG',
   }
   return named[mediaType] ?? mediaType.replace(/^\w+\//, '').toUpperCase()
 }
 
-/** What a binary file is, by its name: an image or a video plays on its page (ADR 0121). */
+/** What a binary file is, by its name: an image, a video or a sound plays on its page (ADR 0121). */
 export function binaryKind(path: string): string {
   const extension = path.split('.').pop()?.toLowerCase() ?? ''
   if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(extension)) return 'image'
   if (['mp4', 'm4v', 'mov', 'webm', 'mkv'].includes(extension)) return 'video'
+  if (['mp3', 'wav', 'ogg', 'oga', 'opus', 'flac', 'm4a', 'aac', 'weba', 'mka'].includes(extension)) return 'audio'
   return 'binary'
 }
 
 export function isVideo(mediaType: string): boolean {
   return mediaType.startsWith('video/')
+}
+
+export function isAudio(mediaType: string): boolean {
+  return mediaType.startsWith('audio/')
+}
+
+/** A sound of the thread's blob `blob`, played from it by range. */
+function sound(thread: string, title: string, blob: string, mediaType: string, size: number, name?: string): AudioMedia {
+  return {
+    kind: 'audio',
+    title,
+    meta: metaOf(mediaType, size),
+    src: blobUrl(thread, blob),
+    mediaType,
+    size,
+    download: blobUrl(thread, blob, { download: name ?? title }),
+    state: { thread, blob, size },
+  }
 }
 
 /** The caption's facts: format, pixels and size. */
@@ -119,9 +156,10 @@ function viewed(
   }
 }
 
-/** An image or a video an agent showed, or an artifact's version of one. */
+/** An image, a video or a sound an agent showed, or an artifact's version of one. */
 export function artifactMedia(thread: string, artifact: ArtifactView): Media {
   const title = artifact.caption ?? artifact.title
+  if (isAudio(artifact.media_type)) return sound(thread, title, artifact.blob, artifact.media_type, artifact.size)
   if (isVideo(artifact.media_type))
     return {
       kind: 'video',
@@ -144,11 +182,12 @@ export function artifactMedia(thread: string, artifact: ArtifactView): Media {
   )
 }
 
-/** A prompt's image or video, kept as a blob or carried in its line. */
+/** A prompt's image, video or sound, kept as a blob or carried in its line. */
 export function entryMedia(thread: string | undefined, image: ImageView, title: string): Media | null {
   const stored = image.stored
   if (stored && thread) {
     const name = stored.name ?? title
+    if (isAudio(image.media_type)) return sound(thread, name, stored.blob, image.media_type, stored.size, name)
     if (isVideo(image.media_type))
       return {
         kind: 'video',

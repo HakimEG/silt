@@ -2,6 +2,7 @@ import { useContext, useEffect, useMemo, useState } from 'react'
 import { api, type AutoView, type HistoryEntry, type QuestionAsked, type QuestionView } from '../api'
 import { ArtifactActions } from '../artifactActions'
 import { entryMedia, formatOf, sizeOf, thumbSrc } from '../mediaInfo'
+import { AudioPlayer } from './Audio'
 import { KeptHereOnly, MediaViewer } from './Media'
 import { LiveQuestions } from '../liveQuestions'
 import { message } from '../query'
@@ -14,7 +15,7 @@ import { EditCard } from './EditCard'
 import { Markdown } from './Markdown'
 import { linesOf, useWhole } from '../wholeEntry'
 
-/** A picture or a video a prompt or a tool carried, small, opening in the viewer (ADR 0121). */
+/** A picture or a video a prompt or a tool carried, small, opening in the viewer (ADR 0121); a sound plays in place. */
 export function ImageThumb({ entry: given, from }: { entry: HistoryEntry; from: string }) {
   const [open, setOpen] = useState<{ at?: number } | null>(null)
   const thread = useContext(ArtifactActions)?.thread
@@ -30,6 +31,16 @@ export function ImageThumb({ entry: given, from }: { entry: HistoryEntry; from: 
   if (!media) return <span className="text-2xs text-fg-2">An image too large to show here ({image.media_type})</span>
   const size = image.stored ? image.stored.size : (image.data.length * 3) / 4
   const facts = `${formatOf(image.media_type)} · ${image.stored ? sizeOf(size) : imageSize(image.data)} · ${from}`
+  if (media.kind === 'audio')
+    return (
+      <figure className="flex w-fit max-w-full flex-col gap-1" data-testid="prompt-audio">
+        <AudioPlayer media={media} variant="compact" />
+        <figcaption className="text-2xs text-fg-2">
+          {media.title} · {facts}
+        </figcaption>
+        <KeptHereOnly state={media.state} />
+      </figure>
+    )
   const video = media.kind === 'video'
   return (
     <figure className="flex w-fit flex-col gap-1">
