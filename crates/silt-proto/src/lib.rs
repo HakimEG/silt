@@ -42,7 +42,7 @@ pub mod view;
 /// `silt:memory` and `silt:memory/<project>`, kept private and out of every
 /// org (ADR 0137). 28: the sizes of the large files a machine holds back
 /// until Hand off, told the server after the push naming them (ADR 0146).
-pub const PROTOCOL: u32 = 29;
+pub const PROTOCOL: u32 = 30;
 pub const PROTOCOL_HEADER: &str = "silt-protocol";
 pub const GENERATION_HEADER: &str = "silt-generation";
 
@@ -1543,7 +1543,10 @@ pub enum RemoteCommand {
         #[serde(default)]
         answers: Option<Vec<(String, Vec<String>)>>,
     },
+    /// Stops the turn and the subagents left running in the background.
     Cancel,
+    /// Stops the turn only, as Send now on a waiting steer does.
+    Interrupt,
     Stop,
     Preset {
         preset: String,
@@ -1651,7 +1654,9 @@ impl Capabilities {
     pub fn allow(&self, command: &RemoteCommand) -> Result<(), &'static str> {
         let (allowed, needs) = match command {
             RemoteCommand::Answer { .. } | RemoteCommand::Reply { .. } => (self.answer_permissions, "answer permissions"),
-            RemoteCommand::Prompt { .. } | RemoteCommand::Queue { .. } | RemoteCommand::Steer { .. } | RemoteCommand::Cancel => {
+            RemoteCommand::Prompt { .. } | RemoteCommand::Queue { .. } | RemoteCommand::Steer { .. }
+            | RemoteCommand::Cancel
+            | RemoteCommand::Interrupt => {
                 (self.send_prompts, "send prompts")
             }
             RemoteCommand::Start { .. }

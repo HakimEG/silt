@@ -284,6 +284,7 @@ impl Core {
             RemoteCommand::Answer { id, option } => Request::AcpAnswer { thread, id, option },
             RemoteCommand::Reply { id, answers } => Request::AcpReply { thread, id, answers },
             RemoteCommand::Cancel => Request::AcpCancel { thread },
+            RemoteCommand::Interrupt => Request::AcpInterrupt { thread },
             RemoteCommand::Stop => Request::AcpStop { thread },
             RemoteCommand::Preset { preset: chosen } => Request::AgentPreset { thread, preset: preset(chosen)? },
             RemoteCommand::Mode { mode } => Request::AcpMode { thread, mode },
@@ -552,6 +553,7 @@ impl Core {
                 return self.elsewhere_of(thread).map(|_| Elsewhere::Refuse("stop it from the machine running the agent"));
             }
             Request::AcpCancel { thread } => (thread, RemoteCommand::Cancel),
+            Request::AcpInterrupt { thread } => (thread, RemoteCommand::Interrupt),
             Request::AcpAnswer { thread, id, option } => (thread, RemoteCommand::Answer { id: *id, option: option.clone() }),
             Request::AcpReply { thread, id, answers } => (thread, RemoteCommand::Reply { id: *id, answers: answers.clone() }),
             Request::AcpStop { thread } => (thread, RemoteCommand::Stop),

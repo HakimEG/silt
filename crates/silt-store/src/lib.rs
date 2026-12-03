@@ -12,7 +12,7 @@ mod plugin_calls;
 mod queue;
 mod rows;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -1421,6 +1421,21 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Ends every session of `agent` not ended yet, and returns how many.
+    pub async fn end_open_sessions(&self, agent: &str, now_ms: i64) -> Result<u64, StoreError> {
+        let ended = sqlx::query!("UPDATE sessions SET ended_ms = ? WHERE agent = ? AND ended_ms IS NULL", now_ms, agent)
+            .execute(&self.pool)
+            .await?;
+        Ok(ended.rows_affected())
+    }
+
+    /// The sessions that ended, as their agent and id.
+    pub async fn ended_sessions(&self) -> Result<HashSet<(String, String)>, StoreError> {
+        let rows =
+            sqlx::query!("SELECT agent, session_id FROM sessions WHERE ended_ms IS NOT NULL").fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|row| (row.agent, row.session_id)).collect())
     }
 
     /// Whether the session's turn stopped and it waits for its person.
