@@ -1,4 +1,4 @@
-// What agents showed the person in the conversation (ADR 0068): images and videos,
+// What agents showed the person in the conversation (ADR 0068): images, videos and sounds,
 // and cards that open an artifact beside it. Kept apart from the panel's
 // viewer, which loads only once an artifact opens.
 
@@ -8,11 +8,13 @@ import { ArtifactActions } from '../artifactActions'
 import { kindLabel } from '../artifacts'
 import { artifactMedia, clock, formatOf, sizeOf, thumbSrc } from '../mediaInfo'
 import { Icon, cx } from '../ui'
+import { AudioPlayer } from './Audio'
 import { KeptHereOnly, MediaViewer, Unavailable, VideoPlayer } from './Media'
 
 /**
- * An image or a video an agent showed in the conversation, with its caption (ADR 0121). An image shows its smallest
- * preview and opens in the viewer; a video plays where it is and opens in the viewer at the moment it's at.
+ * An image, a video or a sound an agent showed in the conversation, with its caption (ADR 0121). An image shows its
+ * smallest preview and opens in the viewer; a video plays where it is and opens in the viewer at the moment it's at;
+ * a sound plays where it is, with its waveform.
  */
 export function ShownImage({ thread, entry, tile = false }: { thread: string; entry: HistoryEntry; tile?: boolean }) {
   const artifact = entry.artifact!
@@ -20,10 +22,14 @@ export function ShownImage({ thread, entry, tile = false }: { thread: string; en
   const [open, setOpen] = useState<{ at?: number } | null>(null)
   const [missing, setMissing] = useState(false)
   const [seen, setSeen] = useState<{ duration: number; width: number; height: number } | null>(null)
+  // A sound's length, likewise.
+  const [heard, setHeard] = useState<number | null>(null)
   // A video's length and pixels, once the player has read them.
   const facts = seen
     ? `${formatOf(artifact.media_type)} · ${clock(seen.duration)} · ${seen.width}×${seen.height} · ${sizeOf(artifact.size)}`
-    : media.meta
+    : heard
+      ? `${formatOf(artifact.media_type)} · ${clock(heard)} · ${sizeOf(artifact.size)}`
+      : media.meta
   const caption = (
     <>
       <figcaption className="text-2xs text-fg-3">
@@ -33,6 +39,17 @@ export function ShownImage({ thread, entry, tile = false }: { thread: string; en
       <KeptHereOnly state={media.state} />
     </>
   )
+  // A sound has no tile: in a grid it takes a row of its own.
+  if (media.kind === 'audio')
+    return (
+      <figure
+        className={cx('flex min-w-0 flex-col gap-1.5', tile ? 'col-span-full' : 'w-fit max-w-full')}
+        data-testid="shown-audio"
+      >
+        <AudioPlayer media={media} variant="inline" onDuration={setHeard} />
+        {caption}
+      </figure>
+    )
   // In a grid of them, each is a tile of one size; a video shows its first frame and plays in the viewer.
   if (tile)
     return (
@@ -104,13 +121,15 @@ export function KindIcon({ kind, className }: { kind: string; className?: string
       ? 'image'
       : kind === 'video'
         ? 'video'
-        : kind === 'mermaid'
-          ? 'graph'
-          : kind === 'slides'
-            ? 'play'
-            : kind === 'data'
-              ? 'list'
-              : 'file'
+        : kind === 'audio'
+          ? 'audio'
+          : kind === 'mermaid'
+            ? 'graph'
+            : kind === 'slides'
+              ? 'play'
+              : kind === 'data'
+                ? 'list'
+                : 'file'
   return <Icon name={name} className={className} />
 }
 

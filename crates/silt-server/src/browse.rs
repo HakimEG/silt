@@ -531,9 +531,9 @@ async fn artifact_content(
     }
     .ok_or_else(not_found)?;
     let hash: silt_types::BlobHash = blob.parse().map_err(|_| bad_request("invalid blob hash"))?;
-    // A video or a large image is read by range from its blob (ADR 0121).
+    // A video, a sound or a large image is read by range from its blob (ADR 0121).
     let large = server.blobs().size(hash).is_some_and(|size| size > silt_proto::artifact::ARTIFACT_BYTES);
-    if large || silt_media::is_video(&media_type) {
+    if large || silt_media::plays(&media_type) {
         return Err(bad_request("this file is read by range from its blob, not whole"));
     }
     let bytes = server.shared.blobs.get(hash).await.map_err(|_| not_found())?;
