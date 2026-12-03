@@ -1807,6 +1807,7 @@ type InspectorTab = 'design' | 'changes' | 'artifacts' | 'details'
 
 const NO_PEOPLE: Presence[] = []
 const NO_TURNS: TurnInfo[] = []
+const NO_PLAN_CALLS: ReadonlySet<string> = new Set()
 const NO_COMMENTS: CommentView[] = []
 
 /** The thread's tasks, the same object until the entries they're read from change: those held, after the news of tasks
@@ -2188,6 +2189,8 @@ function ThreadBody({
     seenArtifacts.current = newest ?? -1
     if (before === null) {
       const linked = /^#?artifact-([0-9a-f]{12})(?:-v(\d+))?$/.exec(hash)
+      // The artifact is known only once its history has loaded from the server.
+      // oxlint-disable-next-line react/set-state-in-effect
       if (linked && groups.some((group) => group.id === linked[1])) openArtifact(linked[1], linked[2] ? Number(linked[2]) : null)
       return
     }
@@ -2206,8 +2209,10 @@ function ThreadBody({
   }, [thread, unseen])
 
   // A plan call's own output is the plan again, then the agent's note that it was approved; the plan card shows it once.
-  const planCalls = useRef(new Set<string>())
-  for (const asked of agent?.permissions ?? []) if (asked.plan && asked.tool_call) planCalls.current.add(asked.tool_call)
+  // Kept after the agent stops asking, as the call's output still follows.
+  const [planCalls, setPlanCalls] = useState<ReadonlySet<string>>(NO_PLAN_CALLS)
+  const asked = (agent?.permissions ?? []).flatMap((ask) => (ask.plan && ask.tool_call ? [ask.tool_call] : []))
+  if (asked.some((call) => !planCalls.has(call))) setPlanCalls(new Set([...planCalls, ...asked]))
   const [unfolded, setUnfolded] = useState<string | null>(null)
   const turnList = turns.data ?? NO_TURNS
   const history = useMemo(() => rowsOf(entries, turnList), [entries, turnList])
@@ -2281,12 +2286,7 @@ function ThreadBody({
     }),
     [thread, allComments, anchor, reloadComments],
   )
-  const liveTool = useMemo(
-    () => (tool.id !== null && planCalls.current.has(tool.id) ? { id: null, text: '' } : tool),
-    // `planCalls` only grows as the agent asks, which changes `agent`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tool, agent?.permissions],
-  )
+  const liveTool = useMemo(() => (tool.id !== null && planCalls.has(tool.id) ? { id: null, text: '' } : tool), [tool, planCalls])
   const permissions = agent?.permissions
   const questions = agent?.questions
   const agentName = agent?.agent
