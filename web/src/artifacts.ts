@@ -53,6 +53,7 @@ const KINDS: Record<string, string> = {
   mermaid: 'Diagram',
   image: 'Image',
   video: 'Video',
+  audio: 'Audio',
   slides: 'Slides',
   canvas: 'Canvas',
   data: 'Data',

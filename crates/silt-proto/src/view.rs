@@ -1892,8 +1892,9 @@ impl HandoffRun {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HandoffView {
-    /// The answering machine's own held-back files first, then each other
-    /// machine's.
+    /// The answering machine's own held-back files first, when it's a
+    /// machine whose thread has a server to hand them off to, then each
+    /// other machine's.
     pub only_on: Vec<OnlyOn>,
     pub run: Option<HandoffRun>,
 }

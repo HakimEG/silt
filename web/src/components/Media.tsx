@@ -1,10 +1,11 @@
 // Images and videos as Silt shows them (ADR 0121): an image people zoom and pan, Silt's own video player, and the
-// viewer that opens either over the whole window.
+// viewer that opens either over the whole window. Sounds play in their own player (Audio.tsx).
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { api, type BlobState } from '../api'
-import { clock, fetchWithProgress, sizeOf, type ImageMedia, type Media, type VideoMedia } from '../mediaInfo'
+import { clock, fetchWithProgress, sizeOf, type ImageMedia, type Media, type VideoMedia, type Viewable } from '../mediaInfo'
+import { gone, playsAlone } from '../playing'
 import { Icon, type IconName, Spinner, cx } from '../ui'
 import {
   fitted,
@@ -439,8 +440,6 @@ function FullResolution({
 // ---------- The player ----------
 
 const RATES = [0.25, 0.5, 1, 1.25, 1.5, 2]
-/** The video playing, so starting another pauses it: one plays at a time. */
-let playing: HTMLVideoElement | null = null
 
 /**
  * Silt's video player: play, seek with what has loaded shaded, volume, time, speed, and in the viewer loop, picture
@@ -503,7 +502,7 @@ export function VideoPlayer({
     if (root.current) observer?.observe(root.current)
     return () => {
       observer?.disconnect()
-      if (playing === element) playing = null
+      gone(element)
     }
     // Only when it first shows: the props it reads are where it starts.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
@@ -630,8 +629,7 @@ export function VideoPlayer({
         loop={loop}
         onClick={toggle}
         onPlay={(event) => {
-          if (playing && playing !== event.currentTarget) playing.pause()
-          playing = event.currentTarget
+          playsAlone(event.currentTarget)
           setPaused(false)
           setStarted(true)
           wake()
@@ -903,9 +901,9 @@ function KeysHelp({ onClose }: { onClose: () => void }) {
 const CHUNK = 8 << 20
 
 /**
- * What an image or a video shows when it can't be read: arriving from the machine that made it, with how much has
- * come; not uploaded yet; refused by the server for its size; arrived damaged and coming again; or a format this
- * browser can't play. Each names the machine it comes from when the server knows it.
+ * What an image, a video or a sound shows when it can't be read: arriving from the machine that made it, with how
+ * much has come; not uploaded yet; refused by the server for its size; arrived damaged and coming again; or a format
+ * this browser can't play. Each names the machine it comes from when the server knows it.
  */
 export function Unavailable({
   state,
@@ -915,7 +913,7 @@ export function Unavailable({
   onBack,
 }: {
   state: NonNullable<Media['state']>
-  kind: 'image' | 'video'
+  kind: 'image' | 'video' | 'sound'
   mediaType?: string
   download?: string
   /** Tries reading it again once it has all arrived. */
@@ -963,12 +961,12 @@ export function Unavailable({
       />
     </span>
   )
-  if (arrived.stored && kind === 'video')
+  if (arrived.stored && kind !== 'image')
     return (
       <span className={box} data-testid="media-unplayable">
         <Icon name="alert" className="h-4 w-4" />
-        <strong className="text-sm font-medium text-fg-1">This browser can’t play {mediaType ?? 'this video'}</strong>
-        Download it to play elsewhere, or ask the agent for MP4 (H.264) or WebM.
+        <strong className="text-sm font-medium text-fg-1">This browser can’t play {mediaType ?? `this ${kind}`}</strong>
+        Download it to play elsewhere, or ask the agent for {kind === 'video' ? 'MP4 (H.264) or WebM' : 'MP3, WAV or M4A'}.
         {download && (
           <a
             href={download}
@@ -1045,7 +1043,7 @@ export function KeptHereOnly({ state }: { state: Media['state'] }) {
 // ---------- The viewer ----------
 
 /** An image or a video over the whole window; Esc closes it and gives focus back to what opened it. */
-export function MediaViewer({ media, onClose, startAt }: { media: Media; onClose: () => void; startAt?: number }) {
+export function MediaViewer({ media, onClose, startAt }: { media: Viewable; onClose: () => void; startAt?: number }) {
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     return () => opener?.focus()

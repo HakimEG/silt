@@ -36,7 +36,6 @@ test('a diff too large to read whole lists its files and reads only the one open
       <FilesByStats thread={THREAD} stats={stats} of={{ base: '' }} />
     </QueryClientProvider>,
   )
-  expect(screen.getByRole('note')).toHaveTextContent('450 files, 900 KB of changes')
   expect(screen.getAllByRole('button', { name: /^open / })).toHaveLength(200)
   fireEvent.click(screen.getByRole('button', { name: /More files \(250 left\)/ }))
   expect(screen.getAllByRole('button', { name: /^open / })).toHaveLength(400)

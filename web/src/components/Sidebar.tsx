@@ -838,10 +838,10 @@ function MachineFooter({
       ? `${connected} connected · lost ${lost.map(machineName).join(', ')}`
       : `${connected} connected · showing ${shownName}`
     : null
-  const said = [
-    sync ? 'Sync failing' : signIn ? 'Synced' : 'Not synced',
-    running > 0 ? `${running} running` : 'nothing running',
-  ].join(' · ')
+  // With no server signed in to, there's no sync to speak of.
+  const said = [sync ? 'Sync failing' : signIn ? 'Synced' : null, running > 0 ? `${running} running` : 'nothing running']
+    .filter(Boolean)
+    .join(' · ')
   return (
     <div className="relative flex flex-col gap-1 border-t border-line pt-1.5">
       <SnowDrift seed={3} />
