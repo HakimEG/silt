@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AxeBuilder from '@axe-core/playwright'
 import { type Page, expect, test } from '@playwright/test'
-import { chip, pick, pickModel, runFixture, stopAgent, teardown } from './fixture'
+import { chip, compare, pick, pickModel, runFixture, stopAgent, teardown } from './fixture'
 
 const SILT = join(import.meta.dirname, '..', '..', 'target', 'debug', 'silt')
 
@@ -968,6 +968,49 @@ test('a video attached to a prompt uploads first, goes to the agent as a file, a
   await expect(page.getByTestId('media-viewer').getByTestId('video-player')).toBeVisible()
 })
 
+test('an agent shows a sound that plays in place with its waveform, as an artifact too, and one attached to a prompt', async ({
+  page,
+}) => {
+  await startInNewThread(page, 'Fake agent')
+  await page.getByLabel('draft').fill('Show me the sound')
+  await page.getByLabel('draft').press('Enter')
+  await expect(page.getByText('Done: Show me the sound')).toBeVisible()
+  const sound = page.getByTestId('shown-audio')
+  // Its length comes from the sound itself, read by range, and its waveform from the file (#499).
+  await expect(sound).toContainText(/Welcome message, voice Aria · MP3 · 0:05 · 25 KB/)
+  await expect(sound.getByTestId('audio-waveform')).toBeVisible()
+  const src = await sound.locator('audio').getAttribute('src')
+  const part = await page.evaluate(async (url) => {
+    const answer = await fetch(url!, { headers: { Range: 'bytes=0-99' } })
+    return [answer.status, answer.headers.get('content-type')]
+  }, src)
+  expect(part).toEqual([206, 'audio/mpeg'])
+  await sound.getByRole('button', { name: /^play Welcome message/ }).click()
+  await expect(sound.getByTestId('audio-time')).not.toHaveText(/^0:00 \//, { timeout: 10_000 })
+  await sound.getByRole('button', { name: 'pause (k)' }).click()
+  await sound.getByRole('group', { name: /^sound:/ }).press('0')
+  await expect(sound.getByTestId('audio-time')).toHaveText(/^0:00 \//)
+
+  // A sound can be an artifact of its own, beside the conversation.
+  await page.getByLabel('draft').fill('Artifact audio')
+  await page.getByLabel('draft').press('Enter')
+  await expect(page.getByText('Done: Artifact audio')).toBeVisible()
+  await page.getByTestId('artifact-card').click()
+  const beside = page.getByTestId('artifact-viewer').getByTestId('audio-player')
+  await expect(beside).toBeVisible()
+  await expect(beside.getByRole('slider', { name: 'volume' })).toBeVisible()
+
+  const take = readFileSync(join(import.meta.dirname, '..', '..', 'crates', 'silt-fake-agent', 'fixtures', 'welcome.mp3'))
+  await page.getByLabel('attach files').setInputFiles([{ name: 'take.mp3', mimeType: 'audio/mpeg', buffer: take }])
+  await expect(page.getByText('The agent gets a sound’s path')).toBeVisible()
+  await page.getByLabel('draft').fill('listen to this')
+  await page.getByLabel('draft').press('Enter')
+  await expect(
+    page.getByText(/^Done: listen to this[\s\S]*take\.mp3 \(audio\/mpeg\): \S+\/attachments\/\S+take\.mp3/),
+  ).toBeVisible()
+  await expect(page.getByTestId('prompt-audio').getByTestId('audio-player')).toBeVisible()
+})
+
 test("an artifact's page keeps what it stores for the viewer, and gets null for a capability it didn't declare", async ({
   page,
 }) => {
@@ -1330,7 +1373,7 @@ test("a review of the agent's changes goes back to it as one prompt", async ({ p
   await expect(page.getByText('Done: Rewrite main')).toBeVisible()
 
   const changes = page.getByRole('region', { name: 'changes' })
-  await page.getByLabel('compare').selectOption({ label: 'Last turn' })
+  await compare(page, 'Last turn')
   await expect(changes.getByTestId('diff')).toContainText('+ fn acp() {}')
   // Comments on a deleted line and on an added one wait in the review.
   await changes
@@ -1363,12 +1406,12 @@ test("a review of the agent's changes goes back to it as one prompt", async ({ p
   ).toBeVisible()
 
   // Both are comments now, sent; the deleted line's shows beside it against the thread's start.
-  await page.getByLabel('compare').selectOption({ label: 'This thread' })
+  await compare(page, 'This thread')
   await expect(changes.getByText('alice: keep this one')).toBeVisible()
   await expect(changes.getByText('alice: give it a better name')).toBeVisible()
   await expect(changes.getByText('Sent', { exact: true })).toHaveCount(2)
 
-  await page.getByLabel('compare').selectOption({ label: 'Against main' })
+  await compare(page, 'Against main')
   await expect(changes.getByTestId('diff')).toContainText('+ fn acp() {}')
 })
 

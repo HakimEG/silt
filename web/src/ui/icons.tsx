@@ -146,6 +146,7 @@ const PATHS = {
   pause: <path d="M5.5 3.5v9M10.5 3.5v9" strokeWidth="2" />,
   playSolid: <path d="M5 3.5v9l7-4.5z" fill="currentColor" />,
   sound: <path d="M2.5 6h2.5l3.5-3v10L5 10H2.5zM11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4" />,
+  audio: <path d="M2 7v2M4.75 5v6M7.5 2.5v11M10.25 4.5v7M13 6.5v3" />,
   muted: <path d="M2.5 6h2.5l3.5-3v10L5 10H2.5zM11 6l3.5 4M14.5 6 11 10" />,
   loop: <path d="M3 7V6a2 2 0 0 1 2-2h7.5M10.5 2 12.5 4l-2 2M13 9v1a2 2 0 0 1-2 2H3.5M5.5 14l-2-2 2-2" />,
   pip: (

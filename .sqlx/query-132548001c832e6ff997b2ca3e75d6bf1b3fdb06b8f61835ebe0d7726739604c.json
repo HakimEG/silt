@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sessions SET ended_ms = ? WHERE agent = ? AND ended_ms IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "132548001c832e6ff997b2ca3e75d6bf1b3fdb06b8f61835ebe0d7726739604c"
+}

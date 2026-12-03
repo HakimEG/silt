@@ -60,8 +60,8 @@ fn ask_daemon_within<T: DeserializeOwned>(request: &Request, timeout: std::time:
     }
 }
 
-/// A file's name without its extension, as a title for an image shown
-/// without a caption.
+/// A file's name without its extension, as a title for what `silt_show`
+/// shows without a caption.
 fn file_title(path: &str) -> String {
     std::path::Path::new(path).file_stem().map_or_else(|| "Image".to_owned(), |stem| stem.to_string_lossy().into_owned())
 }
@@ -1024,6 +1024,7 @@ with why. Revise one with `patch`, an RFC 6902 JSON Patch, rather than resending
                 _ => WHITEBOARD_GUIDE,
             }),
         },
+        "audio" => out.push_str("A sound plays as it is, with its waveform; give it a short title.\n"),
         _ => out.push_str("An image shows as it is; give it a short title.\n"),
     }
     if !matches!(kind, "html" | "slides" | "canvas") {

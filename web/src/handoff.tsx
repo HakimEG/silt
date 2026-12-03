@@ -47,8 +47,10 @@ export function useHandoffRows(thread: string): [ReactNode, ReactNode][] {
   const rows: [ReactNode, ReactNode][] = []
   const elsewhere = view?.only_on.some((only) => !only.here && only.files.length > 0) ?? false
   const mine = here(view)
-  // Where another machine holds files, "nothing" here says less than its row does.
-  if (!hosted() && !(elsewhere && mine?.files.length === 0)) {
+  // Where another machine holds files, "nothing" here says less than its row does. With no server, the thread has
+  // nothing of its own to hand off: all of it is only here.
+  const unsynced = handoff.isSuccess && !mine
+  if (!hosted() && !unsynced && !(elsewhere && mine?.files.length === 0)) {
     rows.push([
       'Only here',
       handoff.isPending ? (
