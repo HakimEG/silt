@@ -32,7 +32,7 @@ thiserror = "2.0.21"
 ureq = "3.5.1"
 
 [target.'cfg(not(windows))'.dependencies]
-sherpa-onnx = "=2.0.2"
+sherpa-onnx = "=2.0.3"
 
 # The static library needs the static CRT and the MSVC STL it was built with;
 # the DLLs keep both behind a C API, whatever Visual Studio is installed.

@@ -15,7 +15,7 @@ agent-client-protocol = { version = "5.4", features = ["stdio", "unstable_end_tu
 axum = "0.8.9"
 base64 = "0.23.1"
 futures-util = "0.3.34"
-rusqlite = { version = "0.39.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = "1.0.229"
 serde_json = "1.0.154"
 tokio = { version = "1.54.0", features = ["macros", "rt-multi-thread", "time", "fs", "process", "net"] }
