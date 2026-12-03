@@ -81,7 +81,12 @@ pub enum Command {
         text: String,
         attachments: Vec<Attachment>,
     },
+    /// Stops the turn, and the subagents the agent left running in the
+    /// background.
     Cancel,
+    /// Stops the turn only: what the agent left running in the background,
+    /// subagents and commands, goes on, as far as the agent spares it.
+    Interrupt,
     /// Adds `text` to the turn the agent runs, for an agent that takes
     /// steers ([`Event::Ready`]'s `steers`): over `_session/steering`, or as
     /// a prompt to an agent that queues one sent while it works, as Claude

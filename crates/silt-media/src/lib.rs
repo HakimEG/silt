@@ -1,6 +1,6 @@
-//! Images and videos (ADR 0121): what a file is from its first bytes, an
-//! image's size, and the smaller copies the conversation and the viewer
-//! show before the original.
+//! Images, videos and sounds (ADR 0121): what a file is from its first
+//! bytes, an image's size, and the smaller copies the conversation and the
+//! viewer show before the original.
 
 pub mod range;
 #[cfg(feature = "serve")]
@@ -14,8 +14,9 @@ use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
-/// How many bytes [`sniff`] needs to tell any kind it knows.
-pub const HEAD: usize = 1024;
+/// How many bytes [`sniff`] needs to tell any kind it knows: Matroska names
+/// its tracks' codecs a few hundred bytes in.
+pub const HEAD: usize = 4096;
 
 /// The long edges of an image's previews: the conversation's, drawn at
 /// 420 px on a screen of twice the density, and the viewer's first look.
@@ -25,13 +26,15 @@ pub const PREVIEW_EDGES: [u32; 2] = [960, 2048];
 pub enum Kind {
     Image,
     Video,
+    Audio,
 }
 
 /// A file's media type and kind, from its first bytes; `None` for anything
-/// that isn't an image or a video Silt shows.
+/// that isn't an image, a video or a sound Silt shows.
 pub fn sniff(head: &[u8]) -> Option<(&'static str, Kind)> {
     let image = |media_type| Some((media_type, Kind::Image));
     let video = |media_type| Some((media_type, Kind::Video));
+    let audio = |media_type| Some((media_type, Kind::Audio));
     if head.starts_with(b"\x89PNG\r\n\x1a\n") {
         return image("image/png");
     }
@@ -48,13 +51,38 @@ pub fn sniff(head: &[u8]) -> Option<(&'static str, Kind)> {
         // ISO media's brands also name still images (HEIF, AVIF) and sound.
         return match &head[8..12] {
             b"qt  " => video("video/quicktime"),
-            b"avif" | b"avis" | b"heic" | b"heix" | b"heim" | b"heis" | b"mif1" | b"msf1" | b"M4A " | b"M4B " | b"M4P " => None,
+            b"M4A " | b"M4B " => audio("audio/mp4"),
+            // M4P is sound locked to the store that sold it.
+            b"avif" | b"avis" | b"heic" | b"heix" | b"heim" | b"heis" | b"mif1" | b"msf1" | b"M4P " => None,
             _ => video("video/mp4"),
         };
     }
     if head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
         let webm = head.windows(4).take(64).any(|window| window == b"webm");
+        // Only sound when its tracks are all sound; tracks named past the
+        // head leave it a video, which plays the sound all the same.
+        let has = |codec: &[u8]| head.windows(codec.len()).any(|window| window == codec);
+        if has(b"A_") && !has(b"V_") {
+            return audio(if webm { "audio/webm" } else { "audio/x-matroska" });
+        }
         return video(if webm { "video/webm" } else { "video/x-matroska" });
+    }
+    if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WAVE" {
+        return audio("audio/wav");
+    }
+    if head.starts_with(b"fLaC") {
+        return audio("audio/flac");
+    }
+    if head.starts_with(b"OggS") {
+        // Ogg also carries Theora video, which browsers don't play.
+        let theora = head.windows(6).any(|window| window == b"theora");
+        return if theora { None } else { audio("audio/ogg") };
+    }
+    if head.starts_with(b"ID3") || mpeg_audio_frame(head) {
+        return audio("audio/mpeg");
+    }
+    if head.len() >= 2 && head[0] == 0xff && head[1] & 0xf6 == 0xf0 {
+        return audio("audio/aac");
     }
     let text = match std::str::from_utf8(head) {
         Ok(text) => text,
@@ -62,6 +90,19 @@ pub fn sniff(head: &[u8]) -> Option<(&'static str, Kind)> {
         Err(error) => std::str::from_utf8(&head[..error.valid_up_to()]).unwrap_or_default(),
     };
     looks_like_svg(text).then_some(("image/svg+xml", Kind::Image))
+}
+
+/// Whether `head` starts with an MPEG audio frame's header, as an MP3
+/// without tags does: a frame sync, then a version, layer, bitrate and
+/// sample rate that aren't reserved.
+fn mpeg_audio_frame(head: &[u8]) -> bool {
+    let [0xff, second, third, ..] = *head else { return false };
+    let sync = second & 0xe0 == 0xe0;
+    let version = (second >> 3) & 0b11;
+    let layer = (second >> 1) & 0b11;
+    let bitrate = third >> 4;
+    let rate = (third >> 2) & 0b11;
+    sync && version != 0b01 && layer != 0b00 && bitrate != 0b1111 && rate != 0b11
 }
 
 /// SVG only as text that says so.
@@ -73,6 +114,17 @@ pub fn looks_like_svg(text: &str) -> bool {
 /// Whether a media type names a video.
 pub fn is_video(media_type: &str) -> bool {
     media_type.starts_with("video/")
+}
+
+/// Whether a media type names a sound.
+pub fn is_audio(media_type: &str) -> bool {
+    media_type.starts_with("audio/")
+}
+
+/// Whether a media type names something that plays, a video or a sound,
+/// which is read by range rather than whole.
+pub fn plays(media_type: &str) -> bool {
+    is_video(media_type) || is_audio(media_type)
 }
 
 /// A smaller copy of an image.
@@ -221,12 +273,40 @@ mod tests {
         assert_eq!(sniff(b"\0\0\0\x20ftypisom\0\0\x02\0"), Some(("video/mp4", Kind::Video)));
         assert_eq!(sniff(b"\0\0\0\x14ftypqt  \0\0\0\0"), Some(("video/quicktime", Kind::Video)));
         assert_eq!(sniff(b"\0\0\0\x1cftypheic\0\0\0\0"), None);
-        assert_eq!(sniff(b"\0\0\0\x1cftypM4A \0\0\0\0"), None);
+        assert_eq!(sniff(b"\0\0\0\x1cftypM4P \0\0\0\0"), None);
         assert_eq!(sniff(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm"), Some(("video/webm", Kind::Video)));
         assert_eq!(sniff(b"\x1a\x45\xdf\xa3\x9f\x42\x82\x88matroska"), Some(("video/x-matroska", Kind::Video)));
         assert_eq!(sniff(b"\xef\xbb\xbf  <svg xmlns='http://www.w3.org/2000/svg'/>"), Some(("image/svg+xml", Kind::Image)));
         assert_eq!(sniff(b"<html>hello</html>"), None);
         assert_eq!(sniff(b""), None);
+    }
+
+    #[test]
+    fn sounds_are_told_apart_by_their_first_bytes() {
+        let audio = |media_type| Some((media_type, Kind::Audio));
+        assert_eq!(sniff(b"ID3\x04\0\0\0\0\0#TSSE"), audio("audio/mpeg"));
+        assert_eq!(sniff(&[0xff, 0xfb, 0x50, 0xc4, 0x00]), audio("audio/mpeg"), "an MP3 without tags");
+        assert_eq!(sniff(&[0xff, 0xf1, 0x50, 0x40, 0x21]), audio("audio/aac"));
+        assert_eq!(sniff(b"RIFFV\xb1\x02\0WAVEfmt "), audio("audio/wav"));
+        assert_eq!(sniff(b"fLaC\0\0\0\x22"), audio("audio/flac"));
+        assert_eq!(sniff(b"OggS\0\x02\0\0\0\0\0\0\0\0\x01\x1e\x01vorbis"), audio("audio/ogg"));
+        assert_eq!(sniff(b"OggS\0\x02\0\0\0\0\0\0\0\0\x01\x13OpusHead"), audio("audio/ogg"));
+        assert_eq!(sniff(b"OggS\0\x02\0\0\0\0\0\0\0\0\x80theora"), None);
+        assert_eq!(sniff(b"\0\0\0\x1cftypM4A \0\0\x02\0"), audio("audio/mp4"));
+        let ebml = b"\x1a\x45\xdf\xa3\x9f\x42\x82\x84webm\x42\x87";
+        let sound = [&ebml[..], b"\x86\x86A_OPUS"].concat();
+        let film = [&ebml[..], b"\x86\x85V_VP8\x86\x86A_OPUS"].concat();
+        assert_eq!(sniff(&sound), audio("audio/webm"));
+        assert_eq!(sniff(&film), Some(("video/webm", Kind::Video)));
+        assert_eq!(sniff(&[0xff, 0xd8, 0xff, 0xe0]), Some(("image/jpeg", Kind::Image)), "a JPEG isn't a frame");
+        assert_eq!(sniff(&[0xff, 0xff, 0xff, 0xff]), None, "nor is a run of ones");
+    }
+
+    #[test]
+    fn what_plays_is_a_video_or_a_sound() {
+        assert!(plays("video/mp4") && plays("audio/mpeg"));
+        assert!(!plays("image/png"));
+        assert!(is_audio("audio/wav") && !is_audio("video/webm"));
     }
 
     #[test]

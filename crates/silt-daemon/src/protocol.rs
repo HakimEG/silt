@@ -1412,6 +1412,10 @@ pub enum Request {
     AcpCancel {
         thread: String,
     },
+    /// Stops the turn, leaving what the agent runs in the background.
+    AcpInterrupt {
+        thread: String,
+    },
     /// Ends a command the agent left running in the background, by the call
     /// that started it.
     AcpStopTask {

@@ -33,7 +33,7 @@ pub(crate) fn log_since_in(families: &Families, family: FamilyId, from: usize) -
     families.raw(&family).and_then(|deltas| deltas.get(from..)).unwrap_or_default()
 }
 
-fn log_of(families: &Families, family: FamilyId) -> &[Delta] {
+pub(crate) fn log_of(families: &Families, family: FamilyId) -> &[Delta] {
     match families.get(&family) {
         Some(family) => family.log(),
         None => families.raw(&family).map_or(&[], Vec::as_slice),

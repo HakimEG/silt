@@ -286,7 +286,7 @@ impl ConnectTo<Agent> for V1 {
                                 Ok(())
                             })?;
                         }
-                        Command::Cancel => {
+                        Command::Cancel | Command::Interrupt => {
                             connection.send_notification(CancelNotification::new(session.clone()))?;
                             // The protocol asks clients to answer every pending
                             // permission request once they cancel.

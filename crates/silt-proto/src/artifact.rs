@@ -7,6 +7,12 @@ use serde::{Deserialize, Serialize};
 pub const MAX_EDITS: usize = 64;
 /// The largest artifact a version keeps, in bytes.
 pub const ARTIFACT_BYTES: u64 = 10 << 20;
+
+/// The formats an image, a video or a sound an agent shows is in, as tools'
+/// descriptions and errors name them (ADR 0121).
+pub const IMAGE_FORMATS: &str = "PNG, JPEG, GIF, WebP or SVG";
+pub const VIDEO_FORMATS: &str = "MP4, MOV, WebM or Matroska";
+pub const AUDIO_FORMATS: &str = "MP3, WAV, Ogg (Vorbis or Opus), FLAC, M4A, AAC or WebM";
 /// The most files a version has beside its page (ADR 0074).
 pub const FILES: usize = 255;
 /// The most one file of a version may be, in bytes.

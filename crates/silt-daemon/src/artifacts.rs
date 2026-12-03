@@ -1,5 +1,5 @@
-//! What an agent the web UI runs shows the person: an image in the
-//! conversation, or a versioned artifact beside it (ADR 0068).
+//! What an agent the web UI runs shows the person: an image, a video or a
+//! sound in the conversation, or a versioned artifact beside it (ADR 0068).
 
 use std::path::{Path, PathBuf};
 
@@ -62,7 +62,7 @@ impl Denies {
 
 /// The file `path` names for a run in `checkout`, if an agent may show it:
 /// a regular file `denied` doesn't refuse. Its size is the caller's to
-/// check: an image or a video has no limit (ADR 0121).
+/// check: an image, a video or a sound has no limit (ADR 0121).
 pub(crate) fn readable_file(path: &str, checkout: &Path, denied: &Denies) -> Result<PathBuf, CoreError> {
     let given = Path::new(path);
     let joined = if given.is_absolute() { given.to_owned() } else { checkout.join(given) };
@@ -85,7 +85,7 @@ fn content_of(new: &NewArtifact, kind: &str, file: Option<&Path>) -> Result<(Vec
         (None, Some(file)) => {
             if std::fs::metadata(file)?.len() > ARTIFACT_BYTES {
                 return Err(CoreError::Invalid(format!(
-                    "the file is too large: a {kind} artifact is at most 10 MiB; an image or a video has no limit"
+                    "the file is too large: a {kind} artifact is at most 10 MiB; an image, a video or a sound has no limit"
                 )));
             }
             std::fs::read(file)?
@@ -99,15 +99,15 @@ fn content_of(new: &NewArtifact, kind: &str, file: Option<&Path>) -> Result<(Vec
         let media_type = silt_media::sniff(&bytes)
             .filter(|(_, kind)| *kind == silt_media::Kind::Image)
             .map(|(media_type, _)| media_type)
-            .ok_or_else(|| CoreError::Invalid("an image must be PNG, JPEG, GIF, WebP or SVG".into()))?;
+            .ok_or_else(|| CoreError::Invalid(format!("an image must be {}", silt_proto::artifact::IMAGE_FORMATS)))?;
         return Ok((bytes, media_type));
     }
-    if kind == "video" {
-        return Err(CoreError::Invalid("a video is shown from a file: give its path".into()));
+    if matches!(kind, "video" | "audio") {
+        return Err(CoreError::Invalid(format!("a {kind} is shown from a file: give its path")));
     }
     let media_type = text_media_type(kind).ok_or_else(|| {
         CoreError::Invalid(format!(
-            "an artifact's kind is html, svg, markdown, mermaid, image, video, slides, canvas or data, not {kind}"
+            "an artifact's kind is html, svg, markdown, mermaid, image, video, audio, slides, canvas or data, not {kind}"
         ))
     })?;
     if std::str::from_utf8(&bytes).is_err() {
@@ -469,7 +469,7 @@ impl Core {
             return Err(CoreError::Invalid(format!("a caption is at most {CAPTION_CHARS} characters")));
         }
         let kind = match (new.inline, new.kind.trim(), &earlier) {
-            // An image or a video, which keep_media tells apart.
+            // An image, a video or a sound, which keep_media tells apart.
             (true, _, _) => "image".to_owned(),
             (false, "", Some((_, kind))) => kind.clone(),
             (false, kind, _) => kind.to_owned(),
@@ -593,10 +593,10 @@ impl Core {
                 new.content = Some(self.edited_snapshot(thread, existing, &kind).await?);
             }
         }
-        // An image or a video from a file is kept as it is, however large,
-        // with an image's previews (ADR 0121); an SVG, being text, isn't.
+        // An image, a video or a sound from a file is kept as it is, however
+        // large, with an image's previews (ADR 0121); an SVG, being text, isn't.
         let media = match (&file, kind.as_str()) {
-            (Some(file), "image" | "video") => self.keep_media(file, &kind, new.inline).await?,
+            (Some(file), "image" | "video" | "audio") => self.keep_media(file, &kind, new.inline).await?,
             _ => None,
         };
         let kind = media.as_ref().map_or(kind, |media| media.kind.to_owned());
@@ -898,11 +898,11 @@ impl Core {
     }
 }
 
-/// Refuses to read a video, or anything over [`ARTIFACT_BYTES`], whole into
-/// one answer: it's read by range from its blob (ADR 0121).
+/// Refuses to read a video, a sound, or anything over [`ARTIFACT_BYTES`],
+/// whole into one answer: it's read by range from its blob (ADR 0121).
 fn refuse_whole(media_type: &str, size: Option<u64>) -> Result<(), CoreError> {
     let large = size.is_some_and(|size| size > ARTIFACT_BYTES);
-    if silt_media::is_video(media_type) || large {
+    if silt_media::plays(media_type) || large {
         return Err(CoreError::Invalid("this file is read by range from its blob, not whole".into()));
     }
     Ok(())
@@ -924,6 +924,14 @@ fn file_name(kind: &str, media_type: &str) -> &'static str {
         (_, "video/webm") => "video.webm",
         (_, "video/quicktime") => "video.mov",
         (_, "video/x-matroska") => "video.mkv",
+        (_, "audio/mpeg") => "audio.mp3",
+        (_, "audio/wav") => "audio.wav",
+        (_, "audio/ogg") => "audio.ogg",
+        (_, "audio/flac") => "audio.flac",
+        (_, "audio/mp4") => "audio.m4a",
+        (_, "audio/aac") => "audio.aac",
+        (_, "audio/webm") => "audio.webm",
+        (_, "audio/x-matroska") => "audio.mka",
         _ => "content",
     }
 }
@@ -938,7 +946,7 @@ pub(crate) fn extension(media_type: &str) -> &'static str {
     }
 }
 
-/// An image or a video an agent showed, kept as given (ADR 0121).
+/// An image, a video or a sound an agent showed, kept as given (ADR 0121).
 pub(crate) struct KeptMedia {
     pub(crate) kind: &'static str,
     pub(crate) media_type: &'static str,
@@ -958,9 +966,9 @@ pub(crate) fn head_of(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 impl Core {
-    /// Keeps the image or video at `file` without reading it whole, with an
-    /// image's previews; `None` for an SVG, which goes as text. `either`
-    /// takes whichever it is, as `silt_show` does.
+    /// Keeps the image, video or sound at `file` without reading it whole,
+    /// with an image's previews; `None` for an SVG, which goes as text.
+    /// `either` takes whichever it is, as `silt_show` does.
     pub(crate) async fn keep_media(&self, file: &Path, kind: &str, either: bool) -> Result<Option<KeptMedia>, CoreError> {
         use silt_media::Kind;
         let found = silt_media::sniff(&head_of(file)?);
@@ -968,19 +976,27 @@ impl Core {
             Some(("image/svg+xml", _)) => return Ok(None),
             Some(found) => found,
             None if kind == "video" => {
-                return Err(CoreError::Invalid("a video must be MP4, MOV, WebM or Matroska".into()));
+                return Err(CoreError::Invalid(format!("a video must be {}", silt_proto::artifact::VIDEO_FORMATS)));
+            }
+            None if kind == "audio" => {
+                return Err(CoreError::Invalid(format!("a sound must be {}", silt_proto::artifact::AUDIO_FORMATS)));
             }
             None if either => {
-                return Err(CoreError::Invalid(
-                    "silt_show shows an image (PNG, JPEG, GIF, WebP or SVG) or a video (MP4, MOV, WebM or Matroska)".into(),
-                ));
+                return Err(CoreError::Invalid(format!(
+                    "silt_show shows an image ({}), a video ({}) or a sound ({})",
+                    silt_proto::artifact::IMAGE_FORMATS,
+                    silt_proto::artifact::VIDEO_FORMATS,
+                    silt_proto::artifact::AUDIO_FORMATS,
+                )));
             }
             None => return Ok(None),
         };
         let kind = match (found, kind, either) {
             (Kind::Image, _, true) | (Kind::Image, "image", _) => "image",
             (Kind::Video, _, true) | (Kind::Video, "video", _) => "video",
+            (Kind::Audio, _, true) | (Kind::Audio, "audio", _) => "audio",
             (Kind::Video, _, false) => return Err(CoreError::Invalid("this is a video: give kind video".into())),
+            (Kind::Audio, _, false) => return Err(CoreError::Invalid("this is a sound: give kind audio".into())),
             (Kind::Image, _, false) => return Err(CoreError::Invalid("this is an image: give kind image".into())),
         };
         let (blob, size) = self.store.blobs().put_file(file, false).await?;
@@ -1062,6 +1078,7 @@ mod tests {
         assert_eq!(content_of(&new("image", Some("<svg/>")), "image", None).expect("svg image").1, "image/svg+xml");
         assert!(content_of(&new("html", None), "html", None).is_err(), "nothing to keep");
         assert!(content_of(&new("video", Some("x")), "video", None).is_err(), "a video comes from a file");
+        assert!(content_of(&new("audio", Some("x")), "audio", None).is_err(), "so does a sound");
     }
 
     #[test]

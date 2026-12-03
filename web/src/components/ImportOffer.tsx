@@ -16,6 +16,7 @@ const DECLINED_KEY = 'silt-import-declined-at'
 export function ImportOffer() {
   const queries = useQueryClient()
   const found = useQuery({ queryKey: keys.found, queryFn: api.found, enabled: !hosted() })
+  const status = useQuery({ queryKey: keys.status, queryFn: api.status, enabled: !hosted() })
   const [importing, setImporting] = useState(false)
   const [declinedAt, setDeclinedAt] = useState(() => stored(DECLINED_KEY, 0))
   const [error, setError] = useState<string>()
@@ -37,7 +38,8 @@ export function ImportOffer() {
           Import the {sessions === 1 ? 'session' : `${sessions} sessions`} found in {folders}
         </b>
         <span className="block text-xs text-fg-2">
-          Each becomes a thread you can read and search right away. They stay on this machine until you sync. Same as{' '}
+          Each becomes a thread you can read and search right away.
+          {status.data?.server && ' They stay on this machine until you sync.'} Same as{' '}
           <code className="font-mono">silt import</code>.
         </span>
         {running && <ImportProgress done={progress?.done ?? 0} total={progress?.total ?? sessions} />}

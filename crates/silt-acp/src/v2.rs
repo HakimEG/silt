@@ -231,12 +231,14 @@ impl ConnectTo<Agent> for V2 {
                                 Ok(())
                             })?;
                         }
-                        Command::Cancel => {
+                        Command::Cancel | Command::Interrupt => {
                             connection.send_notification(CancelSessionNotification::new(session.clone()))?;
                             // A subagent left running in the background outlives
                             // its parent's cancel; each is stopped by its own.
-                            for child in reading.lock().expect("lock").running_children() {
-                                connection.send_notification(CancelSessionNotification::new(child))?;
+                            if command == Command::Cancel {
+                                for child in reading.lock().expect("lock").running_children() {
+                                    connection.send_notification(CancelSessionNotification::new(child))?;
+                                }
                             }
                             // The protocol asks clients to answer every pending
                             // permission request once they cancel.

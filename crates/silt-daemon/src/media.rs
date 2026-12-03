@@ -1,4 +1,4 @@
-//! Images and videos (ADR 0121): where a thread's blob is for the web UI to
+//! Images, videos and sounds (ADR 0121): where a thread's blob is for the web UI to
 //! read by range, and the files a prompt's sender uploaded first.
 
 use std::collections::HashSet;
@@ -89,7 +89,7 @@ pub(crate) struct Uploaded {
     pub(crate) path: PathBuf,
 }
 
-/// The most of an uploaded file that isn't an image or a video that's
+/// The most of an uploaded file that isn't an image, a video or a sound that's
 /// read, redacted and kept with the conversation; a larger one goes only to
 /// the agent, as a file (ADR 0121).
 const KEPT_FILE_BYTES: u64 = 32 << 20;
@@ -104,7 +104,7 @@ pub(crate) struct Taken {
     pub(crate) read: Vec<silt_acp::Attachment>,
     /// Images as the agent gets them, kept already.
     pub(crate) for_agent: Vec<silt_acp::Attachment>,
-    /// The images and videos, kept with their previews, for the history.
+    /// The images, videos and sounds, kept with their previews, for the history.
     pub(crate) media: Vec<ImageView>,
     /// The names they're kept under beside the session.
     pub(crate) names: Vec<String>,
@@ -151,7 +151,7 @@ impl Core {
         self.media_files.lock().expect("lock").insert((thread, hash));
     }
 
-    /// Takes the files a prompt's sender uploaded: an image or a video kept
+    /// Takes the files a prompt's sender uploaded: an image, a video or a sound kept
     /// as it is with an image's previews, other files read for the prompt
     /// when small enough and given to the agent as files when not.
     pub(crate) async fn take_uploads(
@@ -182,7 +182,7 @@ impl Core {
             };
             let (width, height, previews) = match kind {
                 silt_media::Kind::Image => self.previews_of(&upload.path).await?,
-                silt_media::Kind::Video => (None, None, Vec::new()),
+                silt_media::Kind::Video | silt_media::Kind::Audio => (None, None, Vec::new()),
             };
             let (blob, size) = self.store.blobs().put_file(&upload.path, true).await?;
             let name = crate::acp::attachment_name(&blob.to_string(), &upload.name);
@@ -207,7 +207,8 @@ impl Core {
                         taken.for_agent.push(silt_acp::Attachment { name: upload.name.clone(), ..agent });
                     }
                 }
-                silt_media::Kind::Video => {
+                // No agent takes these in a prompt: it reads them from disk.
+                silt_media::Kind::Video | silt_media::Kind::Audio => {
                     let to = saved_path(&dir, &upload)?;
                     if self.store.blobs().contains(blob) {
                         copy_for_agent(self.store.blobs(), blob, &to).await?;
