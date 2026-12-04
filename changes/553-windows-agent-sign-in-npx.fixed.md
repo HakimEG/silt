@@ -1,0 +1,1 @@
+- Signing an agent in on Windows no longer fails with "%1 is not a valid Win32 application" when `npx` comes from nvm for Windows: the sign-in now finds `npx.cmd` as starting the agent does.

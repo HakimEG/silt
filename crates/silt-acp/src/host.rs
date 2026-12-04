@@ -585,18 +585,6 @@ pub(crate) struct Shared {
 type Outgoing = Pin<Box<dyn AsyncWrite + Send>>;
 type Incoming = Pin<Box<dyn AsyncRead + Send>>;
 
-/// The program to start. Windows runs only what it's given in full, so a
-/// bare `npx` is looked up there, `npx.cmd` included, on the agent's own
-/// `PATH`.
-fn program(start: &Start) -> std::path::PathBuf {
-    let bare = std::path::PathBuf::from(&start.program);
-    if !cfg!(windows) || bare.components().count() > 1 {
-        return bare;
-    }
-    let path = start.env.iter().find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value.as_str());
-    path.and_then(|path| silt_os::find_program(&start.program, std::ffi::OsStr::new(path))).unwrap_or(bare)
-}
-
 async fn run(
     start: Start,
     events: mpsc::UnboundedSender<Event>,
@@ -606,7 +594,7 @@ async fn run(
     mut opened: watch::Receiver<bool>,
     wait: std::time::Duration,
 ) -> Result<(), HostError> {
-    let mut command = tokio::process::Command::new(program(&start));
+    let mut command = tokio::process::Command::new(silt_os::program_in(&start.program, &start.env));
     // Its own process group, so stopping it stops what it started too,
     // such as the agent `npx` runs.
     silt_os::own_group(&mut command);

@@ -55,7 +55,9 @@ impl Login {
         let pty = native_pty_system()
             .openpty(PtySize { rows: 40, cols: 1000, pixel_width: 0, pixel_height: 0 })
             .map_err(std::io::Error::other)?;
-        let mut command = CommandBuilder::new(program);
+        // portable_pty's own lookup takes the first file named so, which on
+        // Windows may be a shell script it can't run.
+        let mut command = CommandBuilder::new(silt_os::program_in(program, env));
         command.args(args);
         command.env_clear();
         for (name, value) in env {

@@ -232,6 +232,19 @@ pub fn find_program(program: &str, path: &OsStr) -> Option<PathBuf> {
     which::which_in(program, Some(path), cwd).ok()
 }
 
+/// The program a child started with only `env` runs. Windows runs only what
+/// it's given in full, and a bare name found by a first match alone may be
+/// a shell script beside its `.cmd`, as nvm's `npx` is; this looks it up on
+/// `env`'s `PATH` as the system would.
+pub fn program_in(program: &str, env: &[(String, String)]) -> PathBuf {
+    let bare = PathBuf::from(program);
+    if !cfg!(windows) || bare.components().count() > 1 {
+        return bare;
+    }
+    let path = env.iter().find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value.as_str());
+    path.and_then(|path| find_program(program, OsStr::new(path))).unwrap_or(bare)
+}
+
 /// The `PATH` to look for programs on: this process's, and on Windows the
 /// directories the machine's and the user's `Path` list that it lacks.
 /// Windows gives a process the environment of the one that started it, and
