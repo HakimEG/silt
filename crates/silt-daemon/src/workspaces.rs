@@ -814,8 +814,9 @@ pub struct RunRules {
     pub policy: Option<Policy>,
 }
 
-/// The format of the computer tools a run of `agent` gets, when its rules
-/// give it Silt's (ADR 0161). Only Linux has a desktop to drive so far.
+/// The format of the computer tools a run of `agent`, by its adapter's or
+/// ACP registry id, gets when its rules give it Silt's (ADR 0161). Only
+/// Linux has a desktop to drive so far.
 pub fn computer_profile(
     policy: Option<&silt_workspace::Policy>,
     agent: &str,
@@ -825,7 +826,7 @@ pub fn computer_profile(
         return None;
     }
     let rules = policy.map(silt_workspace::ComputerRules::of).unwrap_or_default();
-    match rules.for_run(&silt_workspace::AgentKey::new(agent), None, sandboxed) {
+    match rules.for_run(&silt_workspace::agent_key(agent), None, sandboxed) {
         silt_workspace::RunComputer::Silt { profile, .. } => Some(profile),
         silt_workspace::RunComputer::Off | silt_workspace::RunComputer::Builtin => None,
     }
