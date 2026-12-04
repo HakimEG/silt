@@ -332,7 +332,14 @@ impl silt_mcp::Backend for DaemonTools {
         listed
     }
 
-    fn call(&mut self, tool: &str, arguments: &Value) -> Result<String, String> {
+    fn call(&mut self, tool: &str, arguments: &Value) -> Result<silt_mcp::Answer, String> {
+        self.text_call(tool, arguments).map(silt_mcp::Answer::from)
+    }
+}
+
+impl DaemonTools {
+    /// Silt's own tools and the plugins', which all answer in text.
+    fn text_call(&mut self, tool: &str, arguments: &Value) -> Result<String, String> {
         if tool == PLUGIN_WAIT {
             let approval = arguments.get("approval").and_then(Value::as_u64).ok_or("give `approval`, a number")?;
             return self.plugin(Request::PluginWait { approval });
@@ -1266,11 +1273,11 @@ struct PageTools {
 }
 
 impl silt_mcp::Backend for PageTools {
-    fn call(&mut self, tool: &str, arguments: &Value) -> Result<String, String> {
+    fn call(&mut self, tool: &str, arguments: &Value) -> Result<silt_mcp::Answer, String> {
         let request = Request::SampleToolCall { ask: self.ask.clone(), name: tool.to_owned(), input: arguments.clone() };
         match client::send(&paths::socket_path(), &request, Some(PAGE_TOOL_TIMEOUT)) {
-            Ok(Response::Ok { data: Value::String(text) }) => Ok(text),
-            Ok(Response::Ok { data }) => Ok(data.to_string()),
+            Ok(Response::Ok { data: Value::String(text) }) => Ok(text.into()),
+            Ok(Response::Ok { data }) => Ok(data.to_string().into()),
             Ok(Response::Error { message }) => Err(message),
             Err(error) => Err(format!("the Silt daemon is not answering: {error}")),
         }

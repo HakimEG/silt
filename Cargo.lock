@@ -6563,6 +6563,7 @@ dependencies = [
 name = "silt-mcp"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
  "serde_json",
 ]
 

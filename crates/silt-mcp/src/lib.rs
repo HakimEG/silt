@@ -6,15 +6,18 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::{Value, json};
 
+mod answer;
+
+use answer::bounded;
+pub use answer::{Answer, Content, Image, ImageKind, MAX_IMAGE, MAX_OUTPUT};
+
 /// The protocol versions this server speaks, newest first.
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-/// Most bytes of text one tool answer carries.
-const MAX_OUTPUT: usize = 64 * 1024;
 
 /// Runs the tools for the server.
 pub trait Backend {
-    /// The tool's text output, or an error message for the agent.
-    fn call(&mut self, tool: &str, arguments: &Value) -> Result<String, String>;
+    /// The tool's answer, or an error message for the agent.
+    fn call(&mut self, tool: &str, arguments: &Value) -> Result<Answer, String>;
 
     /// Prompts the agent offers its user, such as slash commands.
     fn prompts(&mut self) -> Vec<Prompt> {
@@ -472,18 +475,6 @@ fn check_arguments(tool: &str, arguments: &Value, shows: bool) -> Result<(), Str
     Ok(())
 }
 
-/// A tool's text, clipped so one answer can't fill the agent's context.
-fn bounded(text: String) -> String {
-    if text.len() <= MAX_OUTPUT {
-        return text;
-    }
-    let mut end = MAX_OUTPUT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n… (cut at {MAX_OUTPUT} bytes; ask for less, such as a smaller limit)", &text[..end])
-}
-
 /// The response to one message; `None` for notifications.
 fn respond(line: &str, backend: &mut impl Backend) -> Option<Value> {
     let message: Value = match serde_json::from_str(line) {
@@ -538,7 +529,10 @@ fn respond(line: &str, backend: &mut impl Backend) -> Option<Value> {
                 None => check_arguments(name, &arguments, backend.shows()),
             };
             match checked.and_then(|()| backend.call(name, &arguments)) {
-                Ok(text) => json!({"content": [{"type": "text", "text": bounded(text)}], "isError": false}),
+                Ok(answer) => match answer.content() {
+                    Ok(content) => json!({"content": content, "isError": false}),
+                    Err(text) => json!({"content": [{"type": "text", "text": text}], "isError": true}),
+                },
                 Err(text) => json!({"content": [{"type": "text", "text": bounded(text)}], "isError": true}),
             }
         }
@@ -605,9 +599,9 @@ mod tests {
             self.shows
         }
 
-        fn call(&mut self, tool: &str, arguments: &Value) -> Result<String, String> {
+        fn call(&mut self, tool: &str, arguments: &Value) -> Result<Answer, String> {
             match tool {
-                "silt_history_search" => Ok(format!("searched {}", arguments["query"])),
+                "silt_history_search" => Ok(format!("searched {}", arguments["query"]).into()),
                 other => Err(format!("no {other}")),
             }
         }
@@ -619,6 +613,37 @@ mod tests {
         fn prompt(&mut self, name: &str) -> Result<String, String> {
             (name == "land").then(|| "Land it.".to_owned()).ok_or_else(|| "no such prompt".to_owned())
         }
+    }
+
+    struct Shots;
+
+    impl Backend for Shots {
+        fn call(&mut self, tool: &str, _: &Value) -> Result<Answer, String> {
+            let size = if tool == "huge" { MAX_IMAGE } else { 4 };
+            Ok(Answer::text("the screen").and_image(ImageKind::Png, vec![1; size]))
+        }
+
+        fn listed(&self) -> Option<Value> {
+            Some(
+                json!([{"name": "shot", "inputSchema": {"type": "object"}}, {"name": "huge", "inputSchema": {"type": "object"}}]),
+            )
+        }
+    }
+
+    #[test]
+    fn an_answer_carries_images() {
+        let lines = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"shot"}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"huge"}}"#,
+        ];
+        let mut output = Vec::new();
+        serve(lines.join("\n").as_bytes(), &mut output, &mut Shots).expect("serves");
+        let replies: Vec<Value> =
+            String::from_utf8(output).expect("utf-8").lines().map(|line| serde_json::from_str(line).expect("json")).collect();
+        assert_eq!(replies[0]["result"]["isError"], false);
+        assert_eq!(replies[0]["result"]["content"][1], json!({"type": "image", "data": "AQEBAQ==", "mimeType": "image/png"}));
+        assert_eq!(replies[1]["result"]["isError"], true);
+        assert!(replies[1]["result"]["content"][0]["text"].as_str().is_some_and(|text| text.contains("cap for one image")));
     }
 
     fn exchange(lines: &[&str]) -> Vec<Value> {
@@ -662,7 +687,6 @@ mod tests {
         assert_eq!(replies[1]["result"]["content"][0]["text"], "limit must be at most 50");
         assert_eq!(replies[2]["result"]["content"][0]["text"], "limit must be at least 1");
         assert_eq!(replies[3]["result"]["isError"], false);
-        assert!(bounded("é".repeat(MAX_OUTPUT)).len() < MAX_OUTPUT + 100);
     }
 
     #[test]
