@@ -594,8 +594,7 @@ impl Run<'_> {
                 Err(error) => eprintln!("silt: couldn't bring earlier memories into this project's: {error}"),
             }
         }
-        let computer = held.policy.as_ref().map(silt_workspace::ComputerRules::of).unwrap_or_default();
-        let computer = silt_agents::run_computer(&computer, self.agent, args, None, reach.is_some(), std::env::consts::OS);
+        let computer = silt_daemon::workspaces::terminal_computer(held.policy.as_ref(), self.agent, args, reach.is_some());
         let own_computer = computer == silt_workspace::RunComputer::Builtin;
         if let Some(own) = self.agent.own_computer(args).filter(|_| own_computer && attempt == 0) {
             eprintln!(
@@ -621,12 +620,12 @@ impl Run<'_> {
                 .chain((!held.token.is_empty()).then(|| ["--token".to_owned(), held.token.clone()]).into_iter().flatten())
                 .collect(),
             },
-            computer: silt_daemon::workspaces::computer_profile(held.policy.as_ref(), self.agent.id(), reach.is_some())
-                .filter(|_| !held.token.is_empty())
-                .map(|profile| McpServer {
+            computer: silt_daemon::workspaces::computer_profile(computer).filter(|_| !held.token.is_empty()).map(|profile| {
+                McpServer {
                     command: exe.clone(),
                     args: silt_daemon::workspaces::computer_args(self.thread, profile, &held.token),
-                }),
+                }
+            }),
             hook_command: format!("{} hook", silt_agents::shell_quote(&exe.to_string_lossy())),
             hook_program: exe.clone(),
             instructions: {
