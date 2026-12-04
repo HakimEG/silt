@@ -6,6 +6,8 @@ import {
   type AgentStatus,
   type ApprovalView,
   type BackendView,
+  type Computer,
+  type ComputerProfile,
   type Extra,
   type GrantScope,
   type Installed,
@@ -592,8 +594,187 @@ export function ReachSettings({
             </label>
           </div>
         </fieldset>
+        <ComputerRows policy={policy} org={org} onChange={onChange} />
       </div>
     </section>
+  )
+}
+
+const COMPUTERS: {
+  value: Computer
+  label: string
+  detail: string
+  planned?: boolean
+  warning?: string
+}[] = [
+  { value: 'off', label: 'Off', detail: 'Agents get no computer tools.' },
+  {
+    value: 'virtual',
+    label: 'A virtual desktop per thread',
+    detail: 'In a sandbox of its own, reaching what the rules above allow. Agents never see your screen. Asked once per run.',
+  },
+  {
+    value: 'host',
+    label: "This machine's desktop",
+    detail: "Only apps you allow, one run at a time. Not with Silt's sandbox.",
+    planned: true,
+    warning: 'every click lands in your signed-in apps',
+  },
+]
+const COMPUTER_ORDER: Computer[] = ['off', 'virtual', 'host']
+
+const PROFILES: { value: ComputerProfile | null; label: string }[] = [
+  { value: null, label: 'By model' },
+  { value: 'claude', label: "Claude's" },
+  { value: 'openai', label: "OpenAI's" },
+  { value: 'gemini', label: "Gemini's" },
+  { value: 'agnostic', label: "Silt's" },
+]
+
+/** A workspace's computer use rules (ADR 0161): each the person's choice, which their org only caps or refuses. */
+function ComputerRows({
+  policy,
+  org,
+  onChange,
+}: {
+  policy: Policy
+  org: { name: string; policy: Policy } | null
+  onChange: (next: Partial<Policy>) => void
+}) {
+  const most = COMPUTER_ORDER.indexOf(org?.policy.max_computer ?? 'host')
+  const computer = COMPUTER_ORDER[Math.min(COMPUTER_ORDER.indexOf(policy.computer ?? 'off'), most)]
+  const orgProfile = org?.policy.computer_profile ?? null
+  const builtinRefused = Boolean(org?.policy.refuse_computer_builtin) || most < COMPUTER_ORDER.indexOf('host')
+  const syncRefused = Boolean(org?.policy.refuse_screenshot_sync)
+  const warning = (text: string) => (
+    <span className="inline-flex items-center gap-1 text-2xs text-danger">
+      <Icon name="alert" className="h-3 w-3" />
+      {text}
+    </span>
+  )
+  return (
+    <>
+      {/* The fieldset's last row has no border of its own. */}
+      <div className={cx(ROW, 'border-t')}>
+        <span className="flex flex-col">
+          <span className="text-sm">Computer</span>
+          <span className={SUB}>A screen its agents can see and drive</span>
+        </span>
+        <div className="flex flex-col gap-2" role="radiogroup" aria-label="Computer">
+          {COMPUTERS.map((option, index) => {
+            const capped = index > most
+            const off = capped || (option.planned && computer !== option.value)
+            return (
+              <label
+                key={option.value}
+                className={cx('flex cursor-pointer items-start gap-2 text-sm', off && 'cursor-not-allowed opacity-50')}
+              >
+                <input
+                  type="radio"
+                  name="Computer"
+                  className="mt-1 accent-[var(--accent)]"
+                  checked={computer === option.value}
+                  disabled={off}
+                  onChange={() =>
+                    onChange({
+                      computer: option.value === 'off' ? null : option.value,
+                    })
+                  }
+                />
+                <span className="flex flex-col">
+                  <span className="inline-flex items-center gap-1.5">
+                    {option.label}
+                    {option.planned && <Tag>Not yet</Tag>}
+                  </span>
+                  <span className={SUB}>{option.detail}</span>
+                  {option.warning && warning(option.warning)}
+                  {capped && org && <span className="text-2xs text-danger">{org.name} allows less</span>}
+                </span>
+              </label>
+            )
+          })}
+        </div>
+      </div>
+      <div className={ROW}>
+        <span className="flex flex-col">
+          <span className="text-sm">Computer tools</span>
+          <span className={SUB}>What they look like to the model</span>
+        </span>
+        <div className="flex flex-col gap-1.5">
+          <Select
+            aria-label="Computer tools"
+            className="self-start"
+            value={orgProfile ?? policy.computer_profile ?? ''}
+            disabled={orgProfile !== null}
+            onChange={(event) =>
+              onChange({
+                computer_profile: (event.target.value || null) as ComputerProfile | null,
+              })
+            }
+          >
+            {PROFILES.map((profile) => (
+              <option key={profile.label} value={profile.value ?? ''}>
+                {profile.label}
+              </option>
+            ))}
+          </Select>
+          <span className={SUB}>
+            Claude gets Claude's computer tools, GPT gets OpenAI's and Gemini gets Google's, as each was trained on. Other models
+            get Silt's. All of them also get the accessibility tree.
+            {orgProfile && org ? ` ${org.name} chooses them.` : ''}
+          </span>
+        </div>
+      </div>
+      <div className={ROW}>
+        <span className="flex flex-col">
+          <span className="text-sm">Agents' own computer use</span>
+          <span className={SUB}>Instead of Silt's</span>
+        </span>
+        <label className={cx('flex items-start gap-2 text-sm', builtinRefused && 'opacity-50')}>
+          <input
+            type="checkbox"
+            aria-label="Let agents use their own computer use"
+            className="mt-1 accent-[var(--accent)]"
+            checked={Boolean(policy.computer_builtin) && !builtinRefused}
+            disabled={builtinRefused}
+            onChange={(event) => onChange({ computer_builtin: event.target.checked })}
+          />
+          <span className="flex flex-col">
+            <span>Let Claude Code and Copilot use their own</span>
+            <span className={SUB}>
+              Their previews drive this machine's real desktop under their own rules, so they only run outside Silt's sandbox.
+              Codex has none in its CLI.
+            </span>
+            {warning('your screen, unsandboxed: the agent could do anything you can')}
+            {builtinRefused && org && <span className="text-2xs text-danger">{org.name} doesn't allow it</span>}
+          </span>
+        </label>
+      </div>
+      <div className={ROW}>
+        <span className="flex flex-col">
+          <span className="text-sm">Screenshots</span>
+          <span className={SUB}>Of a computer, in transcripts</span>
+        </span>
+        <label className={cx('flex items-start gap-2 text-sm', syncRefused && 'opacity-50')}>
+          <input
+            type="checkbox"
+            aria-label="Sync screenshots with the thread"
+            className="mt-1 accent-[var(--accent)]"
+            checked={Boolean(policy.computer_sync_screenshots) && !syncRefused}
+            disabled={syncRefused}
+            onChange={(event) => onChange({ computer_sync_screenshots: event.target.checked })}
+          />
+          <span className="flex flex-col">
+            <span>Sync them with the thread</span>
+            <span className={SUB}>
+              Off: they stay on the machine that took them, and other machines show where they are. Silt can't redact what's on
+              screen.
+            </span>
+            {syncRefused && org && <span className="text-2xs text-danger">{org.name} keeps them on their machine</span>}
+          </span>
+        </label>
+      </div>
+    </>
   )
 }
 

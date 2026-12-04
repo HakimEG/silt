@@ -180,6 +180,28 @@ pub struct Policy {
     /// whatever a thread or the workspace's defaults choose (ADR 0132).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_judge: Option<crate::Judge>,
+    /// The desktop agents may drive: the person's choice, off when unset
+    /// (ADR 0161). An org's policy caps it with `max_computer` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<crate::Computer>,
+    /// The most `computer` may be; any when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_computer: Option<crate::Computer>,
+    /// The format the `computer` server mirrors; each model's own when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_profile: Option<crate::ComputerProfile>,
+    /// The CLI's own computer use in place of Silt's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computer_builtin: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuse_computer_builtin: bool,
+    /// Screenshots sync like other images rather than staying on their
+    /// machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computer_sync_screenshots: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuse_screenshot_sync: bool,
 }
 
 /// Which of a workspace's sandbox rules Silt can hold an agent to.
@@ -265,7 +287,21 @@ impl Policy {
             asks: self.asks.stricter(&other.asks),
             // An org's choice holds on its members' machines.
             auto_judge: other.auto_judge.clone().or_else(|| self.auto_judge.clone()),
+            computer: lower(self.computer, other.computer),
+            max_computer: lower(self.max_computer, other.max_computer),
+            // An org's choice holds on its members' machines.
+            computer_profile: other.computer_profile.or(self.computer_profile),
+            computer_builtin: self.computer_builtin || other.computer_builtin,
+            refuse_computer_builtin: self.refuse_computer_builtin || other.refuse_computer_builtin,
+            computer_sync_screenshots: self.computer_sync_screenshots || other.computer_sync_screenshots,
+            refuse_screenshot_sync: self.refuse_screenshot_sync || other.refuse_screenshot_sync,
         }
+    }
+
+    /// An org's policy as it applies to its members: what only the person
+    /// turns on is left out, so it can only cap or refuse.
+    pub fn as_org(&self) -> Self {
+        Self { computer: None, computer_builtin: false, computer_sync_screenshots: false, ..self.without_local_only() }
     }
 
     /// An org's policy as it applies: a workspace bound to its server can't
@@ -391,6 +427,10 @@ pub enum Broken {
         connector: String,
         allowed: Vec<String>,
     },
+    Computer {
+        asked: crate::Computer,
+        cap: crate::Computer,
+    },
 }
 
 /// A start or a change the rules refuse, saying which rule and whose.
@@ -460,6 +500,14 @@ impl Refusal {
             Broken::Connector { connector, allowed } => {
                 format!("pages in {workspace} may not call {connector}: {source} {allows} {}", allowed.join(", "))
             }
+            Broken::Computer { asked, cap: crate::Computer::Off } => {
+                format!("{} isn't allowed in {workspace}: {source} {allows} no computer use", asked.label())
+            }
+            Broken::Computer { asked, cap } => format!(
+                "{} isn't allowed in {workspace}: {source} {allows} at most {}",
+                asked.label(),
+                cap.label().to_lowercase()
+            ),
         }
     }
 }
@@ -479,7 +527,7 @@ impl Rules<'_> {
     /// The rules in effect, both at once.
     pub fn effective(&self) -> Policy {
         match &self.org {
-            Some(Ok(org)) => self.local.stricter(&org.policy.without_local_only()),
+            Some(Ok(org)) => self.local.stricter(&org.policy.as_org()),
             _ => self.local.clone(),
         }
     }
@@ -488,7 +536,7 @@ impl Rules<'_> {
         let mut all = vec![(self.local.clone(), Source::Local)];
         match &self.org {
             Some(Ok(org)) => {
-                all.push((org.policy.without_local_only(), Source::Org { org: org.org.clone(), server: org.server.clone() }));
+                all.push((org.policy.as_org(), Source::Org { org: org.org.clone(), server: org.server.clone() }));
             }
             Some(Err(source)) => return Err(self.refusal(Broken::WaitingForPolicy, source.clone())),
             None => {}
@@ -592,6 +640,11 @@ impl Rules<'_> {
                 .filter(|allowed| !allowed.contains(connector))
                 .map(|allowed| Broken::Connector { connector: connector.to_owned(), allowed: allowed.iter().cloned().collect() })
         })
+    }
+
+    /// Whether agents here may be given `asked`.
+    pub fn check_computer(&self, asked: crate::Computer) -> Result<(), Refusal> {
+        self.check(|policy| policy.max_computer.filter(|cap| asked > *cap).map(|cap| Broken::Computer { asked, cap }))
     }
 
     /// Whether a project's home may be set apart from the workspace's server.
@@ -812,6 +865,34 @@ mod tests {
             "My agent isn't allowed in Work: your rules allow copilot",
             "a list names no custom agent"
         );
+    }
+
+    #[test]
+    fn an_org_caps_the_desktop_its_members_choose() {
+        let local = Policy { computer: Some(crate::Computer::Host), ..Policy::default() };
+        let org = acme(Policy {
+            computer: Some(crate::Computer::Host),
+            max_computer: Some(crate::Computer::Virtual),
+            ..Policy::default()
+        });
+        let rules = Rules { workspace: "Work", local: &local, org: Some(Ok(&org)) };
+        assert_eq!(rules.check_computer(crate::Computer::Virtual), Ok(()));
+        assert_eq!(
+            rules.check_computer(crate::Computer::Host).unwrap_err().to_string(),
+            "Your desktop too isn't allowed in Work: acme's policy on silt.acme.dev allows at most a virtual desktop"
+        );
+        assert_eq!(rules.effective().computer, Some(crate::Computer::Host), "the person's choice, which the cap holds");
+        assert_eq!(crate::ComputerRules::of(&rules.effective()).computer, crate::Computer::Virtual);
+
+        let none = acme(Policy { max_computer: Some(crate::Computer::Off), ..Policy::default() });
+        let rules = Rules { workspace: "Work", local: &local, org: Some(Ok(&none)) };
+        assert_eq!(
+            rules.check_computer(crate::Computer::Virtual).unwrap_err().to_string(),
+            "A virtual desktop isn't allowed in Work: acme's policy on silt.acme.dev allows no computer use"
+        );
+        let silent = acme(Policy { computer: Some(crate::Computer::Host), ..Policy::default() });
+        let rules = Rules { workspace: "Work", local: &Policy::default(), org: Some(Ok(&silent)) };
+        assert_eq!(rules.effective().computer, None, "an org's policy turns nothing on");
     }
 
     #[test]

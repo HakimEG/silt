@@ -302,6 +302,40 @@ test("a workspace's sandbox reach and its plugins are set in its settings, and a
   await expect(page.getByRole('region', { name: 'plugin calls' })).toContainText('None yet')
 })
 
+test('Settings › Workspaces sets computer use, off until chosen (ADR 0161)', async ({ page }) => {
+  await page.goto(`${new URL(fixture.ada).origin}/settings/workspaces${new URL(fixture.ada).hash}`)
+  const settings = page.getByRole('region', { name: 'Workspaces' })
+  await settings.getByRole('tab', { name: /Personal/ }).click()
+  const reach = settings.getByRole('region', {
+    name: 'What its agents can reach',
+  })
+  const computer = reach.getByRole('radiogroup', { name: 'Computer' })
+  await expect(computer.getByRole('radio', { name: /^Off/ })).toBeChecked()
+  await expect(computer.getByRole('radio', { name: /This machine's desktop/ })).toBeDisabled()
+  await computer.getByRole('radio', { name: /A virtual desktop per thread/ }).check()
+  await reach.getByLabel('Computer tools', { exact: true }).selectOption({ label: "Silt's" })
+  await reach.getByLabel('Sync screenshots with the thread').check()
+  await settings.getByRole('button', { name: 'Save workspaces' }).click()
+  await expect(page.getByText('Workspaces saved')).toBeVisible()
+  await page.reload()
+  await settings.getByRole('tab', { name: /Personal/ }).click()
+  await expect(computer.getByRole('radio', { name: /A virtual desktop per thread/ })).toBeChecked()
+  await expect(reach.getByLabel('Computer tools', { exact: true })).toHaveValue('agnostic')
+  await expect(reach.getByLabel('Sync screenshots with the thread')).toBeChecked()
+  await expect(reach.getByLabel('Let agents use their own computer use')).not.toBeChecked()
+  await expect
+    .poll(() => ada(['workspace', 'list'], 'tools'))
+    .toContain('computer use: a virtual desktop, Agnostic format, screenshots synced')
+  await computer.scrollIntoViewIfNeeded()
+  await shoot(page, '11-computer-settings', 1100)
+
+  ada(
+    ['workspace', 'policy', 'Personal', '--computer', 'off', '--computer-profile', 'auto', '--computer-sync-screenshots', 'off'],
+    'tools',
+  )
+  await expect.poll(() => ada(['workspace', 'list'], 'tools')).not.toContain('computer use')
+})
+
 test("Settings › Plugins lists the plugins here, and a plugin's page sets what runs without asking (ADR 0104)", async ({
   page,
 }) => {

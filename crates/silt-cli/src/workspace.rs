@@ -156,6 +156,18 @@ pub enum WorkspaceCommand {
         /// Agents' own sandboxes may run inside Silt's: on or off
         #[arg(long, value_parser = crate::admin::parse_on_off)]
         nested: Option<bool>,
+        /// The desktop its agents may drive: off, virtual (one per thread, sandboxed) or host (your own too, app by app)
+        #[arg(long, value_parser = parse_computer)]
+        computer: Option<silt_workspace::Computer>,
+        /// The computer-use format agents get: auto (each model's own), claude, openai, gemini or agnostic
+        #[arg(long)]
+        computer_profile: Option<String>,
+        /// Agent CLIs use their own computer use instead of Silt's, on your desktop and unsandboxed only: on or off
+        #[arg(long, value_parser = crate::admin::parse_on_off)]
+        computer_builtin: Option<bool>,
+        /// Screenshots sync like other images rather than staying on their machine: on or off
+        #[arg(long, value_parser = crate::admin::parse_on_off)]
+        computer_sync_screenshots: Option<bool>,
     },
     /// Set or unset a variable given to every agent started in a workspace, such as its own CLAUDE_CONFIG_DIR
     Env {
@@ -344,8 +356,25 @@ fn edit(all: &mut Workspaces, change: WorkspaceCommand) -> Result<String, Exn<Cl
             ssh_agent,
             refuse,
             nested,
+            computer,
+            computer_profile,
+            computer_builtin,
+            computer_sync_screenshots,
         } => {
             let workspace = find_mut(all, &workspace)?;
+            let policy = &mut workspace.policy;
+            if computer.is_some() {
+                policy.computer = computer.filter(|computer| *computer != silt_workspace::Computer::Off);
+            }
+            if let Some(profile) = computer_profile {
+                policy.computer_profile = parse_computer_profile(&profile)?;
+            }
+            if let Some(builtin) = computer_builtin {
+                policy.computer_builtin = builtin;
+            }
+            if let Some(sync) = computer_sync_screenshots {
+                policy.computer_sync_screenshots = sync;
+            }
             let policy = &mut workspace.policy;
             let reach = parse_reach(network.as_deref(), devices.as_deref(), refuse.as_deref())?;
             if network.is_some() {
@@ -515,6 +544,20 @@ pub(crate) fn parse_backend(name: &str) -> Result<silt_workspace::Backend, Strin
     silt_workspace::Backend::parse(name).ok_or_else(|| format!("no backend {name:?}: bubblewrap is the only one so far"))
 }
 
+pub(crate) fn parse_computer(name: &str) -> Result<silt_workspace::Computer, String> {
+    silt_workspace::Computer::parse(name).ok_or_else(|| format!("no computer use {name:?}: off, virtual or host"))
+}
+
+/// A profile, or `None` for `auto`.
+pub(crate) fn parse_computer_profile(name: &str) -> Result<Option<silt_workspace::ComputerProfile>, Exn<CliError>> {
+    match name.trim() {
+        "auto" | "" => Ok(None),
+        name => silt_workspace::ComputerProfile::parse(name)
+            .map(Some)
+            .ok_or_else(|| fail(format!("no computer profile {name}: auto, claude, openai, gemini or agnostic"))),
+    }
+}
+
 /// The reach rules a command names: the network, the devices, and what may
 /// never be handed over.
 pub(crate) struct ParsedReach {
@@ -602,6 +645,22 @@ fn policy_text(policy: &silt_workspace::Policy) -> String {
     if !policy.refuse.is_empty() {
         let refused: Vec<&str> = policy.refuse.iter().map(|extra| extra.label()).collect();
         parts.push(format!("never: {}", refused.join(", ")));
+    }
+    let computer = silt_workspace::ComputerRules::of(policy);
+    if computer.computer != silt_workspace::Computer::Off || computer.builtin || computer.sync_screenshots {
+        parts.push(computer.summary());
+    }
+    if let Some(cap) = policy.max_computer {
+        parts.push(match cap {
+            silt_workspace::Computer::Off => "no computer use".to_owned(),
+            cap => format!("computer use at most {}", cap.label().to_lowercase()),
+        });
+    }
+    if policy.refuse_computer_builtin {
+        parts.push("never the CLI's own computer use".into());
+    }
+    if policy.refuse_screenshot_sync {
+        parts.push("screenshots never synced".into());
     }
     if let Some(connectors) = &policy.connectors {
         parts.push(if connectors.is_empty() {

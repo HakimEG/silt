@@ -2629,9 +2629,36 @@ asks?: AskPolicy,
  * Who checks commands on Auto for an agent without an auto mode,
  * whatever a thread or the workspace's defaults choose (ADR 0132).
  */
-auto_judge?: Judge | null, };
+auto_judge?: Judge | null, 
+/**
+ * The desktop agents may drive: the person's choice, off when unset
+ * (ADR 0161). An org's policy caps it with `max_computer` instead.
+ */
+computer?: Computer | null, 
+/**
+ * The most `computer` may be; any when unset.
+ */
+max_computer?: Computer | null, 
+/**
+ * The format the `computer` server mirrors; each model's own when
+ * unset.
+ */
+computer_profile?: ComputerProfile | null, 
+/**
+ * The CLI's own computer use in place of Silt's.
+ */
+computer_builtin?: boolean, refuse_computer_builtin?: boolean, 
+/**
+ * Screenshots sync like other images rather than staying on their
+ * machine.
+ */
+computer_sync_screenshots?: boolean, refuse_screenshot_sync?: boolean, };
 
 export type Network = "none" | "gateway" | "full" | "host";
+
+export type Computer = "off" | "virtual" | "host";
+
+export type ComputerProfile = "claude" | "openai" | "gemini" | "agnostic";
 
 export type Backend = "bubblewrap" | "seatbelt";
 
