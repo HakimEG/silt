@@ -814,6 +814,29 @@ pub struct RunRules {
     pub policy: Option<Policy>,
 }
 
+/// The format of the computer tools a run of `agent` gets, when its rules
+/// give it Silt's (ADR 0161). Only Linux has a desktop to drive so far.
+pub fn computer_profile(
+    policy: Option<&silt_workspace::Policy>,
+    agent: &str,
+    sandboxed: bool,
+) -> Option<silt_workspace::ComputerProfile> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let rules = policy.map(silt_workspace::ComputerRules::of).unwrap_or_default();
+    match rules.for_run(&silt_workspace::AgentKey::new(agent), None, sandboxed) {
+        silt_workspace::RunComputer::Silt { profile, .. } => Some(profile),
+        silt_workspace::RunComputer::Off | silt_workspace::RunComputer::Builtin => None,
+    }
+}
+
+/// `silt mcp`'s arguments for the computer server of the run `token` of
+/// `thread` makes calls for.
+pub fn computer_args(thread: &str, profile: silt_workspace::ComputerProfile, token: &str) -> Vec<String> {
+    ["mcp", "--thread", thread, "--computer", profile.as_str(), "--token", token].map(str::to_owned).to_vec()
+}
+
 async fn mint_run_token(
     store: &silt_store::Store,
     thread: silt_types::ThreadId,

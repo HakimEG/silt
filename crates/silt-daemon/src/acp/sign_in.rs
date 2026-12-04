@@ -331,8 +331,18 @@ impl Core {
             Some(model) => Some(self.models.installed(model).await?),
             None => None,
         };
-        let started_as =
-            RunStart { agent: &run.info.id, token: &run.token, workspace: &workspace, local_model: local_model.as_ref() };
+        let computer = crate::workspaces::computer_profile(
+            self.workspace_policy(workspace.id.as_str()).as_ref(),
+            &run.info.id,
+            run.sandbox.is_some(),
+        );
+        let started_as = RunStart {
+            agent: &run.info.id,
+            token: &run.token,
+            workspace: &workspace,
+            local_model: local_model.as_ref(),
+            computer,
+        };
         self.agent_start(thread, &run.checkout, load, started_as).await
     }
 

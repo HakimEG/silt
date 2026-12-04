@@ -6350,6 +6350,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "silt-agents",
+ "silt-computer",
  "silt-crdt",
  "silt-daemon",
  "silt-design",

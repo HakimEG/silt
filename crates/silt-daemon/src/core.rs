@@ -1105,6 +1105,10 @@ impl Core {
                     self.plugin_wait(&token, approval, reply).await;
                     return;
                 }
+                Request::ComputerCall { profile, tool, arguments } => {
+                    self.computer_call(&token, &profile, &tool, arguments, reply).await;
+                    return;
+                }
                 _ => {}
             }
             let workspace = match self.scope_of(&token, &asking).await {
@@ -1180,6 +1184,7 @@ impl Core {
             Request::PluginTools | Request::PluginCall { .. } | Request::PluginWait { .. } => {
                 Response::error("only an agent's run calls plugins, with its token")
             }
+            Request::ComputerCall { .. } => Response::error("only an agent's run calls the computer tools, with its token"),
             Request::Plugins => Response::ok(crate::plugins::installed::views(&self.data_dir)),
             Request::PluginRule { id, action, rule, field, pattern } => {
                 let matching = field.zip(pattern);

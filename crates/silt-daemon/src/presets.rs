@@ -18,6 +18,25 @@ pub(crate) fn silt_tool(title: &str) -> Option<&str> {
     name.starts_with("silt_").then_some(name)
 }
 
+/// The computer tool a call is (ADR 0161), by its title as agents give it:
+/// `mcp__computer__left_click` or `left_click (computer MCP Server)`.
+pub(crate) fn computer_tool(title: &str) -> Option<&str> {
+    let name = title.split_whitespace().next()?;
+    match name.strip_prefix("mcp__computer__") {
+        Some(name) => Some(name),
+        None => title.ends_with("(computer MCP Server)").then_some(name),
+    }
+}
+
+/// What kind of tool a computer tool counts as: looking at the desktop is a
+/// read, and any input runs like a command.
+pub(crate) fn computer_tool_kind(name: &str) -> &'static str {
+    match name {
+        "screenshot" | "take_screenshot" | "zoom" | "cursor_position" | "wait" => "read",
+        _ => "execute",
+    }
+}
+
 /// What kind of tool one of Silt's own counts as: asking another agent is
 /// a command (ADR 0120), and taking its changes an edit.
 pub(crate) fn silt_tool_kind(name: &str) -> Option<&'static str> {
@@ -87,6 +106,14 @@ mod tests {
         assert_eq!(silt_tool("silt_ask_take (silt MCP Server)"), Some("silt_ask_take"));
         assert_eq!(silt_tool("Bash"), None);
         assert_eq!(silt_tool_kind("silt_ask"), Some("execute"));
+        assert_eq!(computer_tool("mcp__computer__left_click"), Some("left_click"));
+        assert_eq!(computer_tool("screenshot (computer MCP Server)"), Some("screenshot"));
+        assert_eq!(computer_tool("mcp__silt__silt_ask"), None);
+        assert_eq!(computer_tool("screenshot (silt MCP Server)"), None);
+        assert_eq!(computer_tool_kind("screenshot"), "read");
+        assert_eq!(computer_tool_kind("take_screenshot"), "read");
+        assert_eq!(computer_tool_kind("left_click"), "execute");
+        assert_eq!(computer_tool_kind("computer"), "execute", "OpenAI's batch may hold input");
         assert_eq!(decide_with(Preset::AskBeforeCommands, Some("execute"), true, &options), None, "Edits asks the person");
         assert_eq!(decide_with(Preset::Plan, Some("execute"), true, &options), None);
         assert_eq!(decide_with(Preset::Auto, Some("execute"), true, &options), Some("yes"));

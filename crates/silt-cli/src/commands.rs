@@ -610,7 +610,12 @@ impl Run<'_> {
                 .chain((!held.token.is_empty()).then(|| ["--token".to_owned(), held.token.clone()]).into_iter().flatten())
                 .collect(),
             },
-            computer: None,
+            computer: silt_daemon::workspaces::computer_profile(held.policy.as_ref(), self.agent.command(), reach.is_some())
+                .filter(|_| !held.token.is_empty())
+                .map(|profile| McpServer {
+                    command: exe.clone(),
+                    args: silt_daemon::workspaces::computer_args(self.thread, profile, &held.token),
+                }),
             hook_command: format!("{} hook", silt_agents::shell_quote(&exe.to_string_lossy())),
             hook_program: exe.clone(),
             instructions: {

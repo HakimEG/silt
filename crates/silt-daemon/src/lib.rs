@@ -12,6 +12,7 @@ pub mod chats;
 pub mod client;
 mod cloud;
 mod comments;
+mod computer_calls;
 mod connectors;
 mod control;
 mod copilot_memory;
