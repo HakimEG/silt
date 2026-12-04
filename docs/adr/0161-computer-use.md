@@ -79,7 +79,8 @@ Silt adds a second MCP server, `computer`, beside `silt`, to every agent it star
 ### Rules and grants
 - **Each thread turns it on** (amended 2026-12-04, before release). Computer use is off in a thread until the person adds it, from the composer's + menu or with `silt thread computer`. The thread keeps the choice with its agent's run, as it keeps its sandbox choice (ADR 0140), and every run in it follows it: a run from the web UI, its restarts, a terminal's `silt claude` and `silt resume`, and Silt's own agent's tools.
   - The workspace's `computer` rule says what its threads may turn on; it no longer turns the tools on by itself. A thread can't add it where the rule is off, and a thread that added it gets nothing while the rule is off.
-  - A running agent keeps the tool list it started with; the choice applies at its next start, which resumes its session. A call from a run in a thread that removed it is refused at once.
+  - The CLI's own computer use (`computer_builtin`) needs the thread's choice too: it drives the person's real desktop, so it is the last that should turn on unasked.
+  - A running agent keeps the tool list it started with; the choice applies at its next start, which resumes its session. Removing it takes effect at once all the same: a call from a run in a thread that removed it is refused, though the run still lists the tools until it restarts.
   - Why: Claude's and Gemini's formats bring about 19 tools, which sat in every thread's list whether it needed a desktop or not.
 - **Workspace rules** (ADR 0065), which an org can only make stricter:
   - `computer`: off, virtual or host, what a thread may turn on; off by default;
