@@ -23,6 +23,9 @@ pub const DESKTOP_TOOL: &str = "desktop";
 const ASK_WAIT: Duration = Duration::from_secs(50);
 /// An unanswered card goes once it's this old.
 const ASK_OPEN_MS: i64 = 15 * 60 * 1000;
+/// A run that made no call this long, such as one whose agent ended, gives
+/// the desktop up to the next that asks.
+const IDLE: Duration = Duration::from_mins(10);
 
 /// [`DESKTOP_TOOL`] as `tools/list` gives it.
 pub fn desktop_tool() -> Value {
@@ -133,8 +136,17 @@ impl HostDesktop {
     /// Whether `run`'s computer calls go to the host desktop: `Some` with
     /// what drives it when they do and it may, `Some(Err)` with what to tell
     /// the agent when they do and it may not.
-    pub(crate) async fn route(&self, run: &RunRef) -> Option<Result<(Arc<Driver>, Vec<App>), String>> {
-        let host = self.0.lock().await;
+    pub(crate) async fn route(&self, from: &HostRun) -> Option<Result<(Arc<Driver>, Vec<App>), String>> {
+        let run = &from.run;
+        let mut host = self.0.lock().await;
+        // Rules can change while it drives: what they say now holds.
+        if let Err(why) = &from.allowed
+            && host.on_host.contains(&run.run)
+        {
+            host.stop_run(run, "the rules changed");
+            host.announce();
+            return Some(Err(why.clone()));
+        }
         if let Some(why) = host.stopped.get(&run.run) {
             return Some(Err(format!(
                 "The person stopped your use of their desktop ({why}). Call `{DESKTOP_TOOL}` with `host` to ask again, or with \
@@ -191,6 +203,10 @@ impl HostDesktop {
         let waiting = {
             let mut host = self.0.lock().await;
             host.drop_old_asks(crate::core::now_ms());
+            if let Some(idle) = host.driver.as_ref().filter(|driver| driver.run.run != run.run && driver.idle() > IDLE) {
+                let idle = idle.run.clone();
+                host.stop_run(&idle, "it went unused for ten minutes");
+            }
             if let Some(driver) = host.driver.as_ref().filter(|driver| driver.run.run != run.run) {
                 let thread = driver.run.thread.0.clone();
                 return Ok(told(&format!(
@@ -426,6 +442,7 @@ fn unreachable_display(error: &silt_os::x11::X11Error) -> String {
 pub(crate) struct Driver {
     run: RunRef,
     stopped: Arc<std::sync::atomic::AtomicBool>,
+    last_call: std::sync::Mutex<std::time::Instant>,
     #[cfg(target_os = "linux")]
     display: std::sync::Mutex<silt_os::x11::Display>,
     #[cfg(target_os = "linux")]
@@ -439,6 +456,16 @@ pub(crate) struct Driver {
 impl Driver {
     fn stop(&self) {
         self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn idle(&self) -> Duration {
+        self.last_call.lock().map_or(Duration::ZERO, |last| last.elapsed())
+    }
+
+    fn called(&self) {
+        if let Ok(mut last) = self.last_call.lock() {
+            *last = std::time::Instant::now();
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -458,6 +485,7 @@ impl Driver {
             Ok(Self {
                 run,
                 stopped,
+                last_call: std::sync::Mutex::new(std::time::Instant::now()),
                 display: std::sync::Mutex::new(display),
                 sessions: std::sync::Mutex::default(),
                 _lock: lock,
@@ -512,6 +540,7 @@ pub(crate) async fn call(
         return Ok(told("Programs aren't started on the person's desktop; ask them to open the app, then take a screenshot."));
     }
     let tool = tool.to_owned();
+    driver.called();
     tokio::task::spawn_blocking(move || {
         let mut display = driver.display.lock().map_err(|_| CoreError::Invalid("the desktop's display broke".into()))?;
         let mut computer =

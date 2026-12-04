@@ -74,7 +74,7 @@ impl Core {
             return;
         }
         let (profile, tool) = (profile.to_owned(), tool.to_owned());
-        match host.route(&from.run).await {
+        match host.route(&from).await {
             Some(Ok((driver, apps))) => {
                 tokio::spawn(async move {
                     let answer = crate::computer_host::call(driver, apps, &profile, &tool, arguments).await;
