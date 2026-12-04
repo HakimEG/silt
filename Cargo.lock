@@ -6632,6 +6632,7 @@ dependencies = [
  "rustix",
  "seccompiler",
  "serde_json",
+ "silt-computer",
  "silt-workspace",
  "sysinfo",
  "tempfile",

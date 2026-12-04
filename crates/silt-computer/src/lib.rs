@@ -12,6 +12,7 @@ pub mod ax;
 pub mod computer;
 pub mod fake;
 pub mod frame;
+pub mod host;
 pub mod image;
 pub mod key;
 pub mod mcp;

@@ -36,7 +36,60 @@ impl App {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Apps no agent may drive, whatever the person grants: a terminal runs
+    /// anything, and Silt is where grants are given and runs are stopped.
+    pub fn never(&self) -> bool {
+        NEVER.contains(&self.0.as_str())
+    }
 }
+
+/// Window classes, lower-cased, of terminals and of Silt itself.
+const NEVER: &[&str] = &[
+    "silt",
+    "dev.silt.desktop",
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "org.gnome.terminal",
+    "org.gnome.console",
+    "kgx",
+    "org.gnome.ptyxis",
+    "ptyxis",
+    "konsole",
+    "org.kde.konsole",
+    "xterm",
+    "uxterm",
+    "urxvt",
+    "rxvt",
+    "st",
+    "st-256color",
+    "alacritty",
+    "kitty",
+    "foot",
+    "footclient",
+    "org.wezfurlong.wezterm",
+    "wezterm",
+    "terminator",
+    "tilix",
+    "com.gexperts.tilix",
+    "xfce4-terminal",
+    "lxterminal",
+    "qterminal",
+    "mate-terminal",
+    "sakura",
+    "terminology",
+    "guake",
+    "yakuake",
+    "tilda",
+    "cool-retro-term",
+    "ghostty",
+    "com.mitchellh.ghostty",
+    "rio",
+    "contour",
+    "blackbox",
+    "com.raggesilver.blackbox",
+    "x-terminal-emulator",
+];
 
 /// Whom a grant is for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -92,6 +145,7 @@ impl Request {
     /// The person's desktop is granted to one run only (ADR 0161).
     pub fn new(granted: Granted, scope: Scope) -> Result<Self, NotGrantable> {
         match (&granted, &scope) {
+            (Granted::HostApp { app }, _) if app.never() => Err(NotGrantable::Never(app.clone())),
             (Granted::HostApp { .. }, Scope::Thread { .. }) => Err(NotGrantable::HostForThread),
             _ => Ok(Self { granted, scope }),
         }
@@ -110,10 +164,12 @@ impl Request {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotGrantable {
     #[error("the person's own desktop is granted to one run at a time, not to a thread")]
     HostForThread,
+    #[error("{} is a terminal or Silt itself, which an agent never drives", .0.as_str())]
+    Never(App),
 }
 
 /// A grant as kept: the request and the hash the person approved.
@@ -134,9 +190,9 @@ impl Grant {
     }
 
     /// A kept grant whose request was changed since it was approved holds
-    /// nothing.
+    /// nothing, nor does one of an app no agent may drive.
     fn holds(&self) -> bool {
-        self.request.hash() == self.hash
+        self.request.hash() == self.hash && !matches!(&self.request.granted, Granted::HostApp { app } if app.never())
     }
 }
 
@@ -197,6 +253,12 @@ impl Grants {
         }
     }
 
+    /// Forgets the run's grants of the person's desktop, as Stop does.
+    pub fn end_host(&mut self, run: &RunRef) {
+        self.grants
+            .retain(|grant| !(matches!(grant.request.granted, Granted::HostApp { .. }) && grant.request.scope.covers(run)));
+    }
+
     /// Forgets a run's grants once it ends; the thread's stay.
     pub fn end_run(&mut self, run: &RunRef) {
         self.grants.retain(|grant| !matches!(&grant.request.scope, Scope::Run { .. } if grant.request.scope.covers(run)));
@@ -231,6 +293,7 @@ impl Grants {
     pub fn decide(&self, run: &RunRef, target: &Target, act: Act) -> Decision {
         let granted = match target {
             Target::Virtual => self.held(run).any(|granted| *granted == Granted::Virtual),
+            Target::HostApp(app) if app.never() => return Decision::Refuse("an agent never drives a terminal or Silt"),
             Target::HostApp(app) => {
                 self.held(run).any(|granted| matches!(granted, Granted::HostApp { app: held } if held == app))
             }
@@ -338,6 +401,35 @@ mod tests {
         assert_eq!(asked.granted, Granted::HostApp { app: App::new("thunderbird") });
         assert_eq!(grants.apps(&one), [&App::new("firefox")]);
         assert!(matches!(grants.decide(&one, &Target::Virtual, Act::Read), Decision::Ask(_)), "the virtual desktop is its own");
+    }
+
+    #[test]
+    fn terminals_and_silt_are_never_granted() {
+        let one = run("t1", "r1");
+        for class in ["Alacritty", "gnome-terminal-server", "Silt", "dev.silt.desktop", "XTerm"] {
+            let app = App::new(class);
+            assert!(app.never(), "{class}");
+            assert_eq!(Request::new(Granted::HostApp { app: app.clone() }, for_run(&one)), Err(NotGrantable::Never(app.clone())));
+            assert!(matches!(Grants::default().decide(&one, &Target::HostApp(app.clone()), Act::Read), Decision::Refuse(_)));
+            let request = Request { granted: Granted::HostApp { app: app.clone() }, scope: for_run(&one) };
+            let mut grants = Grants::default();
+            grants.add(Grant { hash: request.hash(), request });
+            assert!(grants.apps(&one).is_empty(), "{class} kept from before holds nothing");
+        }
+        assert!(!App::new("firefox").never());
+    }
+
+    #[test]
+    fn stopping_the_host_desktop_drops_its_apps_only() {
+        let one = run("t1", "r1");
+        let mut grants = Grants::default();
+        grants.add(grant(Granted::HostApp { app: App::new("firefox") }, for_run(&one)));
+        grants.add(grant(Granted::HostApp { app: App::new("gimp") }, for_run(&run("t2", "r2"))));
+        grants.add(grant(Granted::Virtual, for_run(&one)));
+        grants.end_host(&one);
+        assert!(grants.apps(&one).is_empty());
+        assert_eq!(grants.apps(&run("t2", "r2")), [&App::new("gimp")]);
+        assert_eq!(grants.decide(&one, &Target::Virtual, Act::Input), Decision::Go);
     }
 
     #[test]

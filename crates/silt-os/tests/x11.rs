@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use silt_os::x11::{Button, Display, SHIFT};
+use silt_os::x11::{Button, Display, ESCAPE, EscapeWatch, Focus, SHIFT};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, WindowClass};
@@ -33,7 +33,13 @@ fn xvfb() -> Option<Xvfb> {
         eprintln!("skipped: no Xvfb");
         return None;
     }
-    let number = (200..400).find(|n| !PathBuf::from(format!("/tmp/.X{n}-lock")).exists()).expect("a free display");
+    // Tests run at once, so each takes a number of its own before looking
+    // for a free one.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(200);
+    let number = std::iter::repeat_with(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        .take_while(|n| *n < 400)
+        .find(|n| !PathBuf::from(format!("/tmp/.X{n}-lock")).exists())
+        .expect("a free display");
     let child = Command::new("Xvfb")
         .args([format!(":{number}"), "-screen".into(), "0".into(), "640x400x24".into(), "-nolisten".into(), "tcp".into()])
         .stdout(Stdio::null())
@@ -136,4 +142,121 @@ fn captures_the_screen_and_drives_a_window() {
         let shift = u16::from(x11rb::protocol::xproto::KeyButMask::SHIFT);
         assert_eq!(u16::from(key.state) & shift != 0, shifted, "{c} with Shift only where needed");
     }
+}
+
+fn atom(conn: &RustConnection, name: &[u8]) -> u32 {
+    conn.intern_atom(false, name).expect("asks").reply().expect("an atom").atom
+}
+
+/// A mapped window at `at`, `size`, with a class, a process and a frame
+/// around it as a window manager would make, or none.
+fn window(
+    conn: &RustConnection,
+    parent: u32,
+    at: (i16, i16),
+    size: (u16, u16),
+    class: Option<&[u8]>,
+    pid: u32,
+    popup: bool,
+) -> u32 {
+    let screen = &conn.setup().roots[0];
+    let id = conn.generate_id().expect("id");
+    let aux = CreateWindowAux::new().background_pixel(0xffffff).override_redirect(u32::from(popup));
+    conn.create_window(screen.root_depth, id, parent, at.0, at.1, size.0, size.1, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
+        .expect("a window");
+    if let Some(class) = class {
+        conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, class).expect("classed");
+        let state = atom(conn, b"WM_STATE");
+        conn.change_property32(PropMode::REPLACE, id, state, state, &[1, 0]).expect("managed");
+    }
+    let net_pid = atom(conn, b"_NET_WM_PID");
+    conn.change_property32(PropMode::REPLACE, id, net_pid, AtomEnum::CARDINAL, &[pid]).expect("its process");
+    conn.map_window(id).expect("mapped");
+    id
+}
+
+#[test]
+fn lists_the_stack_with_each_app_and_where_keys_go() {
+    let Some(xvfb) = xvfb() else { return };
+    let app = client(&xvfb.socket);
+    let root = app.setup().roots[0].root;
+    let display = Display::connect(&xvfb.socket).expect("connects");
+    assert_eq!(display.focus().expect("focus"), Focus::Pointer, "a bare server's focus follows the pointer");
+
+    let ledger = window(&app, root, (10, 10), (200, 100), Some(b"ledger\0Ledger\0"), 41, false);
+    // A window manager's frame, with the client inside it.
+    let frame = window(&app, root, (100, 50), (300, 200), None, 0, false);
+    let mail = window(&app, frame, (0, 20), (300, 180), Some(b"mail\0Mail\0"), 42, false);
+    // The ledger's menu, a popup with no class of its own.
+    window(&app, root, (20, 20), (50, 80), None, 41, true);
+    app.set_input_focus(x11rb::protocol::xproto::InputFocus::PARENT, mail, 0u32).expect("focused");
+    app.sync().expect("synced");
+
+    let stack = display.stack().expect("lists");
+    let seen: Vec<(&str, i16, i16, u16, u16)> =
+        stack.iter().map(|window| (window.class.as_str(), window.x, window.y, window.width, window.height)).collect();
+    assert_eq!(seen, [("Ledger", 10, 10, 200, 100), ("Mail", 100, 50, 300, 200), ("Ledger", 20, 20, 50, 80)]);
+    assert_eq!((stack[0].id, stack[1].id), (ledger, frame));
+    assert_eq!(display.focus().expect("focus"), Focus::Window(frame), "the frame holding the focused client");
+}
+
+/// Escape held through Silt's own XTest keyboard isn't the person's, so it
+/// never stops anything; held on another keyboard, it does.
+#[test]
+fn escape_held_on_a_real_keyboard_stops_and_silts_own_does_not() {
+    use x11rb::protocol::xinput::{self, ConnectionExt as _};
+
+    let Some(xvfb) = xvfb() else { return };
+    let name = format!(":{}", xvfb.socket.file_name().and_then(|name| name.to_str()).expect("X<n>").trim_start_matches('X'));
+    let (fired, heard) = std::sync::mpsc::channel();
+    let watch = EscapeWatch::start(Some(&name), move || {
+        let _ = fired.send(());
+    })
+    .expect("watches");
+
+    let mut silt = Display::connect(&xvfb.socket).expect("connects");
+    silt.key(ESCAPE, true).expect("holds");
+    silt.sync().expect("synced");
+    assert!(heard.recv_timeout(Duration::from_millis(1600)).is_err(), "Silt's own Escape is left out");
+    silt.key(ESCAPE, false).expect("lets go");
+    silt.sync().expect("synced");
+
+    // A second keyboard, as a person's: a master pair of its own, whose
+    // XTest device this client's input goes through.
+    let person = client(&xvfb.socket);
+    person.xinput_xi_query_version(2, 2).expect("asks").reply().expect("XInput 2.2");
+    let add = xinput::HierarchyChange {
+        len: 0,
+        data: xinput::HierarchyChangeData::AddMaster(xinput::HierarchyChangeDataAddMaster {
+            send_core: true,
+            enable: true,
+            name: b"Person".to_vec(),
+        }),
+    };
+    person.xinput_xi_change_hierarchy(&[add]).expect("asks").check().expect("a new master");
+    let devices = person.xinput_xi_query_device(xinput::Device::ALL).expect("asks").reply().expect("devices").infos;
+    let pointer = devices.iter().find(|device| device.name == b"Person pointer").expect("its pointer").deviceid;
+    person.xinput_xi_set_client_pointer(0u32, pointer).expect("asks").check().expect("its pointer");
+    let setup = person.setup();
+    let mapping = person
+        .get_keyboard_mapping(setup.min_keycode, setup.max_keycode - setup.min_keycode + 1)
+        .expect("asks")
+        .reply()
+        .expect("mapping");
+    let per = usize::from(mapping.keysyms_per_keycode);
+    let escape = (setup.min_keycode..=setup.max_keycode)
+        .find(|code| mapping.keysyms[usize::from(code - setup.min_keycode) * per..][..per].contains(&ESCAPE))
+        .expect("a key for Escape");
+    let press = |kind: u8| {
+        x11rb::protocol::xtest::ConnectionExt::xtest_fake_input(&person, kind, escape, 0, 0, 0, 0, 0).expect("presses");
+        person.flush().expect("flushed");
+    };
+    press(x11rb::protocol::xproto::KEY_PRESS_EVENT);
+    std::thread::sleep(Duration::from_millis(400));
+    press(x11rb::protocol::xproto::KEY_RELEASE_EVENT);
+    assert!(heard.recv_timeout(Duration::from_millis(900)).is_err(), "a tap doesn't stop");
+    press(x11rb::protocol::xproto::KEY_PRESS_EVENT);
+    heard.recv_timeout(Duration::from_secs(3)).expect("a held Escape stops");
+    press(x11rb::protocol::xproto::KEY_RELEASE_EVENT);
+    drop(watch);
 }

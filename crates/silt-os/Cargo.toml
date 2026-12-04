@@ -29,8 +29,10 @@ rustix = { version = "1.1.5", features = ["fs", "process", "pty", "termios"] }
 libc = "0.2.191"
 rustix = { version = "1.1.5", features = ["fs", "process", "net", "pty", "termios"] }
 seccompiler = "0.5.0"
-# The virtual desktop's screen, input and windows (ADR 0161).
-x11rb = { version = "0.14.0", features = ["xtest"] }
+silt-computer = { path = "../silt-computer" }
+# The desktops' screens, input and windows (ADR 0161); XInput2 tells the
+# person's keyboard from Silt's own input.
+x11rb = { version = "0.14.0", features = ["xtest", "xinput"] }
 
 [target.'cfg(windows)'.dependencies]
 junction = "2.1.0"
@@ -50,4 +52,4 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.0", features = ["macros", "rt-multi-thread", "io-util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-x11rb = { version = "0.14.0", features = ["xtest"] }
+x11rb = { version = "0.14.0", features = ["xtest", "xinput"] }

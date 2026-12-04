@@ -1,13 +1,18 @@
 //! An X11 display Silt drives: its screen, XTest input and its windows. The
 //! virtual desktop of ADR 0161 is an Xvfb whose socket the daemon reaches
-//! from outside the desktop's sandbox.
+//! from outside the desktop's sandbox; the person's own is the one `DISPLAY`
+//! names, watched for Escape held on a real keyboard.
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::errors::{ConnectError, ConnectionError, ReplyError};
+use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     AtomEnum, ConnectionExt as _, ImageFormat, ImageOrder, Keycode, Keysym, MapState, Visualtype, Window,
 };
@@ -30,6 +35,8 @@ pub enum X11Error {
     Format { depth: u8, bits: u8 },
     #[error("no key code is free to type {0:#x}")]
     NoKeycode(Keysym),
+    #[error("the X display has no XInput 2.2, so a held Escape can't be told from Silt's own")]
+    NoXInput,
 }
 
 /// A screen's pixels, 8-bit RGB, row by row.
@@ -75,8 +82,21 @@ pub struct WindowInfo {
     pub height: u16,
 }
 
+/// Where the keyboard's input goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    /// The top-level window holding the focus, or holding the window that
+    /// does.
+    Window(u32),
+    /// To whichever window is under the pointer.
+    Pointer,
+    None,
+}
+
 /// `Shift_L`, pressed for a character only on a key's shifted level.
 pub const SHIFT: Keysym = 0xffe1;
+/// `Escape`.
+pub const ESCAPE: Keysym = 0xff1b;
 
 /// The keysym that types `c`: Latin-1 as itself, the rest as Unicode.
 pub fn char_keysym(c: char) -> Keysym {
@@ -102,11 +122,21 @@ impl Display {
     /// `/tmp/.X11-unix/X3` seen from outside its sandbox.
     pub fn connect(socket: &Path) -> Result<Self, X11Error> {
         let (stream, _) = DefaultStream::from_unix_stream(UnixStream::connect(socket)?)?;
-        let conn = RustConnection::connect_to_stream(stream, 0)?;
+        Self::on(RustConnection::connect_to_stream(stream, 0)?, 0)
+    }
+
+    /// Connects to the display `name` gives, such as `:0`, or `DISPLAY`'s,
+    /// with the cookie `XAUTHORITY` holds for it: the person's own.
+    pub fn open(name: Option<&str>) -> Result<Self, X11Error> {
+        let (conn, screen) = x11rb::connect(name)?;
+        Self::on(conn, screen)
+    }
+
+    fn on(conn: RustConnection, screen: usize) -> Result<Self, X11Error> {
         if conn.extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)?.is_none() {
             return Err(X11Error::NoXTest);
         }
-        let screen = &conn.setup().roots[0];
+        let screen = conn.setup().roots.get(screen).unwrap_or(&conn.setup().roots[0]);
         let (root, width, height) = (screen.root, screen.width_in_pixels, screen.height_in_pixels);
         let keys = Keymap::read(&conn)?;
         Ok(Self { conn, root, width, height, keys })
@@ -235,6 +265,104 @@ impl Display {
         Ok(windows)
     }
 
+    /// The top-level windows, bottom first as they're stacked, each with its
+    /// own place and the class of the app inside: the frame a window manager
+    /// put around it, and menus and popups too, which a person sees on top.
+    /// A popup with no class of its own gets that of a window of the same
+    /// process.
+    pub fn stack(&self) -> Result<Vec<WindowInfo>, X11Error> {
+        let atom = |name: &[u8]| -> Result<u32, X11Error> { Ok(self.conn.intern_atom(false, name)?.reply()?.atom) };
+        let (wm_state, net_pid) = (atom(b"WM_STATE")?, atom(b"_NET_WM_PID")?);
+        let mut stacked: Vec<(WindowInfo, Option<u32>)> = Vec::new();
+        for id in self.conn.query_tree(self.root)?.reply()?.children {
+            let Ok(attributes) = self.conn.get_window_attributes(id)?.reply() else { continue };
+            if attributes.map_state != MapState::VIEWABLE {
+                continue;
+            }
+            let Ok(geometry) = self.conn.get_geometry(id)?.reply() else { continue };
+            let client = self.client_of(id, wm_state)?;
+            let class = self.class_of(client)?;
+            let pid = self
+                .conn
+                .get_property(false, client, net_pid, AtomEnum::CARDINAL, 0, 1)?
+                .reply()?
+                .value32()
+                .and_then(|mut values| values.next());
+            let border = geometry.border_width.saturating_mul(2);
+            let window = WindowInfo {
+                id,
+                title: String::new(),
+                class,
+                x: geometry.x,
+                y: geometry.y,
+                width: geometry.width.saturating_add(border),
+                height: geometry.height.saturating_add(border),
+            };
+            stacked.push((window, pid));
+        }
+        let classes: HashMap<u32, String> = stacked
+            .iter()
+            .filter_map(|(window, pid)| {
+                Some((pid.as_ref().copied()?, window.class.clone())).filter(|(_, class)| !class.is_empty())
+            })
+            .collect();
+        Ok(stacked
+            .into_iter()
+            .map(|(mut window, pid)| {
+                if window.class.is_empty()
+                    && let Some(class) = pid.and_then(|pid| classes.get(&pid))
+                {
+                    window.class.clone_from(class);
+                }
+                window
+            })
+            .collect())
+    }
+
+    /// Where keys go now.
+    pub fn focus(&self) -> Result<Focus, X11Error> {
+        let focus = self.conn.get_input_focus()?.reply()?.focus;
+        match focus {
+            0 => Ok(Focus::None),
+            1 => Ok(Focus::Pointer),
+            window if window == self.root => Ok(Focus::Pointer),
+            mut window => loop {
+                let parent = self.conn.query_tree(window)?.reply()?.parent;
+                if parent == self.root || parent == 0 {
+                    return Ok(Focus::Window(window));
+                }
+                window = parent;
+            },
+        }
+    }
+
+    /// The window inside `frame` that a client made, which a window manager
+    /// marks with `WM_STATE`; `frame` itself where it's the client.
+    fn client_of(&self, frame: Window, wm_state: u32) -> Result<Window, X11Error> {
+        let mut level = vec![frame];
+        for _ in 0..4 {
+            let mut next = Vec::new();
+            for window in level {
+                let state = self.conn.get_property(false, window, wm_state, AtomEnum::ANY, 0, 0)?.reply()?;
+                if state.type_ != 0 {
+                    return Ok(window);
+                }
+                if let Ok(tree) = self.conn.query_tree(window)?.reply() {
+                    next.extend(tree.children);
+                }
+            }
+            level = next;
+        }
+        Ok(frame)
+    }
+
+    /// `WM_CLASS`'s class, such as `Firefox`, or nothing.
+    fn class_of(&self, window: Window) -> Result<String, X11Error> {
+        let reply = self.conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 1024)?.reply()?;
+        let class = String::from_utf8_lossy(&reply.value);
+        Ok(class.split('\0').nth(1).unwrap_or_default().to_owned())
+    }
+
     fn fake_key(&self, code: Keycode, down: bool) -> Result<(), X11Error> {
         let kind = if down { x11rb::protocol::xproto::KEY_PRESS_EVENT } else { x11rb::protocol::xproto::KEY_RELEASE_EVENT };
         self.conn.xtest_fake_input(kind, code, 0, self.root, 0, 0, 0)?;
@@ -253,6 +381,109 @@ impl Display {
         self.sync()?;
         Ok((code, false))
     }
+}
+
+/// Watches a display's keyboards for Escape held a second, the kill switch
+/// of the person's desktop (ADR 0161). Input Silt sends goes through the
+/// XTest keyboard of the default pointer's pair, which is left out, so an
+/// agent can neither set it off nor hold it back. Dropping it stops it.
+pub struct EscapeWatch {
+    stop: Arc<AtomicBool>,
+}
+
+impl EscapeWatch {
+    /// How often it looks for keys, and for a hold that has lasted.
+    const TICK: Duration = Duration::from_millis(40);
+
+    /// Starts watching the display `name` gives, or `DISPLAY`'s; `held`
+    /// runs once, on the watch's own thread, when Escape has been held.
+    pub fn start(name: Option<&str>, held: impl FnOnce() + Send + 'static) -> Result<Self, X11Error> {
+        let (conn, screen) = x11rb::connect(name)?;
+        let version = conn.xinput_xi_query_version(2, 2)?.reply().map_err(|_| X11Error::NoXInput)?;
+        if (version.major_version, version.minor_version) < (2, 2) {
+            return Err(X11Error::NoXInput);
+        }
+        let root = conn.setup().roots.get(screen).unwrap_or(&conn.setup().roots[0]).root;
+        let silts = silts_keyboards(&conn)?;
+        let escapes = escape_codes(&conn)?;
+        let mask = xinput::XIEventMask::RAW_KEY_PRESS | xinput::XIEventMask::RAW_KEY_RELEASE;
+        let all_masters = xinput::Device::ALL_MASTER.into();
+        conn.xinput_xi_select_events(root, &[xinput::EventMask { deviceid: all_masters, mask: vec![mask] }])?.check()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        std::thread::Builder::new().name("silt-escape-watch".into()).spawn(move || {
+            let began = Instant::now();
+            let now = || u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let mut hold = silt_computer::host::Hold::default();
+            while !stopping.load(Ordering::SeqCst) {
+                loop {
+                    let event = match conn.poll_for_event() {
+                        Ok(Some(event)) => event,
+                        Ok(None) => break,
+                        Err(_) => return,
+                    };
+                    let (down, key) = match &event {
+                        x11rb::protocol::Event::XinputRawKeyPress(key) => (true, key),
+                        x11rb::protocol::Event::XinputRawKeyRelease(key) => (false, key),
+                        _ => continue,
+                    };
+                    if !silts.contains(&key.sourceid) && u8::try_from(key.detail).is_ok_and(|code| escapes.contains(&code)) {
+                        hold.key(down, now());
+                    }
+                }
+                if hold.stops(now()) {
+                    held();
+                    return;
+                }
+                std::thread::sleep(Self::TICK);
+            }
+        })?;
+        Ok(Self { stop })
+    }
+}
+
+impl Drop for EscapeWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The XTest keyboards Silt's own input goes through: those of the master
+/// keyboard paired with this client's pointer, which is the default one for
+/// every client that hasn't chosen another.
+fn silts_keyboards(conn: &RustConnection) -> Result<Vec<xinput::DeviceId>, X11Error> {
+    let chosen = conn.xinput_xi_get_client_pointer(0u32)?.reply()?;
+    let devices = conn.xinput_xi_query_device(xinput::Device::ALL)?.reply()?.infos;
+    // A client that chose none gets the core pointer, the first master.
+    let pointer = if chosen.set {
+        Some(chosen.deviceid)
+    } else {
+        devices.iter().filter(|device| device.type_ == xinput::DeviceType::MASTER_POINTER).map(|device| device.deviceid).min()
+    };
+    let keyboard = devices.iter().find(|device| Some(device.deviceid) == pointer).map(|device| device.attachment);
+    Ok(devices
+        .iter()
+        .filter(|device| {
+            device.type_ == xinput::DeviceType::SLAVE_KEYBOARD
+                && Some(device.attachment) == keyboard
+                && String::from_utf8_lossy(&device.name).contains("XTEST")
+        })
+        .map(|device| device.deviceid)
+        .collect())
+}
+
+/// The key codes that type Escape.
+fn escape_codes(conn: &RustConnection) -> Result<Vec<Keycode>, X11Error> {
+    let setup = conn.setup();
+    let (first, last) = (setup.min_keycode, setup.max_keycode);
+    let reply = conn.get_keyboard_mapping(first, last - first + 1)?.reply()?;
+    Ok(reply
+        .keysyms
+        .chunks(usize::from(reply.keysyms_per_keycode.max(1)))
+        .zip(first..=last)
+        .filter(|(syms, _)| syms.contains(&ESCAPE))
+        .map(|(_, code)| code)
+        .collect())
 }
 
 /// Which key codes type which keysyms, and the codes Silt gave keysyms no
