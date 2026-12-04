@@ -22,6 +22,7 @@ Silt is an open-source (AGPL-3.0), self-hostable workspace for coding with agent
   - `silt-design`: design systems' tokens, compiled to the CSS an artifact's frame gets (ADR 0071);
   - `silt-theme`: themes for Silt's UI: the format, derivation, the CSS a light and a dark theme compile to, contrast checks, and imports from VS Code and Zed (ADR 0098);
   - `silt-sheet`: sheets' formulas, evaluated alike on every surface (ADR 0077);
+  - `silt-research`: deep research's runs, plans, Source Ledger and `report` documents, isolating its workers, and checking citations (ADR 0164);
   - `silt-forge`: the forges' APIs as requests and answers, for the forge bridge and GitHub's plugin (ADR 0103);
   - `silt-access`: plugin calls classified, approvals bound to their request's hash, and data rules (ADR 0093);
   - `silt-plugin`: plugins' manifests, cards, effects, prepared calls and the rules that decide them (ADR 0104);

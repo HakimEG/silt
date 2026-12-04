@@ -1,0 +1,3 @@
+- Deep research: from the composer's + menu, or `silt research`, a question is planned as sub-questions, investigated by agents in parallel, written up as one `report` artifact citing what they read, and checked against the cached sources ([Deep research](docs/guide/deep-research.md), [ADR 0164](docs/adr/0164-deep-research.md)).
+  - An agent gets the research tools only in a thread you added Deep research to.
+  - Web workers run in Silt's sandbox with none of your workspace, and the writer and checker offline; without a sandbox, web research runs only if you allow it for that run.
