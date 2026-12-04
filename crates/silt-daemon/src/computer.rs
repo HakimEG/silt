@@ -160,9 +160,144 @@ fn sandboxed(silt: &Path, plan: &Path, home: Option<&Path>) -> tokio::process::C
     command
 }
 
+/// The X display as the desktop [`silt_computer::Session`] drives.
+pub struct X11Computer<'a>(pub &'a mut Display);
+
+impl silt_computer::Computer for X11Computer<'_> {
+    type Error = String;
+
+    fn display(&self) -> silt_computer::Display {
+        let (width, height) = self.0.size();
+        silt_computer::Display {
+            physical: silt_computer::Size { width: width.into(), height: height.into() },
+            origin: silt_computer::OsPoint { x: 0.0, y: 0.0 },
+            scale: 1.0,
+        }
+    }
+
+    fn capture(&mut self) -> Result<silt_computer::Capture, String> {
+        let shot = self.0.capture().map_err(|error| error.to_string())?;
+        let rgba = shot.rgb.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*r, *g, *b, u8::MAX]).collect();
+        Ok(silt_computer::Capture { size: silt_computer::Size { width: shot.width.into(), height: shot.height.into() }, rgba })
+    }
+
+    fn inject(&mut self, input: &silt_computer::Input) -> Result<(), String> {
+        use silt_computer::Input;
+        use silt_os::x11::Button as X;
+        let button = |button: silt_computer::Button| match button {
+            silt_computer::Button::Left => X::Left,
+            silt_computer::Button::Right => X::Right,
+            silt_computer::Button::Middle => X::Middle,
+            silt_computer::Button::Back => X::Back,
+            silt_computer::Button::Forward => X::Forward,
+        };
+        let done = match input {
+            Input::MoveTo(at) => self.0.move_pointer(os_unit(at.x), os_unit(at.y)),
+            Input::Press(pressed) => self.0.button(button(*pressed), true),
+            Input::Release(released) => self.0.button(button(*released), false),
+            Input::Wheel { dx, dy } => {
+                let notches = [(*dy, X::WheelDown, X::WheelUp), (*dx, X::WheelRight, X::WheelLeft)];
+                notches.into_iter().try_for_each(|(by, forward, back)| {
+                    let wheel = if by > 0 { forward } else { back };
+                    (0..by.unsigned_abs()).try_for_each(|_| {
+                        self.0.button(wheel, true)?;
+                        self.0.button(wheel, false)
+                    })
+                })
+            }
+            Input::KeyDown(key) => self.0.key(keysym(*key), true),
+            Input::KeyUp(key) => self.0.key(keysym(*key), false),
+            Input::Text(text) => text.chars().try_for_each(|c| self.0.type_char(c)),
+        };
+        done.and_then(|()| self.0.sync()).map_err(|error| error.to_string())
+    }
+
+    fn cursor(&mut self) -> Result<silt_computer::OsPoint, String> {
+        let (x, y) = self.0.pointer().map_err(|error| error.to_string())?;
+        Ok(silt_computer::OsPoint { x: x.into(), y: y.into() })
+    }
+
+    fn ax_tree(&mut self) -> Result<silt_computer::AxNode, String> {
+        Err("this desktop has no accessibility tree yet; take a screenshot instead".into())
+    }
+
+    fn ax_act(&mut self, _: &str, _: silt_computer::AxVerb, _: Option<&str>) -> Result<(), String> {
+        Err("this desktop has no accessibility tree yet; act on a screenshot instead".into())
+    }
+
+    fn windows(&mut self) -> Result<Vec<silt_computer::Window>, String> {
+        let windows = self.0.windows().map_err(|error| error.to_string())?;
+        Ok(windows
+            .into_iter()
+            .map(|window| silt_computer::Window {
+                title: window.title,
+                app: window.class,
+                bounds: silt_computer::OsRect {
+                    x: window.x.into(),
+                    y: window.y.into(),
+                    width: window.width.into(),
+                    height: window.height.into(),
+                },
+                focused: false,
+            })
+            .collect())
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// An OS coordinate as X11 takes it, held to its range.
+fn os_unit(value: f64) -> i16 {
+    #[expect(clippy::cast_possible_truncation, reason = "clamped to i16's range first")]
+    let unit = value.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+    unit
+}
+
+/// The X keysym a key presses.
+fn keysym(key: silt_computer::Key) -> u32 {
+    use silt_computer::Key;
+    match key {
+        Key::Ctrl => 0xffe3,
+        Key::Shift => silt_os::x11::SHIFT,
+        Key::Alt => 0xffe9,
+        Key::Super => 0xffeb,
+        Key::Enter => 0xff0d,
+        Key::Tab => 0xff09,
+        Key::Escape => 0xff1b,
+        Key::Backspace => 0xff08,
+        Key::Delete => 0xffff,
+        Key::Insert => 0xff63,
+        Key::Space => 0x20,
+        Key::Up => 0xff52,
+        Key::Down => 0xff54,
+        Key::Left => 0xff51,
+        Key::Right => 0xff53,
+        Key::Home => 0xff50,
+        Key::End => 0xff57,
+        Key::PageUp => 0xff55,
+        Key::PageDown => 0xff56,
+        Key::CapsLock => 0xffe5,
+        Key::Menu => 0xff67,
+        Key::PrintScreen => 0xff61,
+        Key::F(n) => 0xffbe + u32::from(n.clamp(1, 35)) - 1,
+        Key::Char(c) => silt_os::x11::char_keysym(c.to_ascii_lowercase()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_press_their_x_keysyms() {
+        use silt_computer::Key;
+        assert_eq!(keysym(Key::F(1)), 0xffbe);
+        assert_eq!(keysym(Key::F(12)), 0xffc9);
+        assert_eq!(keysym(Key::Char('A')), 0x61, "the key, with Shift a key of its own in the chord");
+        assert_eq!(keysym(Key::Enter), 0xff0d);
+    }
 
     #[test]
     fn a_desktop_is_kept_only_under_a_plain_thread_id() {

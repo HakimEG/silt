@@ -555,11 +555,13 @@ impl Run<'_> {
     ) -> Result<Launched, Exn<CliError>> {
         let held = self.held;
         // Only a run whose workspace has plugins calls them, which are kept
-        // with its thread.
+        // with its thread; and a desktop is its thread's.
         let any_on = silt_daemon::plugins::installed::load(&paths::data_dir())
             .iter()
             .any(|installed| installed.on_in(held.workspace.id.as_str()));
-        if !held.token.is_empty() && any_on {
+        let computer = silt_daemon::workspaces::computer_profile(held.policy.as_ref(), self.agent.id(), reach.is_some())
+            .filter(|_| !held.token.is_empty());
+        if !held.token.is_empty() && (any_on || computer.is_some()) {
             bind_run_token(&held.token, self.thread)?;
         }
         let exe = env::current_exe().or_raise(|| CliError("cannot find the silt executable".into()))?;
@@ -610,12 +612,10 @@ impl Run<'_> {
                 .chain((!held.token.is_empty()).then(|| ["--token".to_owned(), held.token.clone()]).into_iter().flatten())
                 .collect(),
             },
-            computer: silt_daemon::workspaces::computer_profile(held.policy.as_ref(), self.agent.id(), reach.is_some())
-                .filter(|_| !held.token.is_empty())
-                .map(|profile| McpServer {
-                    command: exe.clone(),
-                    args: silt_daemon::workspaces::computer_args(self.thread, profile, &held.token),
-                }),
+            computer: computer.map(|profile| McpServer {
+                command: exe.clone(),
+                args: silt_daemon::workspaces::computer_args(self.thread, profile, &held.token),
+            }),
             hook_command: format!("{} hook", silt_agents::shell_quote(&exe.to_string_lossy())),
             hook_program: exe.clone(),
             instructions: {

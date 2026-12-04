@@ -245,6 +245,9 @@ pub struct Core {
     pub(crate) next_token: u64,
     /// Plugin calls waiting for, or answered by, the person (ADR 0093).
     pub(crate) approvals: crate::plugins::Approvals,
+    /// Each thread's virtual desktop, once its agent first calls the
+    /// computer tools (ADR 0161).
+    pub(crate) desktops: crate::computer_calls::Desktops,
     /// Devices held for threads' sandboxes (ADR 0093).
     #[cfg(unix)]
     pub(crate) relays: crate::devices::Relays,
@@ -808,6 +811,7 @@ impl Core {
             index_transcripts: silt_agents::Transcripts::default(),
             next_token: 0,
             approvals: crate::plugins::Approvals::default(),
+            desktops: crate::computer_calls::Desktops::default(),
             #[cfg(unix)]
             relays: crate::devices::Relays::default(),
             change_noticed: None,

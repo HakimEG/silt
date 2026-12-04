@@ -66,8 +66,11 @@ struct ComputerTools {
 pub fn serve_computer(thread: &str, profile: silt_computer::Profile, token: Option<String>) -> Result<(), Exn<CliError>> {
     let token = token.or_else(|| env::var("SILT_RUN_TOKEN").ok()).filter(|token| !token.is_empty());
     let token = token.ok_or_else(|| CliError(format!("the computer tools of thread {thread} need its run's token")))?;
-    let listed = serde_json::to_value(profile.tools(silt_computer::Target::Desktop))
+    let mut listed = serde_json::to_value(profile.tools(silt_computer::Target::Desktop))
         .or_raise(|| CliError("cannot list the computer tools".into()))?;
+    if let Some(listed) = listed.as_array_mut() {
+        listed.push(silt_daemon::computer_calls::launch_tool());
+    }
     let mut tools = ComputerTools { profile, token, listed };
     silt_mcp::serve(io::stdin().lock(), io::stdout().lock(), &mut tools).or_raise(|| CliError("the MCP connection failed".into()))
 }

@@ -6443,6 +6443,7 @@ dependencies = [
  "silt-acp",
  "silt-agents",
  "silt-checkout",
+ "silt-computer",
  "silt-crdt",
  "silt-design",
  "silt-gateway",
@@ -6505,6 +6506,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "x11rb",
 ]
 
 [[package]]

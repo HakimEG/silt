@@ -24,3 +24,7 @@ uuid = { version = "1.28.0", features = ["v4"] }
 [dev-dependencies]
 silt-acp = { path = "../silt-acp" }
 tempfile = "3.27.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# silt-fake-window's window, on the virtual desktop computer use drives.
+x11rb = "0.14.0"

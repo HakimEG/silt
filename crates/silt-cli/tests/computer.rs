@@ -78,7 +78,8 @@ fn a_workspace_that_allows_computer_use_gives_its_agents_the_computer_tools() {
         assert!(names.contains(&name), "{name} in {names:?}");
     }
     assert!(!names.iter().any(|name| name.starts_with("silt_")), "none of Silt's history tools: {names:?}");
-    assert_eq!(replies[2]["result"]["isError"], true, "{}", replies[2]);
+    let answered = replies[2]["result"]["content"].as_array().map_or(0, Vec::len);
+    assert!(answered > 0, "the daemon answers the call, with the desktop or why there's none: {}", replies[2]);
 
     let forged = exchange(
         &laptop,
@@ -87,4 +88,91 @@ fn a_workspace_that_allows_computer_use_gives_its_agents_the_computer_tools() {
     );
     let said = forged[0]["result"]["content"][0]["text"].as_str().unwrap_or_default();
     assert!(said.contains("this run's token isn't known here"), "{said}");
+}
+
+/// The PNG's width and height, from its header.
+fn png_size(png: &[u8]) -> (u32, u32) {
+    let at = |offset: usize| u32::from_be_bytes(png[offset..offset + 4].try_into().expect("four bytes"));
+    assert_eq!(&png[1..4], b"PNG", "a PNG");
+    (at(16), at(20))
+}
+
+fn wait_for(file: &std::path::Path, wanted: &str) -> String {
+    let began = std::time::Instant::now();
+    loop {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        if text.contains(wanted) {
+            return text;
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "{wanted:?} in {}: {text}", file.display());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// An agent sees the thread's desktop and drives a window on it, in its
+/// family's format, from outside its own sandbox (ADR 0161).
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_drives_a_window_on_its_thread_s_desktop() {
+    use base64::Engine as _;
+
+    let missing = silt_daemon::sandbox::unavailable(silt_workspace::Backend::Bubblewrap)
+        .map(str::to_owned)
+        .or_else(|| silt_os::find_program("Xvfb", &silt_os::program_path()).is_none().then(|| "no Xvfb".to_owned()));
+    if let Some(why) = missing {
+        assert!(std::env::var_os("SILT_REQUIRE_XVFB").is_none(), "CI has the desktop's tools: {why}");
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let root = tempfile::tempdir().expect("temp dir");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    // The network pasta makes needs a user namespace this machine may not give.
+    let policy = ["workspace", "policy", "Default", "--computer", "virtual", "--network", "none"];
+    assert!(laptop.silt(&policy).status.success());
+    assert!(laptop.silt(&["daemon", "start"]).status.success());
+    laptop.silt(&["claude"]);
+    let computer = args(&servers(&laptop)["computer"]);
+    let after = |flag: &str| computer.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
+    let (thread, token) = (after("--thread"), after("--token"));
+    let mcp = |tool: &str, arguments: Value| -> Value {
+        let args = ["mcp", "--thread", &thread, "--computer", "claude", "--token", &token];
+        let replies = exchange(&laptop, &args, &[json!({"method": "tools/call", "params": {"name": tool, "arguments": arguments}})]);
+        replies[0]["result"].clone()
+    };
+
+    // The desktop's home, where the window logs, is the thread's own.
+    let home = laptop.silt_home.join("desktops").join(&thread).join("home");
+    fs::create_dir_all(&home).expect("the desktop's home");
+    fs::copy(common::fake_agent("window"), home.join("fake-window")).expect("the window's program");
+    let launched = mcp("launch", json!({"command": "$HOME/fake-window"}));
+    assert_eq!(launched["isError"], false, "{launched}");
+    let log = home.join("fake-window.log");
+    wait_for(&log, "ready");
+
+    let refused = mcp("left_click", json!({"coordinate": [10, 10]}));
+    assert_eq!(refused["isError"], true, "input before a look is refused: {refused}");
+
+    let shot = mcp("screenshot", json!({}));
+    assert_eq!(shot["isError"], false, "{shot}");
+    let image = shot["content"].as_array().into_iter().flatten().find(|block| block["type"] == "image").expect("an image");
+    let png = base64::engine::general_purpose::STANDARD.decode(image["data"].as_str().expect("data")).expect("base64");
+    let (width, height) = png_size(&png);
+    assert!(width <= 1280 && height <= 800 && width * 800 == height * 1280, "the desktop's 1280×800, scaled: {width}×{height}");
+
+    // The window is at (100, 100) and 400×300; click 200, 150 inside it.
+    let at = |x: u32, y: u32| json!([x * width / 1280, y * height / 800]);
+    let clicked = mcp("left_click", json!({"coordinate": at(300, 250)}));
+    assert_eq!(clicked["isError"], false, "{clicked}");
+    let said = wait_for(&log, "click ");
+    let line = said.lines().find(|line| line.starts_with("click ")).expect("a click");
+    let parts: Vec<i32> = line.split_whitespace().skip(1).map(|part| part.parse().expect("a number")).collect();
+    assert!((parts[0] - 200).abs() <= 2 && (parts[1] - 150).abs() <= 2 && parts[2] == 1, "{line}");
+
+    let typed = mcp("type", json!({"text": "hi"}));
+    assert_eq!(typed["isError"], false, "{typed}");
+    wait_for(&log, "key 0x69");
+    let said = fs::read_to_string(&log).expect("log");
+    assert!(said.contains("key 0x68\nkey 0x69"), "h then i: {said}");
 }
