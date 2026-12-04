@@ -43,6 +43,7 @@ pub(crate) struct Driven {
 }
 
 /// What an agent's input is told while the person has the desktop.
+#[cfg(target_os = "linux")]
 const TAKEN_OVER: &str = "The person has taken control of the desktop, so your input wasn't sent. Wait for them to hand it \
 back, then take a screenshot before acting: the screen may have changed.";
 
