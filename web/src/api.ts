@@ -91,7 +91,6 @@ import type {
   TurnInfo,
   AccessView,
   ApprovalView,
-  ComputerControl,
   GrantScope,
   HostDesktopView,
   HostGrant,
@@ -110,6 +109,9 @@ import type {
   BlobState,
   WaitingFile,
   HandoffView,
+  ComputerView,
+  ComputerControl,
+  ComputerInput,
   StorageView,
   StorageKept,
   Eviction,
@@ -518,6 +520,11 @@ export const api = {
   handoff: (id: string) => request<HandoffView>('GET', `${thread(id)}/handoff`),
   handOff: (id: string) => request<HandoffView>('POST', `${thread(id)}/handoff`),
   stopHandoff: (id: string) => request<HandoffView>('POST', `${thread(id)}/handoff/stop`),
+  /** The thread's virtual desktop (ADR 0161); a daemon's only. */
+  computer: (id: string) => request<ComputerView>('GET', `${thread(id)}/computer`),
+  computerFrame: (id: string) => requestBlob(`${thread(id)}/computer/frame`),
+  computerControl: (id: string, control: ComputerControl) => request<string>('POST', `${thread(id)}/computer`, { control }),
+  computerInput: (id: string, input: ComputerInput) => request<string>('POST', `${thread(id)}/computer/input`, input),
   fileAt: (id: string, path: string, at?: string) =>
     request<FileAt>('GET', `${thread(id)}/files/at?path=${encodeURIComponent(path)}${at ? `&at=${encodeURIComponent(at)}` : ''}`),
   graph: (query: GraphQuery) => {
@@ -708,8 +715,6 @@ export const api = {
     request<HostDesktopView>('GET', thread ? `/api/host-desktop?thread=${encodeURIComponent(thread)}` : '/api/host-desktop'),
   /** Grants a card's apps to its run, each with the hash the card showed, or refuses with none. */
   answerHostAsk: (id: number, grant: HostGrant[]) => request<string>('POST', `/api/host-desktop/asks/${id}`, { grant }),
-  computerControl: (thread: string, control: ComputerControl) =>
-    request<string>('POST', `/api/threads/${encodeURIComponent(thread)}/computer`, { control }),
   access: (thread: string) => request<AccessView>('GET', `/api/threads/${encodeURIComponent(thread)}/access`),
   unfolder: (thread: string, path: string) =>
     request<string>('DELETE', `/api/threads/${encodeURIComponent(thread)}/folders`, { path }),

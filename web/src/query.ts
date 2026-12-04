@@ -62,6 +62,7 @@ export const keys = {
   designSystem: (where: object) => ['design-systems', 'system', where] as const,
   designAsset: (where: object, path: string) => ['design-systems', 'asset', where, path] as const,
   threadDesign: (id: string) => ['thread', id, 'design-system'] as const,
+  computer: (id: string) => ['thread', id, 'computer'] as const,
   artifactSettings: ['artifact-settings'] as const,
   memory: ['memory'] as const,
   memorySettings: ['memory-settings'] as const,

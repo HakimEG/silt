@@ -815,21 +815,32 @@ pub struct RunRules {
     pub policy: Option<Policy>,
 }
 
-/// The format of the computer tools a run of `agent`, by its adapter's or
-/// ACP registry id, gets when its rules give it Silt's, and the most it may
-/// reach (ADR 0161). Only Linux has a desktop to drive so far.
-pub fn computer_profile(
+/// What a run of `agent` started from a terminal with `args` gets for
+/// computer use (ADR 0161): its CLI's own only where it has one.
+pub fn terminal_computer(
     policy: Option<&silt_workspace::Policy>,
-    agent: &str,
+    agent: &dyn silt_agents::Agent,
+    args: &[String],
     sandboxed: bool,
-) -> Option<(silt_workspace::ComputerProfile, silt_workspace::Desktop)> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
+) -> silt_workspace::RunComputer {
     let rules = policy.map(silt_workspace::ComputerRules::of).unwrap_or_default();
-    match rules.for_run(&silt_workspace::agent_key(agent), None, sandboxed) {
-        silt_workspace::RunComputer::Silt { profile, most } => Some((profile, most)),
-        silt_workspace::RunComputer::Off | silt_workspace::RunComputer::Builtin => None,
+    silt_agents::run_computer(&rules, agent, args, None, sandboxed, std::env::consts::OS)
+}
+
+/// What an ACP run of `agent`, by its registry id, gets for computer use
+/// (ADR 0161). Never its CLI's own, which only an interactive session has:
+/// Claude Code's and Copilot's docs both say so.
+pub fn acp_computer(policy: Option<&silt_workspace::Policy>, agent: &str, sandboxed: bool) -> silt_workspace::RunComputer {
+    let rules = policy.map(silt_workspace::ComputerRules::of).unwrap_or_default();
+    silt_workspace::ComputerRules { builtin: false, ..rules }.for_run(&silt_workspace::agent_key(agent), None, sandboxed)
+}
+
+/// The format of Silt's computer tools, when `run` gets them, and the most
+/// it may reach. Only Linux has a desktop to drive so far.
+pub fn computer_profile(run: silt_workspace::RunComputer) -> Option<(silt_workspace::ComputerProfile, silt_workspace::Desktop)> {
+    match run {
+        silt_workspace::RunComputer::Silt { profile, most } if cfg!(target_os = "linux") => Some((profile, most)),
+        _ => None,
     }
 }
 

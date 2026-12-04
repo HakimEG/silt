@@ -201,6 +201,49 @@ fn ax_refs_act_on_the_last_snapshot() {
 }
 
 #[test]
+fn ax_acts_answer_with_what_changed() {
+    let mut d = Desk::new(Profile::Agnostic, 1280, 800, 1.0);
+    let node = |handle: &str, role: &str, name: &str| AxNode {
+        handle: handle.to_owned(),
+        role: role.to_owned(),
+        name: name.to_owned(),
+        value: None,
+        bounds: None,
+        states: Vec::new(),
+        children: Vec::new(),
+    };
+    let window = |label: &str, extra: Vec<AxNode>| {
+        let mut children = vec![node(":1.5", "push button", "Count"), node(":1.6", "label", label)];
+        children.extend(extra);
+        AxNode { children, ..node(":1.1", "frame", "Counter") }
+    };
+    d.desktop.tree = window("clicks: 0", vec![]);
+    d.call("ax", json!({"mode": "observe"}));
+
+    d.desktop.next_tree = Some(window("clicks: 1", vec![node(":1.7", "push button", "Reset")]));
+    let r = d.call("ax", json!({"mode": "act", "actions": [{"type": "click", "ref": "r2"}]}));
+    assert_eq!(envelope(&r)["ok"], true);
+    assert_eq!(text(&r)[1], "~ label \"clicks: 1\" [r3], was label \"clicks: 0\"\n+ push button \"Reset\" [r4] in r1\n");
+    let r = d.call("ax", json!({"mode": "act", "actions": [{"type": "click", "ref": "r4"}]}));
+    assert_eq!(envelope(&r)["ok"], true, "a ref a diff gave acts like a snapshot's");
+    assert_eq!(d.desktop.acted.last().map(|a| a.0.as_str()), Some(":1.7"));
+
+    // The app took the node away without the screen changing: the ref is
+    // checked against the live tree, not acted on blind.
+    d.desktop.tree = window("clicks: 0", vec![]);
+    let e = envelope(&d.call("ax", json!({"mode": "act", "actions": [{"type": "click", "ref": "r4"}]})));
+    assert_eq!(e["code"], "stale_ref");
+    assert!(e["hint"].as_str().unwrap().contains("gone"), "{e}");
+
+    d.call("ax", json!({"mode": "observe"}));
+    let click = json!({"type": "click", "ref": "r2"});
+    let r = d.call("ax", json!({"mode": "act", "actions": [click, click, click]}));
+    let e = envelope(&r);
+    assert!(e["hint"].as_str().unwrap().contains("changed neither"), "{e}");
+    assert!(text(&r)[1].contains("No change"));
+}
+
+#[test]
 fn agnostic_lists_windows() {
     let mut d = Desk::new(Profile::Agnostic, 1280, 800, 1.0);
     d.desktop.windows = vec![silt_computer::Window {

@@ -543,8 +543,15 @@ pub(crate) async fn call(
     driver.called();
     tokio::task::spawn_blocking(move || {
         let mut display = driver.display.lock().map_err(|_| CoreError::Invalid("the desktop's display broke".into()))?;
-        let mut computer =
-            HostComputer { x11: crate::computer::X11Computer(&mut display), apps: &apps, stopped: &driver.stopped };
+        let mut computer = HostComputer {
+            x11: crate::computer::X11Computer::new(
+                &mut display,
+                // The person's own accessibility bus reaches every app of theirs, granted or not.
+                Err("the person's desktop is driven by screenshots"),
+            ),
+            apps: &apps,
+            stopped: &driver.stopped,
+        };
         let mut sessions = driver.sessions.lock().map_err(|_| CoreError::Invalid("the desktop's session broke".into()))?;
         let session = sessions.entry(profile).or_insert_with(|| {
             silt_computer::Session::new(
@@ -590,7 +597,7 @@ impl HostComputer<'_> {
     }
 
     fn stack(&self) -> Result<Vec<silt_computer::host::Stacked>, String> {
-        let windows = self.x11.0.stack().map_err(|error| error.to_string())?;
+        let windows = self.x11.x11().stack().map_err(|error| error.to_string())?;
         Ok(windows
             .into_iter()
             .map(|window| silt_computer::host::Stacked {
@@ -625,9 +632,9 @@ impl HostComputer<'_> {
             Input::Release(_) | Input::KeyUp(_) => true,
             Input::MoveTo(at) => silt_computer::host::admits(&stack, |app| self.granted(app), *at),
             Input::Press(_) | Input::Wheel { .. } => pointer_in(self, &stack)?,
-            Input::KeyDown(_) | Input::Text(_) => match self.x11.0.focus().map_err(|error| error.to_string())? {
+            Input::KeyDown(_) | Input::Text(_) => match self.x11.x11().focus().map_err(|error| error.to_string())? {
                 silt_os::x11::Focus::Window(id) => {
-                    let frames = self.x11.0.stack().map_err(|error| error.to_string())?;
+                    let frames = self.x11.x11().stack().map_err(|error| error.to_string())?;
                     frames.iter().find(|frame| frame.id == id).is_some_and(|frame| self.granted(&frame.class))
                 }
                 silt_os::x11::Focus::Pointer => pointer_in(self, &stack)?,

@@ -1130,7 +1130,13 @@ impl Core {
             self.scope = None;
             return;
         }
-        if matches!(request, Request::Computer { .. } | Request::ComputerFrame { .. } | Request::ComputerControl { .. }) {
+        if matches!(
+            request,
+            Request::Computer { .. }
+                | Request::ComputerFrame { .. }
+                | Request::ComputerControl { .. }
+                | Request::ComputerInput { .. }
+        ) {
             return answer_later(reply, self.computer_request(request));
         }
         if matches!(request, Request::HostDesktop { .. } | Request::HostAnswer { .. }) {
@@ -1201,6 +1207,7 @@ impl Core {
             Request::Computer { .. }
             | Request::ComputerFrame { .. }
             | Request::ComputerControl { .. }
+            | Request::ComputerInput { .. }
             | Request::HostDesktop { .. }
             | Request::HostAnswer { .. } => Response::error("the desktop is answered above"),
             Request::Plugins => Response::ok(crate::plugins::installed::views(&self.data_dir)),

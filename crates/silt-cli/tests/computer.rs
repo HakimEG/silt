@@ -222,22 +222,204 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
         assert!((parts[0] - 300).abs() <= 3 && (parts[1] - 200).abs() <= 3, "{profile} clicks where it meant: {parts:?}");
     }
 
-    // The person watches it, takes it over and hands it back, and stops it.
+    // The person watches it, takes it over and uses it, hands it back, and stops it.
     let panel = format!("/api/threads/{thread}/computer");
     let view = laptop.web("GET", &panel, None);
-    assert_eq!(view, json!({"running": true, "taken_over": false, "width": 1280, "height": 800}));
+    assert_eq!(
+        (&view["allowed"], &view["state"], &view["taken_over"]),
+        (&json!(true), &json!("running"), &json!(false)),
+        "{view}"
+    );
+    assert_eq!((&view["width"], &view["height"], &view["network"]), (&json!(1280), &json!(800), &json!("none")), "{view}");
     let (status, frame) = laptop.web_answer("GET", &format!("{panel}/frame"), None);
     assert!(status == "200" && frame.contains("PNG"), "{status}");
+    let input = format!("{panel}/input");
+    let (status, _) = laptop.web_answer("POST", &input, Some(json!({"kind": "press", "x": 300, "y": 250, "button": "left"})));
+    assert_ne!(status, "200", "the person's input waits for them to take over");
     laptop.web("POST", &panel, Some(json!({"control": "take_over"})));
     assert_eq!(laptop.web("GET", &panel, None)["taken_over"], true);
     let held = mcp("type", json!({"text": "x"}));
     assert_eq!(held["isError"], true, "{held}");
     assert!(held.to_string().contains("taken control"), "{held}");
     assert!(mcp("screenshot", json!({}))["isError"] == false, "looking still works");
+    let before = clicks();
+    for kind in ["press", "release"] {
+        laptop.web("POST", &input, Some(json!({"kind": kind, "x": 300, "y": 250, "button": "left"})));
+    }
+    let began = std::time::Instant::now();
+    while clicks() == before {
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "the person's click arrives");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let last = fs::read_to_string(&log).expect("log").lines().rfind(|line| line.starts_with("click ")).map(str::to_owned);
+    let parts: Vec<i32> = last.expect("a click").split_whitespace().skip(1).map(|part| part.parse().expect("a number")).collect();
+    assert!((parts[0] - 200).abs() <= 2 && (parts[1] - 150).abs() <= 2, "where the person clicked: {parts:?}");
     laptop.web("POST", &panel, Some(json!({"control": "return_control"})));
     assert_eq!(mcp("type", json!({"text": "x"}))["isError"], false);
     laptop.web("POST", &panel, Some(json!({"control": "stop"})));
-    assert_eq!(laptop.web("GET", &panel, None)["running"], false);
+    assert_eq!(laptop.web("GET", &panel, None)["state"], "off");
+
+    // The person starts it again before the agent's next call.
+    laptop.web("POST", &panel, Some(json!({"control": "start"})));
+    let began = std::time::Instant::now();
+    loop {
+        let view = laptop.web("GET", &panel, None);
+        if view["state"] == "running" {
+            break;
+        }
+        assert!(view["state"] == "starting", "{view}");
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "it starts");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    laptop.web("POST", &panel, Some(json!({"control": "stop"})));
+}
+
+/// With `--computer-builtin on`, a CLI that has computer use of its own
+/// on this system keeps it and gets no `computer` server. Elsewhere, such
+/// as Claude Code anywhere but macOS, it gets Silt's as the rules allow
+/// (ADR 0161). With it off, Claude Code is denied its own.
+#[test]
+fn a_cli_s_own_computer_use_is_used_only_where_it_has_one() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    let settings = || fs::read_to_string(laptop.agents.join("logs/claude-settings")).expect("Claude got settings");
+
+    assert!(laptop.silt(&["workspace", "policy", "Default", "--computer", "virtual"]).status.success());
+    laptop.silt(&["claude"]);
+    assert!(settings().contains("mcp__computer-use"), "its own is off unless given: {}", settings());
+
+    assert!(laptop.silt(&["workspace", "policy", "Default", "--computer-builtin", "on"]).status.success());
+    let run = laptop.silt(&["claude"]);
+    let listed = servers(&laptop);
+    if cfg!(target_os = "macos") {
+        assert!(listed["computer"].is_null(), "its own instead of Silt's: {listed}");
+        assert!(!settings().contains("mcp__computer-use"), "{}", settings());
+        assert!(String::from_utf8_lossy(&run.stderr).contains("/mcp"), "says how to turn it on");
+    } else {
+        assert!(settings().contains("mcp__computer-use"), "it has none here: {}", settings());
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                args(&listed["computer"]).iter().skip_while(|arg| *arg != "--computer").nth(1).map(String::as_str),
+                Some("claude")
+            );
+        }
+    }
+}
+
+/// A Python that has GTK 3's bindings; distributions pin them to their own
+/// Python, which needn't be the first on `PATH`.
+#[cfg(target_os = "linux")]
+fn gtk_python() -> Option<std::path::PathBuf> {
+    ["python3", "/usr/bin/python3", "/usr/bin/python3.12", "/usr/bin/python3.13", "/usr/bin/python3.11"]
+        .iter()
+        .filter_map(|python| {
+            let path = std::path::Path::new(python);
+            if path.is_absolute() {
+                path.exists().then(|| path.to_owned())
+            } else {
+                silt_os::find_program(python, &silt_os::program_path())
+            }
+        })
+        .find(|python| {
+            std::process::Command::new(python)
+                .args(["-c", "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+}
+
+/// An agent reads a real GTK window's accessibility tree through the `ax`
+/// tool and acts on its refs, over the accessibility bus the desktop runs
+/// in its sandbox (ADR 0161).
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_reads_and_acts_on_a_window_s_accessibility_tree() {
+    let python = gtk_python();
+    let missing = silt_daemon::sandbox::unavailable(silt_workspace::Backend::Bubblewrap)
+        .map(str::to_owned)
+        .or_else(|| silt_os::find_program("Xvfb", &silt_os::program_path()).is_none().then(|| "no Xvfb".to_owned()))
+        .or_else(|| silt_os::find_program("dbus-daemon", &silt_os::program_path()).is_none().then(|| "no dbus-daemon".to_owned()))
+        .or_else(|| {
+            (!std::path::Path::new("/usr/share/defaults/at-spi2/accessibility.conf").exists())
+                .then(|| "no at-spi2-core".to_owned())
+        })
+        .or_else(|| python.is_none().then(|| "no python3-gi with GTK 3".to_owned()));
+    if let Some(why) = missing {
+        assert!(std::env::var_os("SILT_REQUIRE_XVFB").is_none(), "CI has the desktop's tools: {why}");
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let root = tempfile::tempdir().expect("temp dir");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    let policy = ["workspace", "policy", "Default", "--computer", "virtual", "--network", "none"];
+    assert!(laptop.silt(&policy).status.success());
+    assert!(laptop.silt(&["daemon", "start"]).status.success());
+    laptop.silt(&["claude"]);
+    let computer = args(&servers(&laptop)["computer"]);
+    let after = |flag: &str| computer.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
+    let (thread, token) = (after("--thread"), after("--token"));
+    let mcp = |tool: &str, arguments: Value| -> Value {
+        let args = ["mcp", "--thread", &thread, "--computer", "claude", "--token", &token];
+        exchange(&laptop, &args, &[json!({"method": "tools/call", "params": {"name": tool, "arguments": arguments}})])[0]["result"]
+            .clone()
+    };
+    let texts = |answer: &Value| -> String {
+        answer["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let home = laptop.silt_home.join("desktops").join(&thread).join("home");
+    fs::create_dir_all(&home).expect("the desktop's home");
+    let counter = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../silt-os/tests/fixtures/counter.py");
+    fs::copy(counter, home.join("counter.py")).expect("the window's program");
+    let command = format!("{} \"$HOME/counter.py\"", python.expect("checked").display());
+    let launched = mcp("launch", json!({"command": command}));
+    assert_eq!(launched["isError"], false, "{launched}");
+
+    let began = std::time::Instant::now();
+    let tree = loop {
+        let seen = mcp("ax", json!({"mode": "observe"}));
+        let text = texts(&seen);
+        if seen["isError"] == false && text.contains("label \"clicks: 0\"") {
+            break text;
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(30), "the window's tree: {seen}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let ref_of = |role_and_name: &str| -> String {
+        let line = tree.lines().find(|line| line.contains(role_and_name)).unwrap_or_else(|| panic!("{role_and_name} in {tree}"));
+        line.rsplit_once("[r").and_then(|(_, rest)| rest.split_once(']')).map(|(n, _)| format!("r{n}")).expect("a ref")
+    };
+    let (count, note) = (ref_of("button \"Count\""), ref_of("text \"Note\""));
+    assert!(tree.contains("value=\"draft\""), "{tree}");
+
+    let acted = mcp(
+        "ax",
+        json!({"mode": "act", "actions": [
+            {"type": "click", "ref": count},
+            {"type": "set_value", "ref": note, "value": "final"},
+        ]}),
+    );
+    assert_eq!(acted["isError"], false, "{acted}");
+    let changed = texts(&acted);
+    assert!(changed.contains("~ label \"clicks: 1\"") && changed.contains("was label \"clicks: 0\""), "{changed}");
+    assert!(changed.contains("value=\"final\""), "{changed}");
+
+    let gone = mcp("ax", json!({"mode": "act", "actions": [{"type": "click", "ref": "r999"}]}));
+    assert_eq!(gone["isError"], true, "{gone}");
+    assert!(texts(&gone).contains("stale_ref"), "{gone}");
+    laptop.web("POST", &format!("/api/threads/{thread}/computer"), Some(json!({"control": "stop"})));
 }
 
 /// An Xvfb standing in for the person's own display, and the windows on it.

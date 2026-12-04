@@ -10,6 +10,14 @@ use crate::{ALWAYS_BLOCKED, Mount, MountKind, Reach, SandboxPlan};
 /// Where X servers keep their sockets, inside the desktop's sandbox.
 pub const X11_SOCKETS: &str = "/tmp/.X11-unix";
 
+/// Where the desktop's D-Bus buses keep their sockets, inside its sandbox:
+/// [`SESSION_BUS`] and [`A11Y_BUS`].
+pub const DESKTOP_BUSES: &str = "/run/silt-desktop";
+/// The session bus's socket in [`DESKTOP_BUSES`].
+pub const SESSION_BUS: &str = "session";
+/// The accessibility (AT-SPI2) bus's socket in [`DESKTOP_BUSES`].
+pub const A11Y_BUS: &str = "a11y";
+
 /// Where a desktop's things are on this machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DesktopPaths {
@@ -21,6 +29,9 @@ pub struct DesktopPaths {
     /// The folder shown as [`X11_SOCKETS`]: the X server's socket appears
     /// in it outside the sandbox, where the daemon connects.
     pub sockets: PathBuf,
+    /// The folder shown as [`DESKTOP_BUSES`], where the daemon reaches the
+    /// accessibility bus as it does the X socket.
+    pub buses: PathBuf,
     /// The thread's checkout, read-only, so a launched program can open
     /// what the agent built.
     pub checkout: PathBuf,
@@ -55,6 +66,7 @@ pub fn desktop_plan(paths: &DesktopPaths, reach: &Reach) -> SandboxPlan {
     }
     mounts.at(MountKind::ReadOnly, paths.checkout.clone());
     mounts.add(Mount { kind: MountKind::ReadWrite, path: X11_SOCKETS.into(), source: Some(paths.sockets.clone()) });
+    mounts.add(Mount { kind: MountKind::ReadWrite, path: DESKTOP_BUSES.into(), source: Some(paths.buses.clone()) });
     if reach.gpu {
         mounts.at(MountKind::Device, "/dev/dri".into());
         mounts.at(MountKind::ReadOnly, "/sys".into());
@@ -85,6 +97,7 @@ mod tests {
             home: Some("/home/ana".into()),
             desktop_home: "/home/ana/.local/share/silt/desktops/t1/home".into(),
             sockets: "/home/ana/.local/share/silt/desktops/t1/x11".into(),
+            buses: "/home/ana/.local/share/silt/desktops/t1/bus".into(),
             checkout: "/home/ana/work/api/.silt/checkouts/t1".into(),
             data_dir: Some("/home/ana/.local/share/silt".into()),
             read_only: vec!["/home/ana/.local/bin/Xvfb".into()],
@@ -99,6 +112,8 @@ mod tests {
         assert_eq!((home.kind, home.source), (MountKind::ReadWrite, Some(paths().desktop_home)), "its own home instead");
         let sockets = shown("/tmp/.X11-unix/X0").expect("the sockets are mounted");
         assert_eq!((sockets.kind, sockets.source), (MountKind::ReadWrite, Some(paths().sockets)));
+        let buses = shown("/run/silt-desktop/a11y").expect("the buses are mounted");
+        assert_eq!((buses.kind, buses.source), (MountKind::ReadWrite, Some(paths().buses)), "after /run's own tmpfs");
         assert_eq!(plan.sees(Path::new("/home/ana/work/api/.silt/checkouts/t1/src/main.rs")), Some(false), "read-only");
         assert_eq!(plan.sees(Path::new("/usr/bin/Xvfb")), Some(false));
         assert_eq!(plan.sees(Path::new("/home/ana/.local/bin/Xvfb")), Some(false));
@@ -125,6 +140,8 @@ mod tests {
         let plan = crate::plan(&run, &Reach::default());
         assert_eq!(plan.sees(&paths().sockets.join("X0")), None);
         assert_eq!(plan.sees(Path::new("/tmp/.X11-unix/X0")), None, "its /tmp is its own, empty");
+        assert_eq!(plan.sees(&paths().buses.join(A11Y_BUS)), None, "nor the accessibility bus");
+        assert_eq!(plan.sees(&Path::new(DESKTOP_BUSES).join(A11Y_BUS)), None);
     }
 
     #[test]

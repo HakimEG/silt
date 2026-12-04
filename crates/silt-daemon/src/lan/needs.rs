@@ -181,7 +181,8 @@ impl Request {
             | Self::Resume { .. }
             | Self::CloudStart { .. }
             | Self::CloudSend { .. }
-            | Self::ComputerControl { .. } => RunAgents,
+            | Self::ComputerControl { .. }
+            | Self::ComputerInput { .. } => RunAgents,
             Self::MrShow { .. }
             | Self::MrSeen { .. }
             | Self::FileAt { .. }
