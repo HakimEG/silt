@@ -202,7 +202,7 @@ impl LocalModelsHere {
                     source: format!("{repo}:{}", quantization.file),
                     label: quantization.label.clone(),
                     size,
-                    parts: u32::try_from(quantization.files.len()).unwrap_or(u32::MAX),
+                    parts: u32::try_from(quantization.parts()).unwrap_or(u32::MAX),
                     fit: ModelFit::from(silt_llm::fit(silt_llm::need(size, None, context), &budget)),
                     context,
                 }

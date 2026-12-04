@@ -6834,10 +6834,12 @@ name = "silt-local"
 version = "0.0.1"
 dependencies = [
  "agent-client-protocol",
+ "base64 0.23.1",
  "regex",
  "reqwest",
  "serde",
  "serde_json",
+ "silt-computer",
  "tempfile",
  "tokio",
  "uuid",

@@ -1,5 +1,5 @@
 #!/bin/sh
-# A thread whose workspace allows computer use (ADR 0161), recorded with
+# A thread that added computer use in a workspace that allows it (ADR 0161), recorded with
 # fake-claude-computer.sh, with its virtual desktop running and a window on it,
 # started through the run's own `computer` server as the agent would. Prints
 # the web UI's URL, the thread and the work dir as one JSON line.
@@ -26,7 +26,7 @@ git -c user.name=t -c user.email=t@example.com commit -q -m init
 # No network on the desktop: pasta needs a user namespace a container may not give.
 "$silt" workspace policy Default --computer virtual --network none > /dev/null
 "$silt" daemon start > /dev/null
-"$silt" claude > /dev/null 2>&1
+"$silt" claude --computer > /dev/null 2>&1
 thread=$("$silt" log | awk 'NR == 1 { print $1 }')
 
 # The run's `computer` server, as Silt gave it to the agent.

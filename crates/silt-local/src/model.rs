@@ -21,6 +21,16 @@ pub struct Listed {
     pub id: String,
     pub name: String,
     pub context: u64,
+    /// Whether it sees images: it came with a projector.
+    pub vision: bool,
+    /// Its GGUF architecture, such as `qwen3vl`.
+    pub architecture: Option<String>,
+}
+
+impl Listed {
+    pub fn name_or_id(&self) -> String {
+        if self.name.is_empty() { self.id.clone() } else { self.name.clone() }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +106,8 @@ impl Gateway {
                     id: model["id"].as_str()?.to_owned(),
                     name: model["name"].as_str().unwrap_or_default().to_owned(),
                     context: model["context"].as_u64().unwrap_or(0),
+                    vision: model["vision"].as_bool().unwrap_or_default(),
+                    architecture: model["architecture"].as_str().map(str::to_owned),
                 })
             })
             .collect())

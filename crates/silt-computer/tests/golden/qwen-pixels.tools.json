@@ -1,0 +1,126 @@
+[
+  {
+    "description": "Use a mouse and keyboard to interact with a computer, and see its screen.\n* This is a desktop GUI. Start with `screenshot` to see it; every call answers with a screenshot taken after it.\n* Coordinates are in pixels of the latest screenshot, (0, 0) at its top left.\n* Some applications take time to start or respond: `wait`, then look again.\n* Click elements in their centre, after finding them in the latest screenshot.",
+    "inputSchema": {
+      "properties": {
+        "action": {
+          "description": "The action to perform:\n* `screenshot`: look at the screen without acting.\n* `key`: press the keys in order, then release them in reverse, such as [\"ctrl\", \"s\"].\n* `type`: type a string of text.\n* `mouse_move`: move the cursor to `coordinate`.\n* `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click`: click at `coordinate`, or where the cursor is.\n* `left_click_drag`: press the left button where the cursor is, drag to `coordinate` and release.\n* `scroll`: turn the wheel by `pixels` notches at `coordinate`, or where the cursor is; positive scrolls up.\n* `hscroll`: the same sideways; positive scrolls right.\n* `wait`: wait `time` seconds.\n* `terminate`: end the task, with `status`.\n* `answer`: give the answer to the task, in `text`.",
+          "enum": [
+            "screenshot",
+            "key",
+            "type",
+            "mouse_move",
+            "left_click",
+            "left_click_drag",
+            "right_click",
+            "middle_click",
+            "double_click",
+            "triple_click",
+            "scroll",
+            "hscroll",
+            "wait",
+            "terminate",
+            "answer"
+          ],
+          "type": "string"
+        },
+        "coordinate": {
+          "description": "(x, y): where to move the mouse to. Required by `action=mouse_move` and `action=left_click_drag`.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "keys": {
+          "description": "Required only by `action=key`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pixels": {
+          "description": "How far to scroll. Required only by `action=scroll` and `action=hscroll`.",
+          "type": "number"
+        },
+        "status": {
+          "description": "Required only by `action=terminate`.",
+          "enum": [
+            "success",
+            "failure"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "description": "Required only by `action=type` and `action=answer`.",
+          "type": "string"
+        },
+        "time": {
+          "description": "The seconds to wait. Required only by `action=wait`.",
+          "type": "number"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "name": "computer_use"
+  },
+  {
+    "description": "Read and act on the accessibility tree, which is often quicker and surer than pixels. mode observe lists the focused window's nodes, each with a ref such as r12; mode act runs up to 64 actions on those refs and answers with what each changed in the tree, new nodes getting new refs. Refs last until the next observe. Answers start with a JSON status line {ok, code, hint, completed, windows}.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "ref": {
+                "pattern": "^r[1-9][0-9]*$",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "click",
+                  "focus",
+                  "set_value",
+                  "select",
+                  "expand",
+                  "collapse"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "The new text or value, for set_value.",
+                "maxLength": 10000,
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "ref"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "mode": {
+          "enum": [
+            "observe",
+            "act"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "name": "ax"
+  }
+]

@@ -342,7 +342,7 @@ fn find_agent(name: &str) -> Result<&'static dyn Agent, Exn<CliError>> {
 
 /// Runs an agent CLI in a new thread, with Silt recording its session and
 /// every file edit.
-pub fn run_agent(name: &str, isolated: bool, args: &[String]) -> Result<(), Exn<CliError>> {
+pub fn run_agent(name: &str, isolated: bool, computer: bool, args: &[String]) -> Result<(), Exn<CliError>> {
     let cwd = current_dir()?;
     if silt_git::Repo::discover(&cwd).is_err() {
         let folder = silt_os::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
@@ -353,7 +353,7 @@ pub fn run_agent(name: &str, isolated: bool, args: &[String]) -> Result<(), Exn<
             excludes.display()
         );
     }
-    run_agent_in(name, cwd, isolated, args)
+    run_agent_in(name, cwd, isolated, computer, args)
 }
 
 /// Starts a chat (ADR 0059): `name`'s agent in a new folder of its own,
@@ -363,13 +363,24 @@ pub fn chat(name: &str, about: Option<&str>, workspace: Option<&str>, args: &[St
     let folder = silt_daemon::chats::new_folder_in(&paths::data_dir(), about.unwrap_or_default(), workspace)
         .or_raise(|| CliError("could not make the chat's folder".into()))?;
     eprintln!("silt: chatting in {}", folder.display());
-    run_agent_in(name, folder, false, args)
+    run_agent_in(name, folder, false, false, args)
 }
 
-fn run_agent_in(name: &str, cwd: PathBuf, isolated: bool, args: &[String]) -> Result<(), Exn<CliError>> {
+fn run_agent_in(name: &str, cwd: PathBuf, isolated: bool, computer: bool, args: &[String]) -> Result<(), Exn<CliError>> {
     let agent = find_agent(name)?;
     // Before the session starts, so a refused run leaves no thread behind.
-    let held = workspace_rules(None, Some(&cwd), agent, args)?;
+    let mut held = workspace_rules(None, Some(&cwd), agent, args)?;
+    if computer {
+        let rules = held.policy.as_ref().map(silt_workspace::ComputerRules::of).unwrap_or_default();
+        if !rules.allows_adding() {
+            return Err(fail(format!(
+                "computer use is off in {}'s rules; `silt workspace policy {} --computer virtual` allows it",
+                held.workspace.name, held.workspace.name
+            )));
+        }
+        // The daemon keeps the thread's choice and answers its computer calls.
+        ensure_daemon()?;
+    }
     if held.reach.is_some() {
         // A sandboxed agent's hooks reach the daemon only through its run's
         // channel, so the daemon must be there (ADR 0093).
@@ -399,6 +410,10 @@ fn run_agent_in(name: &str, cwd: PathBuf, isolated: bool, args: &[String]) -> Re
         }
         here
     };
+    if computer {
+        call::<String>(&Request::AgentComputer { thread: started.thread.clone(), added: true })?;
+        held.computer = true;
+    }
     eprintln!("silt: recording thread {} in {}", short(&started.thread), started.checkout.display());
     if let Some(mount) = &started.mount {
         mount_checkout(mount, &started.checkout, &started.thread);
@@ -559,7 +574,8 @@ impl Run<'_> {
         let any_on = silt_daemon::plugins::installed::load(&paths::data_dir())
             .iter()
             .any(|installed| installed.on_in(held.workspace.id.as_str()));
-        let computer = silt_daemon::workspaces::terminal_computer(held.policy.as_ref(), self.agent, args, reach.is_some());
+        let computer =
+            silt_daemon::workspaces::terminal_computer(held.policy.as_ref(), self.agent, args, reach.is_some(), held.computer);
         let computer_profile = silt_daemon::workspaces::computer_profile(computer).filter(|_| !held.token.is_empty());
         if !held.token.is_empty() && (any_on || computer_profile.is_some()) {
             bind_run_token(&held.token, self.thread)?;

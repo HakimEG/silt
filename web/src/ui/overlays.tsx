@@ -112,6 +112,8 @@ export interface MenuItem {
   checked?: boolean
   /** Undoes something, such as removing. */
   danger?: boolean
+  /** Its tooltip, such as why it's greyed out. */
+  title?: string
 }
 
 /** Arrow keys move between a menu's items, round from the last to the first. */
@@ -129,10 +131,11 @@ function MenuItems({ items, onPick }: { items: MenuItem[]; onPick: () => void })
   return (
     <>
       {items.map((item) => (
-        <li key={item.label} role="none" className={cx(item.divided && 'mt-1 border-t border-line pt-1')}>
+        <li key={item.label} role="none" title={item.title} className={cx(item.divided && 'mt-1 border-t border-line pt-1')}>
           <button
             type="button"
             role="menuitem"
+            title={item.title}
             disabled={item.disabled}
             onClick={() => {
               onPick()

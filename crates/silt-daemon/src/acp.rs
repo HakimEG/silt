@@ -38,6 +38,9 @@ pub(crate) struct AcpRun {
     /// What its sandbox reaches and the run's token, when it runs in Silt's
     /// sandbox, for starting it again the same way (ADR 0093).
     pub(crate) sandbox: Option<(silt_workspace::Reach, String, String)>,
+    /// Whether its thread had added computer use when it started, which it
+    /// keeps until it starts again (ADR 0161).
+    pub(crate) computer: bool,
     /// The folders granted to it that its sandbox was started with
     /// (ADR 0102).
     pub(crate) folders: std::collections::BTreeMap<String, bool>,
@@ -367,6 +370,32 @@ pub(crate) fn question_asked(question: &Question) -> crate::protocol::QuestionAs
 }
 
 /// The tool call id a question is recorded under.
+/// Why a thread can't add computer use in `workspace` (ADR 0161).
+fn computer_off(workspace: &str) -> String {
+    format!(
+        "computer use is off in {workspace}'s rules; an owner of the workspace can allow it in Settings › Workspaces, or with `silt workspace policy {workspace} --computer virtual`"
+    )
+}
+
+/// What tells `local` it has a computer (ADR 0161): the format the rules
+/// chose, else `auto` for its model's own, which only it can tell, the
+/// daemon's socket its calls go to outside a sandbox, and whether it may
+/// ask for the person's desktop.
+pub(crate) fn local_computer_env(
+    chosen: Option<silt_workspace::ComputerProfile>,
+    most: silt_workspace::Desktop,
+    socket: &Path,
+) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("SILT_COMPUTER".to_owned(), chosen.map_or("auto", silt_workspace::ComputerProfile::as_str).to_owned()),
+        ("SILT_COMPUTER_SOCKET".to_owned(), socket.to_string_lossy().into_owned()),
+    ];
+    if most == silt_workspace::Desktop::Host {
+        env.push(("SILT_COMPUTER_HOST".to_owned(), "1".to_owned()));
+    }
+    env
+}
+
 fn question_call(id: u64) -> String {
     format!("question-{id}")
 }
@@ -728,6 +757,11 @@ impl Core {
         });
         let (allowed, reach) =
             self.check_acp_start(&workspace, &info, asked, chosen, options.mode.as_deref(), on_local_model, sandbox)?;
+        if options.computer == Some(true)
+            && !silt_workspace::ComputerRules::of(&self.effective_policy(&workspace)).allows_adding()
+        {
+            return Err(CoreError::Invalid(computer_off(&workspace.name)));
+        }
         if allowed != asked {
             options.preset = allowed;
         }
@@ -827,8 +861,16 @@ impl Core {
         let token = self.mint_run_token(thread, &workspace.id, project.as_deref(), reach.is_some()).await?;
         let run_token = token.clone();
         let policy = self.workspace_policy(workspace.id.as_str());
-        let computer =
-            crate::workspaces::computer_profile(crate::workspaces::acp_computer(policy.as_ref(), &info.id, reach.is_some()));
+        if let Some(computer) = options.computer {
+            self.set_computer(thread, computer).await?;
+        }
+        let added = self.computer_added(thread);
+        let computer = crate::workspaces::computer_profile(crate::workspaces::acp_computer(
+            policy.as_ref(),
+            &info.id,
+            reach.is_some(),
+            added,
+        ));
         let started_as =
             RunStart { agent: &info.id, token: &token, workspace: &workspace, local_model: local_model.as_ref(), computer };
         let start = self.agent_start(thread, &checkout, load.as_ref().map(|(_, native)| native.clone()), started_as).await?;
@@ -856,6 +898,7 @@ impl Core {
                 info,
                 last_said: String::new(),
                 sandbox: kept,
+                computer: added,
                 folders,
                 token: run_token,
                 workspace: workspace.id.clone(),
@@ -943,6 +986,11 @@ impl Core {
         }
         if run.agent == registry::LOCAL_AGENT {
             env.extend(self.local_env(run.token).await?);
+            if let Some((_, most)) = run.computer {
+                let policy = self.workspace_policy(run.workspace.id.as_str()).unwrap_or_default();
+                let socket = crate::paths::socket_path_in(&self.data_dir);
+                env.extend(local_computer_env(silt_workspace::ComputerRules::of(&policy).profile, most, &socket));
+            }
         }
         Ok(Start {
             program: String::new(),
@@ -1424,6 +1472,7 @@ impl Core {
             mode: stored.and_then(|stored| stored.mode.clone()),
             settings: stored.map(|stored| stored.settings.clone()).unwrap_or_default(),
             sandbox: stored.and_then(|stored| stored.sandbox.clone()),
+            computer: stored.is_some_and(|stored| stored.computer),
             updated_ms: crate::core::now_ms(),
         };
         let unchanged = stored
@@ -1602,6 +1651,24 @@ impl Core {
         Ok("set")
     }
 
+    /// Keeps whether the thread has computer use for its agent's next start
+    /// (ADR 0161). Its workspace's rules say whether it may; a running agent
+    /// keeps the tools it started with.
+    pub(crate) async fn set_computer(&mut self, thread: ThreadId, added: bool) -> Result<&'static str, CoreError> {
+        let family =
+            self.threads.get(&thread).map(|record| record.family).ok_or_else(|| CoreError::Invalid("no such thread".into()))?;
+        let workspace = self.family_workspace(family);
+        if added && !silt_workspace::ComputerRules::of(&self.effective_policy(&workspace)).allows_adding() {
+            return Err(CoreError::Invalid(computer_off(&workspace.name)));
+        }
+        if self.computer_added(thread) != added {
+            self.keep_choice(thread, |record| record.computer = added).await?;
+        }
+        self.announce_agent(thread);
+        self.announce(crate::protocol::BusEvent::Threads);
+        Ok(if added { "added" } else { "removed" })
+    }
+
     /// Switches the running agent to `mode` and keeps it for the thread's
     /// later runs.
     pub(crate) async fn set_mode(&mut self, thread: ThreadId, mode: &str) -> Result<&'static str, CoreError> {
@@ -1689,6 +1756,7 @@ impl Core {
             mode: None,
             settings: std::collections::BTreeMap::new(),
             sandbox: None,
+            computer: false,
             updated_ms: 0,
         });
         choose(&mut record);
@@ -1837,6 +1905,7 @@ impl Core {
             suggestion: run.suggestion.clone(),
             stoppable: run.background.values().map(|task| task.call.clone()).collect(),
             sandbox: run.sandbox.as_ref().map(|(reach, _, _)| reach.clone()),
+            computer: run.computer,
             auto_check: self.auto_check_view(thread),
             checking: run.auto.checking(),
             escalations: run.auto.escalations(),
@@ -3431,6 +3500,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_is_told_its_computers_format_or_to_choose_its_models() {
+        use silt_workspace::{ComputerProfile, Desktop};
+        let env = |chosen, most| {
+            let env = local_computer_env(chosen, most, Path::new("/d/daemon.sock"));
+            env.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>()
+        };
+        assert_eq!(env(None, Desktop::Virtual), ["SILT_COMPUTER=auto", "SILT_COMPUTER_SOCKET=/d/daemon.sock"]);
+        assert_eq!(
+            env(Some(ComputerProfile::Claude), Desktop::Host),
+            ["SILT_COMPUTER=claude", "SILT_COMPUTER_SOCKET=/d/daemon.sock", "SILT_COMPUTER_HOST=1"]
+        );
+    }
+
+    #[test]
     fn claude_in_a_managed_checkout_keeps_its_clones_memory() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("clone")).unwrap();
@@ -3733,6 +3816,7 @@ mod tests {
             mode: None,
             settings: Default::default(),
             sandbox: None,
+            computer: false,
             updated_ms: 1,
         };
         store.put_agent_run(thread, &run("working")).await.expect("saves");

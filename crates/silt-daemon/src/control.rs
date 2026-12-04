@@ -485,6 +485,7 @@ impl Core {
             suggestion: None,
             stoppable: Vec::new(),
             sandbox: None,
+            computer: false,
             auto_check: None,
             checking: Vec::new(),
             escalations: Vec::new(),

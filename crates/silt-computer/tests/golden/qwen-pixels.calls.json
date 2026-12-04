@@ -1,0 +1,793 @@
+[
+  {
+    "actions": [
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "screenshot"
+    },
+    "inputs": [],
+    "source": "silt",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 500,
+            "y": 300
+          },
+          "button": "Left",
+          "count": 1,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "left_click",
+      "coordinate": [
+        500,
+        300
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 750.75,
+          "y": 450.75
+        }
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Type": {
+          "text": "penguins"
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "type",
+      "text": "penguins"
+    },
+    "inputs": [
+      {
+        "Text": "penguins"
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Key": {
+          "combo": [
+            "Ctrl",
+            {
+              "Char": "s"
+            }
+          ],
+          "repeat": 1
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "key",
+      "keys": [
+        "ctrl",
+        "s"
+      ]
+    },
+    "inputs": [
+      {
+        "KeyDown": "Ctrl"
+      },
+      {
+        "KeyDown": {
+          "Char": "s"
+        }
+      },
+      {
+        "KeyUp": {
+          "Char": "s"
+        }
+      },
+      {
+        "KeyUp": "Ctrl"
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Move": {
+          "modifiers": [],
+          "to": {
+            "x": 100,
+            "y": 200
+          }
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "mouse_move",
+      "coordinate": [
+        100,
+        200
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 150.75,
+          "y": 300.75
+        }
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "MouseDown": {
+          "at": null,
+          "button": "Left"
+        }
+      },
+      {
+        "Move": {
+          "modifiers": [],
+          "to": {
+            "x": 700,
+            "y": 400
+          }
+        }
+      },
+      {
+        "MouseUp": {
+          "at": null,
+          "button": "Left"
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "left_click_drag",
+      "coordinate": [
+        700,
+        400
+      ]
+    },
+    "inputs": [
+      {
+        "Press": "Left"
+      },
+      {
+        "MoveTo": {
+          "x": 1050.75,
+          "y": 600.75
+        }
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 10,
+            "y": 20
+          },
+          "button": "Right",
+          "count": 1,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "right_click",
+      "coordinate": [
+        10,
+        20
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 15.75,
+          "y": 30.75
+        }
+      },
+      {
+        "Press": "Right"
+      },
+      {
+        "Release": "Right"
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 10,
+            "y": 20
+          },
+          "button": "Left",
+          "count": 2,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "double_click",
+      "coordinate": [
+        10,
+        20
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 15.75,
+          "y": 30.75
+        }
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 10,
+            "y": 20
+          },
+          "button": "Left",
+          "count": 3,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "triple_click",
+      "coordinate": [
+        10,
+        20
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 15.75,
+          "y": 30.75
+        }
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": null,
+          "button": "Middle",
+          "count": 1,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "middle_click"
+    },
+    "inputs": [
+      {
+        "Press": "Middle"
+      },
+      {
+        "Release": "Middle"
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Scroll": {
+          "at": {
+            "x": 640,
+            "y": 400
+          },
+          "dx": 0,
+          "dy": 5,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "scroll",
+      "coordinate": [
+        640,
+        400
+      ],
+      "pixels": -5
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 960.75,
+          "y": 600.75
+        }
+      },
+      {
+        "Wheel": {
+          "dx": 0,
+          "dy": 5
+        }
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Scroll": {
+          "at": null,
+          "dx": 3,
+          "dy": 0,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "hscroll",
+      "pixels": 3
+    },
+    "inputs": [
+      {
+        "Wheel": {
+          "dx": 3,
+          "dy": 0
+        }
+      }
+    ],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Wait": {
+          "For": {
+            "nanos": 0,
+            "secs": 2
+          }
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "wait",
+      "time": 2
+    },
+    "inputs": [],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [],
+    "answer": {
+      "content": [
+        {
+          "text": "Noted. Now say what you did and what you found, to finish.",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "terminate",
+      "status": "success"
+    },
+    "inputs": [],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [],
+    "answer": {
+      "content": [
+        {
+          "text": "Noted. Now say what you did and what you found, to finish.",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "answer",
+      "text": "42"
+    },
+    "inputs": [],
+    "source": "QwenLM cookbooks computer_use",
+    "tool": "computer_use"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: coordinate: coordinate [1000, 1000] is outside the 1280x800 screenshot",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "action": "left_click",
+      "coordinate": [
+        1000,
+        1000
+      ]
+    },
+    "source": "silt",
+    "tool": "computer_use"
+  },
+  {
+    "actions": [
+      {
+        "Scroll": {
+          "at": null,
+          "dx": 0,
+          "dy": -50,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "Done.",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "action": "scroll",
+      "pixels": 9000
+    },
+    "inputs": [
+      {
+        "Wheel": {
+          "dx": 0,
+          "dy": -50
+        }
+      }
+    ],
+    "source": "silt",
+    "tool": "computer_use"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: action: \"fly\" isn't an action",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "action": "fly"
+    },
+    "source": "silt",
+    "tool": "computer_use"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: coordinate: is required",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "action": "mouse_move"
+    },
+    "source": "silt",
+    "tool": "computer_use"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: keys: no key is named \"banana\"",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "action": "key",
+      "keys": [
+        "ctrl",
+        "banana"
+      ]
+    },
+    "source": "silt",
+    "tool": "computer_use"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: no tool is named \"gui\"",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "actions": [
+        {
+          "type": "screenshot"
+        }
+      ]
+    },
+    "source": "silt",
+    "tool": "gui"
+  }
+]
