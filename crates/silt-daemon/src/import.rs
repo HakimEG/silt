@@ -352,6 +352,7 @@ impl Core {
         for line in lines {
             time = silt_agents::record_time(&line).unwrap_or(time);
             self.recorded_at = Some(time);
+            self.ready_for_screenshots(&line).await?;
             let staged = self.stage_line(session_id, key, line)?;
             family = Some(staged.family);
             deltas.push(staged.delta);

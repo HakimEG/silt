@@ -167,7 +167,16 @@ fn limits() -> Limits {
 /// The image's width and height as shown, with its orientation applied,
 /// read from its header alone; `None` for anything else.
 pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
-    let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    shown_dimensions(ImageReader::open(path).ok()?)
+}
+
+/// [`dimensions`] of an image in memory.
+pub fn dimensions_of(bytes: &[u8]) -> Option<(u32, u32)> {
+    shown_dimensions(ImageReader::new(std::io::Cursor::new(bytes)))
+}
+
+fn shown_dimensions<R: std::io::BufRead + Seek>(reader: ImageReader<R>) -> Option<(u32, u32)> {
+    let reader = reader.with_guessed_format().ok()?;
     let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
     let turned = decoder.orientation().is_ok_and(|orientation| {

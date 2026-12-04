@@ -431,7 +431,22 @@ impl Core {
         if let Err(error) = crate::plugins::installed::ensure_shipped(&self.data_dir) {
             tracing::warn!(%error, "the plugins shipped with Silt couldn't be put in place");
         }
-        self.load_workspace_choices().await?;
+        self.load_workspace_choices().await
+    }
+
+    /// The workspaces, which projects and families are in, and projects'
+    /// settings.
+    /// The workspaces, which projects and families are in which, and the
+    /// org policies last fetched: what a hook capturing on its own reads
+    /// before it decides by a workspace's rules.
+    pub(crate) async fn load_workspace_choices(&mut self) -> Result<(), CoreError> {
+        self.workspaces = load(&self.data_dir);
+        let ids = |text: String| WorkspaceId::new(text).ok();
+        self.project_workspaces =
+            self.store.project_workspaces().await?.into_iter().filter_map(|(repo, id)| Some((repo, ids(id)?))).collect();
+        self.family_workspaces =
+            self.store.family_workspaces().await?.into_iter().filter_map(|(family, id)| Some((family, ids(id)?))).collect();
+        self.project_settings = load_project_settings(&self.data_dir);
         self.org_policies = self
             .store
             .org_policies()
@@ -442,19 +457,6 @@ impl Core {
                 Some(((server.clone(), org.clone()), OrgPolicy { org, server, policy }))
             })
             .collect();
-        Ok(())
-    }
-
-    /// The workspaces, which projects and families are in, and projects'
-    /// settings.
-    async fn load_workspace_choices(&mut self) -> Result<(), CoreError> {
-        self.workspaces = load(&self.data_dir);
-        let ids = |text: String| WorkspaceId::new(text).ok();
-        self.project_workspaces =
-            self.store.project_workspaces().await?.into_iter().filter_map(|(repo, id)| Some((repo, ids(id)?))).collect();
-        self.family_workspaces =
-            self.store.family_workspaces().await?.into_iter().filter_map(|(family, id)| Some((family, ids(id)?))).collect();
-        self.project_settings = load_project_settings(&self.data_dir);
         self.workspace_choices_loaded = true;
         Ok(())
     }

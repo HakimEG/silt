@@ -655,6 +655,10 @@ pub struct StoredMedia {
     pub height: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previews: Vec<PreviewView>,
+    /// A computer's screenshot kept only on the machine that took it, by
+    /// name, while it isn't here to show (ADR 0161).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_on: Option<String>,
 }
 
 impl StoredMedia {

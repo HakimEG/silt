@@ -40,7 +40,7 @@ silt workspace policy Work --agents copilot --max-preset ask_before_commands --s
     - Only you can turn it on, in the CLI: in Claude Code with `/mcp` (select `computer-use`, then Enable; macOS only, not with `-p`), in Copilot with `/computer on` (macOS and Windows). `silt claude` and `silt copilot` remind you how when they start.
     - Codex, Gemini CLI and the other agents have none, and get Silt's as the rules above allow. So do Claude Code and Copilot where theirs doesn't run, and runs in Silt's sandbox.
     - With it off, Silt keeps theirs off too, even where you turned it on: Claude Code is denied the `computer-use` server's tools and Copilot runs with `--disable-mcp-server computer-use`.
-  - `--computer-sync-screenshots on`: screenshots sync with the thread like other images. Off, they stay on the machine that took them, since Silt can't redact what's on screen.
+  - `--computer-sync-screenshots on`: screenshots sync with the thread like other images. Off, they stay on the machine that took them, since Silt can't redact what's on screen: other machines and the hosted app show "Only on laptop" in their place, and an agent resumed elsewhere reads a line of text saying where it is. The rule applies to screenshots taken while it's on.
 
 A workspace's defaults only preselect. In Settings › Workspaces, under **New threads start with**, choose the agent and permissions new threads and chats start with, and for each agent its model, effort and mode. Silt offers the choices an agent listed when it last ran on this machine, so run an agent once before setting its defaults.
 

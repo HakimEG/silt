@@ -216,7 +216,8 @@ impl Core {
                     }
                 }
             }
-            let stored = StoredMedia { blob: blob.to_string(), size, name: Some(upload.name), width, height, previews };
+            let stored =
+                StoredMedia { blob: blob.to_string(), size, name: Some(upload.name), width, height, previews, kept_on: None };
             taken.media.push(ImageView { media_type: media_type.to_owned(), data: String::new(), stored: Some(stored) });
         }
         Ok(taken)

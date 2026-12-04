@@ -78,6 +78,7 @@ mod room_mux;
 mod rooms;
 mod sample;
 pub mod sandbox;
+mod screenshots;
 mod server;
 mod sessions;
 mod spool;

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useState } from 'react'
-import { api, type AutoView, type HistoryEntry, type QuestionAsked, type QuestionView } from '../api'
+import { api, type AutoView, type HistoryEntry, type QuestionAsked, type QuestionView, type StoredMedia } from '../api'
 import { ArtifactActions } from '../artifactActions'
 import { entryMedia, formatOf, sizeOf, thumbSrc } from '../mediaInfo'
 import { AudioPlayer } from './Audio'
@@ -27,6 +27,8 @@ export function ImageThumb({ entry: given, from }: { entry: HistoryEntry; from: 
     return (
       <span aria-busy="true" aria-label={`an image ${from}`} className="block h-24 w-40 animate-pulse rounded-md bg-surface-2" />
     )
+  if (image.stored?.kept_on)
+    return <KeptElsewhere machine={image.stored.kept_on} facts={keptFacts(image.media_type, image.stored, from)} />
   const media = entryMedia(thread, image, image.stored?.name ?? `An image ${from}`)
   if (!media) return <span className="text-2xs text-fg-2">An image too large to show here ({image.media_type})</span>
   const size = image.stored ? image.stored.size : (image.data.length * 3) / 4
@@ -68,6 +70,28 @@ export function ImageThumb({ entry: given, from }: { entry: HistoryEntry; from: 
       <figcaption className="text-2xs text-fg-2">{facts}</figcaption>
       <KeptHereOnly state={media.state} />
       {open && <MediaViewer media={media} onClose={() => setOpen(null)} />}
+    </figure>
+  )
+}
+
+/** `PNG · 1280×800 · 41 KB · from the tool` */
+function keptFacts(mediaType: string, stored: StoredMedia, from: string): string {
+  const shape = stored.width && stored.height ? [`${stored.width}×${stored.height}`] : []
+  return [formatOf(mediaType), ...shape, sizeOf(stored.size), from].join(' · ')
+}
+
+/** A computer's screenshot that stayed on the machine that took it (ADR 0161). */
+function KeptElsewhere({ machine, facts }: { machine: string; facts: string }) {
+  return (
+    <figure className="m-0 flex w-fit flex-col gap-1" data-testid="screenshot-kept-elsewhere">
+      <div className="box-border grid h-40 w-64 place-items-center rounded-md border border-line bg-surface-1 p-4">
+        <span className="flex max-w-xs flex-col items-center gap-2 text-center text-xs text-fg-2">
+          <Icon name="laptop" className="h-4 w-4" />
+          <strong className="text-sm font-medium text-fg-1">Only on {machine}</strong>
+          <span>Screenshots of a computer stay on the machine that took them.</span>
+        </span>
+      </div>
+      <figcaption className="text-2xs text-fg-2">{facts}</figcaption>
     </figure>
   )
 }

@@ -1158,7 +1158,12 @@ export type StoredMedia = { blob: string, size: number,
 /**
  * The file's name as it was attached.
  */
-name?: string | null, width?: number | null, height?: number | null, previews?: Array<PreviewView>, };
+name?: string | null, width?: number | null, height?: number | null, previews?: Array<PreviewView>, 
+/**
+ * A computer's screenshot kept only on the machine that took it, by
+ * name, while it isn't here to show (ADR 0161).
+ */
+kept_on?: string | null, };
 
 export type PreviewView = { blob: string, media_type: string, width: number, height: number, size: number, };
 

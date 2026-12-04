@@ -9,7 +9,10 @@
 //! `<it>.go`. It starts with `SessionStart` and ends with `SessionEnd`, and
 //! with `FAKE_HOOK_LOG` writes each hook's output to
 //! `<it>/<session>-<event>`. `FAKE_TRANSLATED` skips the tool result check, for a session
-//! translated from another agent.
+//! translated from another agent. `FAKE_SCREENSHOT` adds a computer
+//! screenshot to the first turn, and on `--resume` writes to
+//! `screenshot-restored` in the config dir whether the transcript has it
+//! back (`image`), words in its place (`placeholder`) or neither.
 //!
 //! `FAKE_SCRIPT` picks another session for the single-machine tests:
 //! `short`, one turn ending in a compaction, after `FAKE_PAUSE` seconds;
@@ -156,6 +159,9 @@ fn first(run: &Run) -> Step {
             {"type": "tool_result", "tool_use_id": "toolu_1", "content": format!("saved to {}", saved.display())},
         ]},
     }))?;
+    if env::var_os("FAKE_SCREENSHOT").is_some() {
+        screenshot(run)?;
+    }
     run.say(&json!({
         "type": "assistant",
         "message": {"role": "assistant", "content": [
@@ -190,6 +196,16 @@ fn resumed(run: &Run, config: &Path) -> Step {
         return Err(Failed(5, "session id not rewritten".into()));
     }
     expect_words(&text, "transcript")?;
+    if env::var_os("FAKE_SCREENSHOT").is_some() {
+        let restored = if text.contains(SCREENSHOT) {
+            "image"
+        } else if text.contains("A screenshot of the computer") {
+            "placeholder"
+        } else {
+            "neither"
+        };
+        write(&config.join("screenshot-restored"), restored.as_bytes())?;
+    }
     write(&config.join("last-session"), run.session.as_bytes())?;
     let said = env::var("FAKE_SAY").unwrap_or_else(|_| "Continuing at home: add a home line".into());
     run.say(&json!({"type": "user", "message": {"role": "user", "content": said}}))?;
@@ -515,6 +531,27 @@ fn beside(run: &Run) -> Step {
     }
     run.reply("The lexer is fine; the dev server failed to start.")?;
     run.hook("Stop", &run.about("Stop", "", "", &Value::Null), None)
+}
+
+/// A 1×1 PNG.
+const SCREENSHOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/// A call of the `computer` MCP server's `screenshot`, answered with an image.
+fn screenshot(run: &Run) -> Step {
+    let name = "mcp__computer__screenshot";
+    let hook = |event: &str| json!({"session_id": run.session, "hook_event_name": event, "tool_name": name, "tool_use_id": "toolu_shot", "tool_input": {}});
+    run.say(&json!({
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_shot", "name": name, "input": {}}]},
+    }))?;
+    run.hook("PreToolUse", &hook("PreToolUse"), None)?;
+    run.hook("PostToolUse", &hook("PostToolUse"), None)?;
+    let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": SCREENSHOT}});
+    run.say(&json!({
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_shot", "content": [image]}]},
+        "toolUseResult": [image],
+    }))
 }
 
 fn tool_use(id: &str) -> Value {
