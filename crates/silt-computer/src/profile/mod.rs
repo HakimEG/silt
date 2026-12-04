@@ -1,6 +1,7 @@
 //! Profiles: each mirrors one model family's native computer tool through
 //! MCP (ADR 0161). A profile lists the tools, parses their calls into
-//! [`Action`]s and shapes what ran into their answers. It's chosen once per
+//! [`Action`]s and shapes what ran into their answers. The workspace's rules
+//! choose it by these names (`claude`, `openai`, `gemini`, `agnostic`), once per
 //! run, so the tool list stays byte-identical and the prompt cache holds.
 
 mod agnostic;
@@ -109,38 +110,6 @@ impl fmt::Display for Profile {
 }
 
 impl Profile {
-    /// The profile for a run: the workspace's setting if it names one,
-    /// else the model's family when Silt knows the model, else the agent's.
-    pub fn choose(setting: Option<Profile>, agent: &str, model: Option<&str>) -> Profile {
-        setting.or_else(|| model.and_then(Profile::of_model)).unwrap_or_else(|| Profile::of_agent(agent))
-    }
-
-    /// The family a model id belongs to, if it's one with a format.
-    pub fn of_model(model: &str) -> Option<Profile> {
-        let m = model.to_ascii_lowercase();
-        let m = m.rsplit('/').next().unwrap_or(&m);
-        let starts = |prefixes: &[&str]| prefixes.iter().any(|p| m.starts_with(p));
-        if m.contains("claude") || starts(&["anthropic", "fable", "mythos", "opus", "sonnet", "haiku"]) {
-            Some(Profile::Claude)
-        } else if m.contains("gemini") {
-            Some(Profile::Gemini)
-        } else if starts(&["gpt-", "openai", "codex", "o1", "o3", "o4"]) {
-            Some(Profile::OpenAi)
-        } else {
-            None
-        }
-    }
-
-    /// The profile of an agent whose model Silt doesn't know.
-    pub fn of_agent(agent: &str) -> Profile {
-        match agent {
-            "claude" => Profile::Claude,
-            "codex" => Profile::OpenAi,
-            "gemini" | "agy" => Profile::Gemini,
-            _ => Profile::Agnostic,
-        }
-    }
-
     pub const fn grid(self) -> Grid {
         match self {
             Profile::Gemini => Grid::Normalized(1000),
@@ -355,23 +324,6 @@ fn notches(pixels: f64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn choose() {
-        assert_eq!(Profile::choose(None, "claude", None), Profile::Claude);
-        assert_eq!(Profile::choose(None, "codex", None), Profile::OpenAi);
-        assert_eq!(Profile::choose(None, "gemini", None), Profile::Gemini);
-        assert_eq!(Profile::choose(None, "agy", None), Profile::Gemini);
-        assert_eq!(Profile::choose(None, "copilot", None), Profile::Agnostic);
-        assert_eq!(Profile::choose(None, "opencode", None), Profile::Agnostic);
-        assert_eq!(Profile::choose(None, "copilot", Some("claude-sonnet-5-5")), Profile::Claude);
-        assert_eq!(Profile::choose(None, "opencode", Some("openai/gpt-6.2-sol")), Profile::OpenAi);
-        assert_eq!(Profile::choose(None, "copilot", Some("gemini-4-hydrogen")), Profile::Gemini);
-        assert_eq!(Profile::choose(None, "claude", Some("opus")), Profile::Claude);
-        assert_eq!(Profile::choose(None, "local", Some("qwen3-vl-8b")), Profile::Agnostic);
-        assert_eq!(Profile::choose(None, "claude", Some("qwen3-vl-8b")), Profile::Claude);
-        assert_eq!(Profile::choose(Some(Profile::Agnostic), "claude", Some("claude-opus-5-5")), Profile::Agnostic);
-    }
 
     #[test]
     fn names() {

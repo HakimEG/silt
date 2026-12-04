@@ -38,6 +38,7 @@ Claims marked *(unverified)* come from the survey or secondary sources and weren
   - It is a research preview: macOS only, off by default (turned on in `/mcp`), interactive sessions only (not `-p`), claude.ai sign-in only.
   - It downscales Retina captures and keeps one session lock. It hides apps that weren't approved and leaves its own terminal out of screenshots.
   - Claude Code shows MCP image results inline from v2.1.283.
+  - Nothing turns it on from outside: no flag, setting or variable, only `/mcp`, which keeps the choice per project. It can be kept off: a bare `mcp__computer-use` in `permissions.deny` matches all of its tools ([permissions](https://code.claude.com/docs/en/permissions)).
 
 ### OpenAI (checked on developers.openai.com)
 The survey's OpenAI section describes an older shape.
@@ -69,6 +70,7 @@ The survey's Gemini section describes a retired API. `gemini-2.5-computer-use-pr
 
 ### GitHub Copilot CLI (checked on docs.github.com)
 - Computer use is a public preview: a bundled MCP plugin for macOS and Windows, turned on with `/computer on`.
+  - Nothing turns it on from outside either: `/computer on` saves the preference. Its server is `computer-use`, and `--disable-mcp-server computer-use` keeps it off for a run; `--disable-builtin-mcps` doesn't ([command reference](https://docs.github.com/en/copilot/reference/cli-command-reference)).
 - MCP image results didn't reach the model in v1.0.80. The maintainers say the fix ships in v1.0.104 (copilot-cli#4536).
 - Images are dropped with BYOK providers (copilot-cli#4600).
 - Copilot runs Claude, GPT and Gemini models, so its format follows the model, not the agent.
@@ -129,7 +131,6 @@ In Rust these are `x11rb` (XTest, SHM; no `unsafe` needed), `atspi` (on zbus), `
 ## Open questions
 - Does Codex pass MCP image results to the model? Which Copilot version is the minimum in practice? ([#494](https://github.com/Urcra/silt/issues/494))
 - Gemini's grid: is it divided by 999 or 1000? ([#494](https://github.com/Urcra/silt/issues/494))
-- How each CLI's built-in computer use can be turned on from outside ([#489](https://github.com/Urcra/silt/issues/489)).
 - Copilot and OpenCode run many model families. Silt can choose the profile only when it knows the model; otherwise it falls back to the agnostic one.
 
 ## Sources
