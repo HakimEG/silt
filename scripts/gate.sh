@@ -100,6 +100,13 @@ if $has_desktop; then (cd crates/silt-desktop && cargo fmt -- --check); fi
 (cd plugins && cargo fmt --all -- --check)
 if $has_web; then pnpm -C web fmt:check; fi
 
+# Resolving is cheap where building isn't: a dependency pinned apart per
+# target in a workspace the gate can't build here still breaks its install.
+step "lockfiles"
+for manifest in crates/silt-voice/Cargo.toml crates/silt-desktop/Cargo.toml; do
+    cargo metadata --locked --format-version 1 --manifest-path "$manifest" >/dev/null
+done
+
 # Every dependency's licence is one deny.toml allows, in each workspace;
 # the web UI's build checks its own.
 if command -v cargo-deny >/dev/null; then
