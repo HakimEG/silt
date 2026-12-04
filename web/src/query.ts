@@ -44,6 +44,8 @@ export const keys = {
   approvals: (thread: string) => ['approvals', thread] as const,
   allApprovals: ['approvals'] as const,
   access: (thread: string) => ['approvals', 'access', thread] as const,
+  /** Under approvals, so the bus's word for them refetches it too. */
+  hostDesktop: (thread: string) => ['approvals', 'host-desktop', thread] as const,
   sandboxChoice: (thread: string) => ['sandbox-choice', thread] as const,
   plugins: ['plugins'] as const,
   // Apart from `plugins`, so a change to one doesn't ask every repository again.

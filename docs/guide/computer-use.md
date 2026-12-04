@@ -1,6 +1,6 @@
 # Computer use: agents that see and drive a desktop
 
-An agent can work with a desktop as you would: take screenshots, move the pointer, click, scroll and type. It can check that the app it built opens and works, or use a program that has no command line. Each thread gets a virtual desktop of its own, so the agent never works on your screen ([ADR 0161](../adr/0161-computer-use.md)).
+An agent can work with a desktop as you would: take screenshots, move the pointer, click, scroll and type. It can check that the app it built opens and works, or use a program that has no command line. Each thread gets a virtual desktop of its own, so the agent works on your screen only if you let it, [app by app](#your-own-desktop) ([ADR 0161](../adr/0161-computer-use.md)).
 
 Computer use is off until a workspace's rules turn it on:
 
@@ -19,6 +19,22 @@ The desktop starts on the agent's first computer call. It is a 1280×800 screen 
 The agent's own sandbox never gets the desktop's display. It reaches the desktop only through the computer tools, which Silt runs outside both sandboxes.
 
 To start a program on the desktop, such as a browser or the app it built, the agent uses the `launch` tool, then takes a screenshot to see its window.
+
+## Your own desktop
+An agent can also use apps on your own screen, when the virtual desktop isn't enough: an app that runs only there, or one you're signed in to. It's off unless a workspace's rules allow it:
+
+```sh
+silt workspace policy Work --computer host
+```
+
+This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux with X11; Silt's daemon reaches the display `DISPLAY` names, so start it from your desktop session.
+
+- **You choose the apps.** The agent asks for the apps it needs, and a card in the thread lists the apps open on your screen, with those it asked for ticked. You allow them for that run only. Terminals and Silt itself are never offered.
+- **Nothing else.** Windows of apps you didn't allow are black in its screenshots, as is any part of an allowed window that another covers, and they refuse its input. It types only into an allowed app's window that has the focus.
+- **One run at a time.** While one run drives your desktop, another that asks is told to wait, on every Silt on the machine.
+- **You can take it back.** Press Stop in the thread, or hold Esc for a second on your keyboard. Silt's own key presses can't set it off or hold it back. Its next call is refused, and it has to ask you again.
+
+The agent can't start programs on your desktop: ask it to tell you what to open.
 
 ## Each model's own format
 Models are trained on their makers' computer-use tools, so Silt offers each family's format under a server of its own, `computer`:

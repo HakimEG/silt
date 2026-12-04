@@ -91,7 +91,10 @@ import type {
   TurnInfo,
   AccessView,
   ApprovalView,
+  ComputerControl,
   GrantScope,
+  HostDesktopView,
+  HostGrant,
   Installed,
   PluginView,
   PluginActivity,
@@ -701,6 +704,12 @@ export const api = {
   answerApproval: (id: number, approve: boolean, hash: string, grant: GrantScope | null = null) =>
     request<string>('POST', `/api/approvals/${id}`, { approve, hash, grant }),
   revokeGrant: (id: number) => request<string>('DELETE', `/api/grants/${id}`),
+  hostDesktop: (thread?: string) =>
+    request<HostDesktopView>('GET', thread ? `/api/host-desktop?thread=${encodeURIComponent(thread)}` : '/api/host-desktop'),
+  /** Grants a card's apps to its run, each with the hash the card showed, or refuses with none. */
+  answerHostAsk: (id: number, grant: HostGrant[]) => request<string>('POST', `/api/host-desktop/asks/${id}`, { grant }),
+  computerControl: (thread: string, control: ComputerControl) =>
+    request<string>('POST', `/api/threads/${encodeURIComponent(thread)}/computer`, { control }),
   access: (thread: string) => request<AccessView>('GET', `/api/threads/${encodeURIComponent(thread)}/access`),
   unfolder: (thread: string, path: string) =>
     request<string>('DELETE', `/api/threads/${encodeURIComponent(thread)}/folders`, { path }),

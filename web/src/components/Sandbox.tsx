@@ -10,6 +10,8 @@ import {
   type ComputerProfile,
   type Extra,
   type GrantScope,
+  type HostAskView,
+  type HostDrivingView,
   type Installed,
   type FolderAnswer,
   type FolderRule,
@@ -32,6 +34,8 @@ import {
   reachOf,
   useSandboxChoice,
 } from '../sandbox'
+import { useBackends } from '../desktop'
+import { machineName } from '../elsewhere'
 import { useNow } from '../now'
 import { hosted } from '../served'
 import { useShortcut } from '../shortcuts'
@@ -186,6 +190,152 @@ export function ApprovalCard({ approval, first, title }: { approval: ApprovalVie
   )
 }
 
+/** Whose desktop it is, as the person knows the machine. */
+function useDesktopName(): string {
+  const { backends, current } = useBackends()
+  const here = backends.find((backend) => backend.id === current)
+  return here ? `${machineName(here)}'s desktop` : 'your desktop'
+}
+
+/** An agent asks to drive apps on the person's own desktop (ADR 0161): they choose which, for this run only. */
+export function HostAskCard({ ask, first }: { ask: HostAskView; first: boolean }) {
+  const queries = useQueryClient()
+  const desktop = useDesktopName()
+  const [chosen, setChosen] = useState(() => new Set(ask.apps.filter((app) => app.asked && !app.never).map((app) => app.class)))
+  const [error, setError] = useState<string>()
+  const [sending, setSending] = useState(false)
+  const granted = ask.apps.filter((app) => chosen.has(app.class) && !app.never && app.hash)
+  const answer = (grant: boolean) => {
+    setError(undefined)
+    setSending(true)
+    const apps = grant ? granted.map((app) => ({ app: app.class, hash: app.hash ?? '' })) : []
+    api
+      .answerHostAsk(ask.id, apps)
+      .then(() => void queries.invalidateQueries({ queryKey: ['approvals'] }))
+      .catch((failure: unknown) => setError(message(failure)))
+      .finally(() => setSending(false))
+  }
+  useShortcut('enter', 'Allow the apps chosen on your desktop', () => {
+    if (first && granted.length > 0 && !sending && !document.querySelector('dialog[open]')) answer(true)
+  })
+  const named = granted.map((app) => app.class)
+  const hash = granted[0]?.hash
+  const allowLabel = named.length === 1 ? `Allow ${named[0]} for this run` : `Allow ${named.length || ''} apps for this run`
+  return (
+    <div
+      role="group"
+      aria-label="approval"
+      className="flex flex-col gap-2.5 rounded-md border border-warn bg-elevated px-3.5 py-3"
+    >
+      <span className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-fg-2">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
+        {ask.agent || 'The agent'} asks to use your screen
+        <Tag tone="warn">{desktop}</Tag>
+      </span>
+      <div className="flex flex-col gap-2.5 rounded-md border border-line bg-bg px-3 py-2.5">
+        <span className="text-sm font-medium text-fg-1">Only these apps, for this run</span>
+        {ask.why && <span className="text-xs text-fg-2">{ask.why}</span>}
+        <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0">
+          <legend className="sr-only">Apps it may use</legend>
+          {ask.apps.map((app) => (
+            <label key={app.class} className={cx('flex items-start gap-2 text-sm', app.never && 'opacity-50')}>
+              <input
+                type="checkbox"
+                className="mt-1 accent-[var(--accent)]"
+                checked={chosen.has(app.class) && !app.never}
+                disabled={app.never || !app.hash}
+                onChange={(event) =>
+                  setChosen((before) => {
+                    const after = new Set(before)
+                    if (event.target.checked) after.add(app.class)
+                    else after.delete(app.class)
+                    return after
+                  })
+                }
+              />
+              <span className="flex min-w-0 flex-col">
+                <span>{app.class}</span>
+                {app.never ? (
+                  <span className="text-2xs text-danger">Never: an agent can't drive a terminal or Silt</span>
+                ) : (
+                  <span className="truncate font-mono text-2xs text-fg-2">
+                    {[app.class.toLowerCase(), ...app.windows].join(' · ')}
+                    {app.windows.length === 0 && ' · not open now'}
+                  </span>
+                )}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <span className="rounded-sm border border-warn bg-warn-tint px-2.5 py-1.5 text-xs">
+          Every click lands in your signed-in apps. Other windows are blacked out in its screenshots and refuse its input. Press
+          Stop, or hold Esc for a second, to take it back.
+        </span>
+      </div>
+      <span className="font-mono text-2xs text-fg-2">
+        {hash ? `request ${hash.slice(0, 4)}…${hash.slice(-4)} · ` : ''}one run at a time on this machine
+      </span>
+      <span className="flex flex-wrap items-center gap-1.5">
+        <Button variant="primary" disabled={sending || granted.length === 0} onClick={() => answer(true)}>
+          {allowLabel} {first && <Kbd onAccent>⏎</Kbd>}
+        </Button>
+        <Button disabled={sending} onClick={() => answer(false)}>
+          Reject
+        </Button>
+        <span className="ml-auto text-xs text-fg-2">Your desktop: this run only</span>
+      </span>
+      {error && <span className="text-xs text-danger">{error}</span>}
+    </div>
+  )
+}
+
+/** The thread's agent drives the person's desktop: what it may reach, and Stop. */
+function HostDriving({ thread, driving }: { thread: string; driving: HostDrivingView }) {
+  const queries = useQueryClient()
+  const desktop = useDesktopName()
+  const [error, setError] = useState<string>()
+  const stop = () => {
+    setError(undefined)
+    api
+      .computerControl(thread, 'stop')
+      .then(() => void queries.invalidateQueries({ queryKey: ['approvals'] }))
+      .catch((failure: unknown) => setError(message(failure)))
+  }
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center gap-2 rounded-md border border-warn bg-elevated px-3.5 py-2 text-xs"
+    >
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
+      <span className="text-fg-2">
+        Using {desktop}: <span className="font-medium text-fg-1">{driving.apps.join(', ')}</span> · hold Esc for a second to stop
+      </span>
+      <Button className="ml-auto" onClick={stop}>
+        Stop
+      </Button>
+      {error && <span className="w-full text-danger">{error}</span>}
+    </div>
+  )
+}
+
+/** The thread's asks for the person's own desktop, and its use of it. */
+function HostDesktop({ thread }: { thread: string }) {
+  const host = useQuery({
+    queryKey: keys.hostDesktop(thread),
+    queryFn: () => api.hostDesktop(thread),
+    enabled: !hosted(),
+    refetchInterval: 30_000,
+  })
+  return (
+    <>
+      {host.data?.driving && <HostDriving thread={thread} driving={host.data.driving} />}
+      {host.data?.asks.map((ask, index) => (
+        <HostAskCard key={ask.id} ask={ask} first={index === 0} />
+      ))}
+    </>
+  )
+}
+
 /** The thread's plugin calls waiting for the person. */
 export function Approvals({ thread }: { thread: string }) {
   const approvals = useQuery({
@@ -200,6 +350,7 @@ export function Approvals({ thread }: { thread: string }) {
       {waiting.map((approval, index) => (
         <ApprovalCard key={approval.id} approval={approval} first={index === 0} />
       ))}
+      <HostDesktop thread={thread} />
     </>
   )
 }
@@ -617,7 +768,6 @@ const COMPUTERS: {
     value: 'host',
     label: "This machine's desktop",
     detail: "Only apps you allow, one run at a time. Not with Silt's sandbox.",
-    planned: true,
     warning: 'every click lands in your signed-in apps',
   },
 ]
