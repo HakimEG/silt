@@ -273,3 +273,37 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
     }
     laptop.web("POST", &panel, Some(json!({"control": "stop"})));
 }
+
+/// With `--computer-builtin on`, a CLI that has computer use of its own
+/// on this system keeps it and gets no `computer` server. Elsewhere, such
+/// as Claude Code anywhere but macOS, it gets Silt's as the rules allow
+/// (ADR 0161). With it off, Claude Code is denied its own.
+#[test]
+fn a_cli_s_own_computer_use_is_used_only_where_it_has_one() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    let settings = || fs::read_to_string(laptop.agents.join("logs/claude-settings")).expect("Claude got settings");
+
+    assert!(laptop.silt(&["workspace", "policy", "Default", "--computer", "virtual"]).status.success());
+    laptop.silt(&["claude"]);
+    assert!(settings().contains("mcp__computer-use"), "its own is off unless given: {}", settings());
+
+    assert!(laptop.silt(&["workspace", "policy", "Default", "--computer-builtin", "on"]).status.success());
+    let run = laptop.silt(&["claude"]);
+    let listed = servers(&laptop);
+    if cfg!(target_os = "macos") {
+        assert!(listed["computer"].is_null(), "its own instead of Silt's: {listed}");
+        assert!(!settings().contains("mcp__computer-use"), "{}", settings());
+        assert!(String::from_utf8_lossy(&run.stderr).contains("/mcp"), "says how to turn it on");
+    } else {
+        assert!(settings().contains("mcp__computer-use"), "it has none here: {}", settings());
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                args(&listed["computer"]).iter().skip_while(|arg| *arg != "--computer").nth(1).map(String::as_str),
+                Some("claude")
+            );
+        }
+    }
+}

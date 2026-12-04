@@ -559,9 +559,9 @@ impl Run<'_> {
         let any_on = silt_daemon::plugins::installed::load(&paths::data_dir())
             .iter()
             .any(|installed| installed.on_in(held.workspace.id.as_str()));
-        let computer = silt_daemon::workspaces::computer_profile(held.policy.as_ref(), self.agent.id(), reach.is_some())
-            .filter(|_| !held.token.is_empty());
-        if !held.token.is_empty() && (any_on || computer.is_some()) {
+        let computer = silt_daemon::workspaces::terminal_computer(held.policy.as_ref(), self.agent, args, reach.is_some());
+        let computer_profile = silt_daemon::workspaces::computer_profile(computer).filter(|_| !held.token.is_empty());
+        if !held.token.is_empty() && (any_on || computer_profile.is_some()) {
             bind_run_token(&held.token, self.thread)?;
         }
         let exe = env::current_exe().or_raise(|| CliError("cannot find the silt executable".into()))?;
@@ -596,6 +596,15 @@ impl Run<'_> {
                 Err(error) => eprintln!("silt: couldn't bring earlier memories into this project's: {error}"),
             }
         }
+        let own_computer = computer == silt_workspace::RunComputer::Builtin;
+        if let Some(own) = self.agent.own_computer(args).filter(|_| own_computer && attempt == 0) {
+            eprintln!(
+                "silt: this workspace lets {} use {}, which only you can turn on: {}",
+                self.agent.display_name(),
+                own.name,
+                own.turn_on
+            );
+        }
         let plan = LaunchPlan {
             start,
             cwd: self.cwd.to_owned(),
@@ -612,7 +621,7 @@ impl Run<'_> {
                 .chain((!held.token.is_empty()).then(|| ["--token".to_owned(), held.token.clone()]).into_iter().flatten())
                 .collect(),
             },
-            computer: computer.map(|profile| McpServer {
+            computer: computer_profile.map(|profile| McpServer {
                 command: exe.clone(),
                 args: silt_daemon::workspaces::computer_args(self.thread, profile, &held.token),
             }),
@@ -637,6 +646,7 @@ impl Run<'_> {
             locks: held.locks.clone(),
             env: held.env.clone(),
             memory: home.as_deref().and_then(|home| self.agent.memory(home, &lookup, self.cwd)),
+            own_computer,
         };
         let launch = self.agent.launch(&plan).or_raise(|| CliError(format!("cannot prepare {}", self.agent.display_name())))?;
         let mut command = match reach {

@@ -217,6 +217,47 @@ pub struct LaunchPlan {
     pub env: Vec<(String, String)>,
     /// Where it keeps what it remembers of the project, from [`Agent::memory`].
     pub memory: Option<PathBuf>,
+    /// Whether it may use its own computer use (ADR 0161). When not, an
+    /// adapter whose CLI has one denies it, in case the person turned it on.
+    pub own_computer: bool,
+}
+
+/// An agent CLI's own computer use (ADR 0161). Only the person can turn one
+/// on, in the CLI: none takes it from a flag, a setting or its environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnComputer {
+    /// What the CLI calls it.
+    pub name: &'static str,
+    /// The systems it runs on, as [`std::env::consts::OS`] names them.
+    pub systems: &'static [&'static str],
+    /// How the person turns it on.
+    pub turn_on: &'static str,
+}
+
+impl OwnComputer {
+    pub fn runs_on(&self, os: &str) -> bool {
+        self.systems.contains(&os)
+    }
+}
+
+/// What a run of `agent` with `args` on `os` gets for computer use: its
+/// CLI's own when the rules give it that and it has one there, else Silt's
+/// as the rules allow (ADR 0161).
+pub fn run_computer(
+    rules: &silt_workspace::ComputerRules,
+    agent: &dyn Agent,
+    args: &[String],
+    model: Option<&str>,
+    sandboxed: bool,
+    os: &str,
+) -> silt_workspace::RunComputer {
+    let key = silt_workspace::agent_key(agent.id());
+    match rules.for_run(&key, model, sandboxed) {
+        silt_workspace::RunComputer::Builtin if !agent.own_computer(args).is_some_and(|own| own.runs_on(os)) => {
+            silt_workspace::ComputerRules { builtin: false, ..*rules }.for_run(&key, model, sandboxed)
+        }
+        run => run,
+    }
 }
 
 impl LaunchPlan {
@@ -446,6 +487,10 @@ pub trait Agent: Send + Sync {
     /// The first of `args` that stops the agent asking before it acts, such
     /// as Claude Code's `--dangerously-skip-permissions`.
     fn bypass_flag(&self, _args: &[String]) -> Option<String> {
+        None
+    }
+    /// Its CLI's own computer use, when a run with `args` can have it.
+    fn own_computer(&self, _args: &[String]) -> Option<OwnComputer> {
         None
     }
     /// Whether Silt can start it in its own sandbox, and deny it paths there.
@@ -862,6 +907,61 @@ pub(crate) fn derived_uuid(session: &str, index: usize) -> String {
 mod tests {
     use super::*;
 
+    fn plan_in(scratch: &Path, own_computer: bool) -> LaunchPlan {
+        LaunchPlan {
+            start: Start::New { id: None },
+            cwd: scratch.to_owned(),
+            mcp: McpServer { command: "silt".into(), args: vec!["mcp".into()] },
+            computer: None,
+            hook_command: "silt hook".into(),
+            hook_program: "silt".into(),
+            instructions: None,
+            scratch: scratch.to_owned(),
+            skills: Vec::new(),
+            args: Vec::new(),
+            locks: Locks::default(),
+            env: Vec::new(),
+            memory: None,
+            own_computer,
+        }
+    }
+
+    /// A CLI's own computer use is denied to every run not given it, as the
+    /// person may have turned it on in the CLI (ADR 0161).
+    #[test]
+    fn a_cli_s_own_computer_use_is_off_unless_given() {
+        for agent in AGENTS {
+            let scratch = tempfile::tempdir().expect("temp dir");
+            let args = |own: bool| -> String {
+                let launch = agent.launch(&plan_in(scratch.path(), own)).expect("launches");
+                launch.args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")
+            };
+            let (off, on) = (args(false), args(true));
+            let denied = |args: &str| args.contains("mcp__computer-use") || args.contains("--disable-mcp-server\ncomputer-use");
+            assert!(!denied(&on), "{}: {on}", agent.id());
+            assert_eq!(denied(&off), agent.own_computer(&[]).is_some(), "{}: {off}", agent.id());
+        }
+    }
+
+    #[test]
+    fn a_run_gets_its_cli_s_own_only_where_it_has_one() {
+        use silt_workspace::{Computer, ComputerProfile, ComputerRules, Desktop, Policy, RunComputer};
+        let rules = ComputerRules::of(&Policy { computer: Some(Computer::Virtual), computer_builtin: true, ..Policy::default() });
+        let claude = agent("claude").expect("claude");
+        let silt = |profile| RunComputer::Silt { most: Desktop::Virtual, profile };
+        assert_eq!(run_computer(&rules, claude, &[], None, false, "macos"), RunComputer::Builtin);
+        assert_eq!(run_computer(&rules, claude, &[], None, true, "macos"), silt(ComputerProfile::Claude), "not sandboxed");
+        assert_eq!(run_computer(&rules, claude, &[], None, false, "linux"), silt(ComputerProfile::Claude), "macOS only");
+        let print = ["-p".to_owned(), "hi".to_owned()];
+        assert_eq!(run_computer(&rules, claude, &print, None, false, "macos"), silt(ComputerProfile::Claude), "interactive only");
+        let copilot = agent("copilot").expect("copilot");
+        assert_eq!(run_computer(&rules, copilot, &[], None, false, "windows"), RunComputer::Builtin);
+        let codex = agent("codex").expect("codex");
+        assert_eq!(run_computer(&rules, codex, &[], None, false, "macos"), silt(ComputerProfile::OpenAi), "none in its CLI");
+        let builtin_only = ComputerRules::of(&Policy { computer_builtin: true, ..Policy::default() });
+        assert_eq!(run_computer(&builtin_only, codex, &[], None, false, "macos"), RunComputer::Off);
+    }
+
     /// Every agent gets the computer tools beside Silt's, as their own
     /// server, so they read as `mcp__computer__…` (ADR 0161).
     #[test]
@@ -892,6 +992,7 @@ mod tests {
                 locks: Locks::default(),
                 env: Vec::new(),
                 memory: None,
+                own_computer: false,
             };
             let seen = |plan: &LaunchPlan| {
                 let launch = agent.launch(plan).expect("launches");

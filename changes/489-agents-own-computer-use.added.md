@@ -1,0 +1,2 @@
+- With `computer_builtin` on, `silt claude` and `silt copilot` leave Claude Code's and Copilot's own computer use to them, and say how to turn it on, as only the person can, in the CLI ([ADR 0161](docs/adr/0161-computer-use.md), [Workspaces](docs/guide/workspaces.md)). Agents without one, and runs where theirs doesn't work (another system, `claude -p`, Silt's sandbox), get Silt's computer tools as the rules allow.
+  - With it off, Silt keeps the CLIs' own computer use off for the run, even where the person had turned it on.
