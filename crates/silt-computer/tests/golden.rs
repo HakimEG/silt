@@ -249,3 +249,46 @@ fn agnostic() {
     ]);
     check("agnostic.calls.json", &calls(Profile::Agnostic, (1280, 800), Target::Desktop, &cases));
 }
+
+const QWEN_DOCS: &str = "QwenLM cookbooks computer_use";
+
+/// The calls Qwen-Agent's cookbooks show, on either grid: the same
+/// arguments land on the canvas differently.
+fn qwen_cases() -> Value {
+    let call = |source: &str, arguments: Value| case(source, "computer_use", arguments);
+    json!([
+        call(SILT, json!({"action": "screenshot"})),
+        call(QWEN_DOCS, json!({"action": "left_click", "coordinate": [500, 300]})),
+        call(QWEN_DOCS, json!({"action": "type", "text": "penguins"})),
+        call(QWEN_DOCS, json!({"action": "key", "keys": ["ctrl", "s"]})),
+        call(QWEN_DOCS, json!({"action": "mouse_move", "coordinate": [100, 200]})),
+        call(QWEN_DOCS, json!({"action": "left_click_drag", "coordinate": [700, 400]})),
+        call(QWEN_DOCS, json!({"action": "right_click", "coordinate": [10, 20]})),
+        call(QWEN_DOCS, json!({"action": "double_click", "coordinate": [10, 20]})),
+        call(QWEN_DOCS, json!({"action": "triple_click", "coordinate": [10, 20]})),
+        call(QWEN_DOCS, json!({"action": "middle_click"})),
+        call(QWEN_DOCS, json!({"action": "scroll", "pixels": -5, "coordinate": [640, 400]})),
+        call(QWEN_DOCS, json!({"action": "hscroll", "pixels": 3})),
+        call(QWEN_DOCS, json!({"action": "wait", "time": 2})),
+        call(QWEN_DOCS, json!({"action": "terminate", "status": "success"})),
+        call(QWEN_DOCS, json!({"action": "answer", "text": "42"})),
+        call(SILT, json!({"action": "left_click", "coordinate": [1000, 1000]})),
+        call(SILT, json!({"action": "scroll", "pixels": 9000})),
+        call(SILT, json!({"action": "fly"})),
+        call(SILT, json!({"action": "mouse_move"})),
+        call(SILT, json!({"action": "key", "keys": ["ctrl", "banana"]})),
+        case(SILT, "gui", json!({"actions": [{"type": "screenshot"}]})),
+    ])
+}
+
+#[test]
+fn qwen() {
+    check("qwen.tools.json", &tools(Profile::Qwen, Target::Desktop));
+    check("qwen.calls.json", &calls(Profile::Qwen, (1920, 1200), Target::Desktop, &qwen_cases()));
+}
+
+#[test]
+fn qwen_pixels() {
+    check("qwen-pixels.tools.json", &tools(Profile::QwenPixels, Target::Desktop));
+    check("qwen-pixels.calls.json", &calls(Profile::QwenPixels, (1920, 1200), Target::Desktop, &qwen_cases()));
+}
