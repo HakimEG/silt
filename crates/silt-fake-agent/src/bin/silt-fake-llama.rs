@@ -74,9 +74,9 @@ async fn main() -> ExitCode {
             .unwrap_or_default(),
         model: Path::new(&model).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
         context: flag(&args, "-c").and_then(|context| context.parse().ok()).unwrap_or(4096),
-        projector: flag(&args, "--mmproj")
-            .filter(|projector| Path::new(projector).is_file())
-            .map(|projector| Path::new(&projector).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()),
+        projector: flag(&args, "--mmproj").filter(|projector| Path::new(projector).is_file()).map(|projector| {
+            Path::new(&projector).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+        }),
         ready: AtomicBool::new(false),
     });
     let load = env::var("FAKE_MODEL_LOAD_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(0);
