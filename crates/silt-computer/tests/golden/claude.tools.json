@@ -1,0 +1,432 @@
+[
+  {
+    "description": "Capture the full display and return it as an image.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "screenshot"
+  },
+  {
+    "description": "Return a region of the screen at full resolution, to read small text. Coordinates stay in full-screenshot pixels.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "region": {
+          "description": "[x0, y0, x1, y1]: the top-left and bottom-right corners of the area to inspect.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        }
+      },
+      "required": [
+        "region"
+      ],
+      "type": "object"
+    },
+    "name": "zoom"
+  },
+  {
+    "description": "Click the left mouse button at a coordinate in screenshot pixels, or where the cursor is.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinate": {
+          "description": "[x, y] in screenshot pixels, from the top left.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "text": {
+          "description": "Modifier keys to hold during the action: shift, ctrl, alt, super, or a +-joined combination such as ctrl+shift.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "left_click"
+  },
+  {
+    "description": "Click the right mouse button at a coordinate in screenshot pixels, or where the cursor is.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinate": {
+          "description": "[x, y] in screenshot pixels, from the top left.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "text": {
+          "description": "Modifier keys to hold during the action: shift, ctrl, alt, super, or a +-joined combination such as ctrl+shift.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "right_click"
+  },
+  {
+    "description": "Click the middle mouse button at a coordinate in screenshot pixels, or where the cursor is.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinate": {
+          "description": "[x, y] in screenshot pixels, from the top left.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "text": {
+          "description": "Modifier keys to hold during the action: shift, ctrl, alt, super, or a +-joined combination such as ctrl+shift.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "middle_click"
+  },
+  {
+    "description": "Double-click the left mouse button at a coordinate in screenshot pixels, or where the cursor is.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinate": {
+          "description": "[x, y] in screenshot pixels, from the top left.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "text": {
+          "description": "Modifier keys to hold during the action: shift, ctrl, alt, super, or a +-joined combination such as ctrl+shift.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "double_click"
+  },
+  {
+    "description": "Triple-click the left mouse button at a coordinate in screenshot pixels, or where the cursor is.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinate": {
+          "description": "[x, y] in screenshot pixels, from the top left.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "text": {
+          "description": "Modifier keys to hold during the action: shift, ctrl, alt, super, or a +-joined combination such as ctrl+shift.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "triple_click"
+  },
+  {
+    "description": "Press the left button at start_coordinate, drag to coordinate, and release.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinate": {
+          "description": "[x, y] where the drag ends.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "start_coordinate": {
+          "description": "[x, y] where the drag starts.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "text": {
+          "description": "Modifier keys to hold during the action: shift, ctrl, alt, super, or a +-joined combination such as ctrl+shift.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start_coordinate",
+        "coordinate"
+      ],
+      "type": "object"
+    },
+    "name": "left_click_drag"
+  },
+  {
+    "description": "Move the cursor to a coordinate.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinate": {
+          "description": "[x, y] in screenshot pixels.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "coordinate"
+      ],
+      "type": "object"
+    },
+    "name": "mouse_move"
+  },
+  {
+    "description": "Press the left mouse button where the cursor is. Move the cursor with mouse_move first.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "left_mouse_down"
+  },
+  {
+    "description": "Release the left mouse button where the cursor is. Move the cursor with mouse_move first.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "left_mouse_up"
+  },
+  {
+    "description": "Return the cursor's position in screenshot pixels.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "cursor_position"
+  },
+  {
+    "description": "Scroll by scroll-wheel clicks, at a coordinate or where the cursor is.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinate": {
+          "description": "[x, y] to scroll at.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "scroll_amount": {
+          "description": "The number of scroll-wheel clicks.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scroll_direction": {
+          "enum": [
+            "up",
+            "down",
+            "left",
+            "right"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "description": "Modifier keys to hold during the action: shift, ctrl, alt, super, or a +-joined combination such as ctrl+shift.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scroll_direction",
+        "scroll_amount"
+      ],
+      "type": "object"
+    },
+    "name": "scroll"
+  },
+  {
+    "description": "Type a string of text.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "description": "The string to type.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "name": "type"
+  },
+  {
+    "description": "Press a key or a combination.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "repeat": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "text": {
+          "description": "A key or a +-joined combination such as \"Return\", \"ctrl+s\" or \"alt+Tab\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "name": "key"
+  },
+  {
+    "description": "Hold a key or a combination down for a duration.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "duration": {
+          "description": "Seconds, up to 300.",
+          "maximum": 300,
+          "minimum": 0,
+          "type": "number"
+        },
+        "text": {
+          "description": "A key or a +-joined combination.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "duration"
+      ],
+      "type": "object"
+    },
+    "name": "hold_key"
+  },
+  {
+    "description": "Wait for a duration.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "duration": {
+          "description": "Seconds, up to 300.",
+          "maximum": 300,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "duration"
+      ],
+      "type": "object"
+    },
+    "name": "wait"
+  },
+  {
+    "description": "Read and act on the accessibility tree, which is often quicker and surer than pixels. mode observe lists the focused window's nodes, each with a ref such as r12; mode act runs up to 64 actions on those refs. Refs last until the next observe. Answers start with a JSON status line {ok, code, hint, completed, windows}.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "ref": {
+                "pattern": "^r[1-9][0-9]*$",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "click",
+                  "focus",
+                  "set_value",
+                  "select",
+                  "expand",
+                  "collapse"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "The new text or value, for set_value.",
+                "maxLength": 10000,
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "ref"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "mode": {
+          "enum": [
+            "observe",
+            "act"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "name": "ax"
+  }
+]

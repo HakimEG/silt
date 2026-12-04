@@ -447,6 +447,10 @@ enum Command {
         /// them images and artifacts
         #[arg(long)]
         ui: bool,
+        /// Serve the computer tools instead, in this format: claude, openai,
+        /// gemini or agnostic
+        #[arg(long, value_name = "PROFILE")]
+        computer: Option<silt_computer::Profile>,
     },
     /// Serve the tools a page gave its question to the agent answering it
     #[command(hide = true)]
@@ -771,6 +775,18 @@ enum OrgCommand {
         /// No plugin may widen an agent's sandbox, as Folders does
         #[arg(long)]
         refuse_reach: bool,
+        /// The most computer use members may turn on: off, virtual (a sandboxed desktop per thread) or host (their own desktop too)
+        #[arg(long, value_parser = workspace::parse_computer)]
+        computer: Option<silt_workspace::Computer>,
+        /// The computer-use format agents get on members' machines: auto, claude, openai, gemini or agnostic
+        #[arg(long)]
+        computer_profile: Option<String>,
+        /// Members may not let agent CLIs use their own computer use
+        #[arg(long)]
+        refuse_computer_builtin: bool,
+        /// Screenshots always stay on the machine that took them
+        #[arg(long)]
+        refuse_screenshot_sync: bool,
     },
 }
 
@@ -1112,6 +1128,10 @@ fn run() -> Result<(), Exn<CliError>> {
                 plugin_rule,
                 refuse_opaque,
                 refuse_reach,
+                computer,
+                computer_profile,
+                refuse_computer_builtin,
+                refuse_screenshot_sync,
             } => {
                 let folders = workspace::folder_rules(ask_folders.as_deref())?;
                 let plugins = plugin::org_policy(
@@ -1147,6 +1167,10 @@ fn run() -> Result<(), Exn<CliError>> {
                     no_nested,
                     folders,
                     plugins,
+                    max_computer: computer,
+                    computer_profile: computer_profile.as_deref().map(workspace::parse_computer_profile).transpose()?.flatten(),
+                    refuse_computer_builtin,
+                    refuse_screenshot_sync,
                     // A Local only workspace has no server, so no org's policy reaches it.
                     ..silt_workspace::Policy::default()
                 };
@@ -1248,7 +1272,8 @@ fn run() -> Result<(), Exn<CliError>> {
             DaemonCommand::Compact => commands::daemon_compact(),
             DaemonCommand::Evict => commands::daemon_evict(),
         },
-        Command::Mcp { thread, checkout, token, ui } => mcp::serve(&thread, checkout, token, ui),
+        Command::Mcp { thread, computer: Some(profile), token, .. } => mcp::serve_computer(&thread, profile, token),
+        Command::Mcp { thread, checkout, token, ui, computer: None } => mcp::serve(&thread, checkout, token, ui),
         Command::SampleTools { file } => mcp::serve_page_tools(&file),
         Command::SandboxRun { plan, in_network, command } => sandbox::run(&plan, in_network, &command),
         Command::SandboxInit { relay, command } => sandbox::init(&relay, &command),

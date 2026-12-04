@@ -3,6 +3,7 @@
 //! daemon and the CLI read the files and enforce what this decides.
 
 mod asks;
+mod computer;
 mod desktop;
 mod folders;
 mod judge;
@@ -16,6 +17,7 @@ mod seatbelt;
 mod workspace;
 
 pub use asks::{ASKS_AT_ONCE, AskPolicy, AskRefusal};
+pub use computer::{Computer, ComputerProfile, ComputerRules, Desktop, RunComputer};
 pub use desktop::{DesktopPaths, X11_SOCKETS, desktop_plan};
 pub use folders::{FolderAnswer, FolderRule, FolderVerdict};
 pub use judge::Judge;

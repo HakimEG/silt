@@ -52,6 +52,13 @@ pub trait Backend {
     fn more_instructions(&mut self) -> Option<String> {
         None
     }
+
+    /// The server's name and what the agent is told about its tools, for a
+    /// server of other tools than Silt's history ones, such as the computer
+    /// tools (ADR 0161).
+    fn own_server(&self) -> Option<(&'static str, String)> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,15 +492,24 @@ fn respond(line: &str, backend: &mut impl Backend) -> Option<Value> {
     let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     let result = match method {
-        "initialize" => json!({
-            "protocolVersion": protocol_version(params.get("protocolVersion").and_then(Value::as_str)),
-            "capabilities": {"tools": {}, "prompts": {}},
-            "serverInfo": {"name": "silt", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": match backend.more_instructions() {
-                Some(more) => format!("{}\n\n{more}", instructions(backend.shows())),
-                None => instructions(backend.shows()),
-            }
-        }),
+        "initialize" => {
+            let (name, told) = match backend.own_server() {
+                Some(own) => own,
+                None => (
+                    "silt",
+                    match backend.more_instructions() {
+                        Some(more) => format!("{}\n\n{more}", instructions(backend.shows())),
+                        None => instructions(backend.shows()),
+                    },
+                ),
+            };
+            json!({
+                "protocolVersion": protocol_version(params.get("protocolVersion").and_then(Value::as_str)),
+                "capabilities": {"tools": {}, "prompts": {}},
+                "serverInfo": {"name": name, "version": env!("CARGO_PKG_VERSION")},
+                "instructions": told,
+            })
+        }
         "ping" => json!({}),
         "tools/list" => {
             let listed = backend.listed().unwrap_or_else(|| {

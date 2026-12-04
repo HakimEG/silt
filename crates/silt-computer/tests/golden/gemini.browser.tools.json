@@ -1,0 +1,586 @@
+[
+  {
+    "description": "Click at x, y on the 0-999 grid.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "click"
+  },
+  {
+    "description": "Double-click at x, y.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "double_click"
+  },
+  {
+    "description": "Triple-click at x, y.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "triple_click"
+  },
+  {
+    "description": "Middle-click at x, y.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "middle_click"
+  },
+  {
+    "description": "Right-click at x, y.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "right_click"
+  },
+  {
+    "description": "Move the pointer to x, y.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "move"
+  },
+  {
+    "description": "Press the left button at x, y.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "mouse_down"
+  },
+  {
+    "description": "Release the left button at x, y.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "mouse_up"
+  },
+  {
+    "description": "Type text where the focus is.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "press_enter": {
+          "default": false,
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "type"
+  },
+  {
+    "description": "Drag from start_x, start_y to end_x, end_y.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "end_x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "end_y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "start_x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start_y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_x",
+        "start_y",
+        "end_x",
+        "end_y",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "drag_and_drop"
+  },
+  {
+    "description": "Wait a number of seconds.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "seconds": {
+          "default": 1,
+          "maximum": 300,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "wait"
+  },
+  {
+    "description": "Press and release a key.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "key": {
+          "description": "A key, such as Enter, Control or a.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "press_key"
+  },
+  {
+    "description": "Press a key and keep it down.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "key": {
+          "description": "A key, such as Enter, Control or a.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "key_down"
+  },
+  {
+    "description": "Release a key.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "key": {
+          "description": "A key, such as Enter, Control or a.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "key_up"
+  },
+  {
+    "description": "Press keys together, such as [\"Control\", \"c\"].",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "keys",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "hotkey"
+  },
+  {
+    "description": "Take a screenshot.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "take_screenshot"
+  },
+  {
+    "description": "Scroll at x, y.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "enum": [
+            "up",
+            "down",
+            "left",
+            "right"
+          ],
+          "type": "string"
+        },
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "magnitude_in_pixels": {
+          "default": 300,
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "direction",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "scroll"
+  },
+  {
+    "description": "Open a URL in the browser.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "navigate"
+  },
+  {
+    "description": "Go back in the browser.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "go_back"
+  },
+  {
+    "description": "Go forward in the browser.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "description": "Why you take this action, in one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    "name": "go_forward"
+  },
+  {
+    "description": "Read and act on the accessibility tree, which is often quicker and surer than pixels. mode observe lists the focused window's nodes, each with a ref such as r12; mode act runs up to 64 actions on those refs. Refs last until the next observe. Answers start with a JSON status line {ok, code, hint, completed, windows}.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "ref": {
+                "pattern": "^r[1-9][0-9]*$",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "click",
+                  "focus",
+                  "set_value",
+                  "select",
+                  "expand",
+                  "collapse"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "The new text or value, for set_value.",
+                "maxLength": 10000,
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "ref"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "mode": {
+          "enum": [
+            "observe",
+            "act"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "name": "ax"
+  }
+]

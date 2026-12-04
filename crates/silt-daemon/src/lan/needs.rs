@@ -259,6 +259,7 @@ impl Request {
             | Self::SetProjectDesignSystem { .. }
             | Self::PluginTools { .. }
             | Self::PluginCall { .. }
+            | Self::ComputerCall { .. }
             | Self::PluginWait { .. }
             | Self::PluginTurn { .. }
             | Self::PluginRemove { .. }

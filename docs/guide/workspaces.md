@@ -34,6 +34,10 @@ silt workspace policy Work --agents copilot --max-preset ask_before_commands --s
 - `--silt-sandbox on`: agents run in Silt's own sandbox (below).
 - `--home-locked on`: the workspace's projects keep its server, with no other and not this machine only.
 - `--connectors tracker,calendar`: the page connectors its artifacts' pages may call, by name, or `any`. A page calling another is refused. An org's list applies too, so a page may call only what both allow.
+- `--computer virtual`: agents may see and drive a computer ([ADR 0161](../adr/0161-computer-use.md)). `off` is the default; `virtual` gives each thread a desktop in a sandbox of its own, which you grant a run or the thread before an agent uses it; `host` allows your own desktop too, app by app, and never to a run in Silt's sandbox.
+  - `--computer-profile`: the format the computer tools mirror. `auto`, the default, gives each model the one it was trained on: Claude's, OpenAI's or Gemini's, and `agnostic` for the rest. `claude`, `openai`, `gemini` or `agnostic` gives every agent that one.
+  - `--computer-builtin on`: Claude Code and Copilot use their own computer use instead of Silt's. It drives your real desktop under the CLI's own rules, so it runs only outside Silt's sandbox.
+  - `--computer-sync-screenshots on`: screenshots sync with the thread like other images. Off, they stay on the machine that took them, since Silt can't redact what's on screen.
 
 A workspace's defaults only preselect. In Settings › Workspaces, under **New threads start with**, choose the agent and permissions new threads and chats start with, and for each agent its model, effort and mode. Silt offers the choices an agent listed when it last ran on this machine, so run an agent once before setting its defaults.
 
@@ -191,7 +195,7 @@ An agent with no sandbox of its own is refused there where the rules require one
 Content the agent writes in the checkout is untrusted once it leaves the sandbox: review a `Makefile`, a script or a package's hooks before you run them outside it.
 
 ## An org's policy
-An org's owners can set the same rules on their server, in the Orgs page's Policy section, or with `silt org policy`. They apply to every member's workspace bound to that org, together with the member's own rules: the stricter of each wins, so a member can add to the org's rules but never loosen them. A machine fetches the policy when it signs in and with each listing, and starts no agent in the workspace before it has.
+An org's owners can set the same rules on their server, in the Orgs page's Policy section, or with `silt org policy`. They apply to every member's workspace bound to that org, together with the member's own rules: the stricter of each wins, so a member can add to the org's rules but never loosen them. Computer use stays each member's choice: `silt org policy --computer virtual` is the most a member may turn on, `--computer-profile` chooses the format for everyone, and `--refuse-computer-builtin` and `--refuse-screenshot-sync` refuse those two. A machine fetches the policy when it signs in and with each listing, and starts no agent in the workspace before it has.
 
 ## Agent accounts
 ```bash
