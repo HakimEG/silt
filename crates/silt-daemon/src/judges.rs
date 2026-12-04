@@ -258,6 +258,7 @@ impl Core {
             env: workspace.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
             cwd: run.checkout.clone(),
             mcp: None,
+            computer: None,
             load: None,
             sign_in_first: None,
             memory: None,

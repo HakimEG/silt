@@ -610,6 +610,7 @@ impl Run<'_> {
                 .chain((!held.token.is_empty()).then(|| ["--token".to_owned(), held.token.clone()]).into_iter().flatten())
                 .collect(),
             },
+            computer: None,
             hook_command: format!("{} hook", silt_agents::shell_quote(&exe.to_string_lossy())),
             hook_program: exe.clone(),
             instructions: {

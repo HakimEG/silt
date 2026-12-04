@@ -449,7 +449,9 @@ fn overlay(plan: &LaunchPlan) -> Result<PathBuf, AgentError> {
         .unwrap_or_else(|| json!({}));
     let listed = servers.as_object_mut().expect("checked above").entry("mcpServers").or_insert_with(|| json!({}));
     if let Some(listed) = listed.as_object_mut() {
-        listed.insert("silt".into(), json!({"command": plan.mcp.command.to_string_lossy(), "args": plan.mcp.args}));
+        for (name, server) in plan.servers() {
+            listed.insert(name.into(), json!({"command": server.command.to_string_lossy(), "args": server.args}));
+        }
     }
     fs::write(overlay.join("config/mcp_config.json"), servers.to_string())?;
     let mut rules = fs::read_to_string(real.join("GEMINI.md")).unwrap_or_default();

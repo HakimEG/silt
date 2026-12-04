@@ -690,8 +690,10 @@ pub(crate) fn launch_as(command: &str, plan: &LaunchPlan, asking: &[&str]) -> La
         Start::New { .. } => {}
     }
     let toml = |value: &Value| value.to_string();
-    launch.arg("-c").arg(format!("mcp_servers.silt.command={}", toml(&json!(plan.mcp.command.to_string_lossy()))));
-    launch.arg("-c").arg(format!("mcp_servers.silt.args={}", toml(&json!(plan.mcp.args))));
+    for (name, server) in plan.servers() {
+        launch.arg("-c").arg(format!("mcp_servers.{name}.command={}", toml(&json!(server.command.to_string_lossy()))));
+        launch.arg("-c").arg(format!("mcp_servers.{name}.args={}", toml(&json!(server.args))));
+    }
     if let Some(instructions) = &plan.instructions {
         launch.arg("-c").arg(format!("developer_instructions={}", toml(&json!(instructions))));
     }
