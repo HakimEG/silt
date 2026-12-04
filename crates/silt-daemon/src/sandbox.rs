@@ -450,9 +450,14 @@ fn relays(run: &Run<'_>, plan: &mut silt_workspace::SandboxPlan) -> Result<Relay
     // The agent's own model key goes on at the gateway too, so the sandbox
     // holds a placeholder rather than the key.
     if matches!(run.reach.network, Network::Gateway | Network::Full) {
-        let (model_credentials, model_placeholders) = model_keys(run.agent, &|name| {
+        let (mut model_credentials, mut model_placeholders) = model_keys(run.agent, &|name| {
             run.given.iter().rev().chain(run.env.iter().rev()).find(|(key, _)| key == name).map(|(_, value)| value.clone())
         });
+        if model_credentials.is_empty()
+            && let Some((variable, token)) = run.agent.and_then(|agent| crate::kept_sign_ins::kept(run.data_dir, agent))
+        {
+            (model_credentials, model_placeholders) = model_keys(run.agent, &|name| (name == variable).then(|| token.clone()));
+        }
         credentials.extend(model_credentials);
         placeholders.extend(model_placeholders);
     }
@@ -1053,6 +1058,61 @@ mod tests {
         for pinned in [sub.join("commondir"), sub.join("config"), sub.join("hooks")] {
             assert!(protect.contains(&pinned), "{pinned:?} not pinned: {protect:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_sign_in_goes_on_at_the_gateway_unless_the_run_has_a_key() {
+        let data = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let claude = tempfile::tempdir().unwrap();
+        let reach = Reach::of(&silt_workspace::Policy {
+            backend: Some(silt_workspace::Backend::Bubblewrap),
+            ..silt_workspace::Policy::default()
+        });
+        let agent = &silt_agents::claude::ClaudeCode;
+        crate::kept_sign_ins::keep(data.path(), agent, "sk-ant-oat01-kept").unwrap();
+        let start = |name: &str, key: Option<(&str, &str)>| {
+            let mut env = vec![
+                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+                ("CLAUDE_CONFIG_DIR".to_owned(), claude.path().to_string_lossy().into_owned()),
+            ];
+            env.extend(key.map(|(name, value)| (name.to_owned(), value.to_owned())));
+            let scratch = data.path().join("runs").join(name);
+            let run = Run {
+                data_dir: data.path(),
+                thread: "t1",
+                agent: Some(agent),
+                checkout: checkout.path(),
+                workspace: "default",
+                scratch: &scratch,
+                reach: &reach,
+                token: "t0k",
+                relayed: Vec::new(),
+                env,
+                read_only: Vec::new(),
+                given: Vec::new(),
+                gateway_credentials: None,
+            };
+            let sandboxed = prepare(&run).unwrap();
+            let plan: silt_workspace::SandboxPlan =
+                serde_json::from_slice(&std::fs::read(scratch.join("sandbox.json")).unwrap()).unwrap();
+            (sandboxed, plan)
+        };
+
+        let (kept, plan) = start("kept", None);
+        assert!(kept.env.contains(&("CLAUDE_CODE_OAUTH_TOKEN".into(), PLACEHOLDER.into())), "{:?}", kept.env);
+        assert!(kept.outside.iter().any(|outside| matches!(outside, Outside::Gateway { .. })));
+        assert!(!kept.env.iter().any(|(_, value)| value.contains("sk-ant-oat01-kept")));
+        assert_eq!(
+            plan.sees(&data.path().join("kept-sign-ins").join(silt_agents::claude::AGENT)),
+            None,
+            "the token stays outside"
+        );
+
+        let (keyed, _) = start("keyed", Some(("ANTHROPIC_API_KEY", "sk-key")));
+        assert!(keyed.env.contains(&("ANTHROPIC_API_KEY".into(), PLACEHOLDER.into())));
+        assert!(!keyed.env.iter().any(|(name, _)| name == "CLAUDE_CODE_OAUTH_TOKEN"), "the run's own key wins");
     }
 
     #[cfg(unix)]

@@ -43,4 +43,6 @@ On Linux, Silt builds the sandbox with bubblewrap, from your distribution's `bub
 - **Host network** (`--network host`) gives the sandbox this machine's own network, `127.0.0.1` and Silt's web UI included. It's for when nothing else works.
 - **On macOS**, Seatbelt has no process namespace, so a process that detaches can outlive its run, and full internet goes through the gateway only.
 - **The agent's own model** is reached, so what the agent reads goes to its provider, as it would without the sandbox.
-- **A sign-in kept in the agent's folder**, such as Claude Code's subscription, isn't shown in the sandbox, so an agent there signs in with a key the gateway adds.
+- **A sign-in kept in the agent's folder** isn't shown in the sandbox, so an agent there signs in with a key the gateway adds. Signing in from a terminal doesn't reach it.
+  - **Claude Code on a subscription** signs in from the card in its thread: choosing *Claude Subscription* there makes a long-lived token, which Silt keeps outside the sandbox and the gateway adds for every sandboxed Claude run after.
+  - **An API key** in the workspace's environment (`ANTHROPIC_API_KEY`) is used instead, when there is one.

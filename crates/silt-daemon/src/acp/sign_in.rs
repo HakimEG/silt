@@ -4,7 +4,7 @@
 
 use silt_acp::registry::{self, AgentCommand};
 use silt_acp::{SignInHow, SignInMethod};
-use silt_agents::sign_in::{Login, LoginEvent, LoginScreen};
+use silt_agents::sign_in::{Login, LoginEvent, LoginScreen, long_lived_token};
 use silt_proto::{AgentState, SignInAsked, SignInChoice, SignInShown};
 use std::collections::BTreeMap;
 
@@ -37,6 +37,9 @@ struct Running {
     /// What it printed before the last code was typed into it.
     typed_at: Option<usize>,
     cancelled: bool,
+    /// It prints a long-lived token for Silt to keep, rather than storing a
+    /// sign-in of its own.
+    keeps_token: bool,
 }
 
 impl SignIn {
@@ -149,6 +152,35 @@ fn followable(agent_id: &str, methods: Vec<SignInMethod>) -> Vec<SignInMethod> {
     followable
 }
 
+/// What Claude's adapter runs to make a long-lived token, after the same
+/// sign-in as `auth login`, printed rather than stored.
+const SETUP_TOKEN: [&str; 2] = ["--cli", "setup-token"];
+
+/// The methods for an agent in Silt's sandbox, which hides its stored
+/// sign-in: Claude's subscription signs in with a token Silt keeps outside
+/// it, which the gateway adds (ADR 0167).
+fn in_sandbox(agent_id: &str, methods: Vec<SignInMethod>) -> Vec<SignInMethod> {
+    if !super::native_agent(agent_id).is_some_and(|agent| agent.kept_sign_in().is_some()) {
+        return methods;
+    }
+    methods
+        .into_iter()
+        .map(|mut method| {
+            if method.id == "claude-ai-login"
+                && let SignInHow::Terminal { args, .. } = &mut method.how
+            {
+                *args = SETUP_TOKEN.map(str::to_owned).to_vec();
+                method.description = Some("Use Claude subscription, through a token Silt keeps outside the sandbox".to_owned());
+            }
+            method
+        })
+        .collect()
+}
+
+fn keeps_token(how: &SignInHow) -> bool {
+    matches!(how, SignInHow::Terminal { args, .. } if *args == SETUP_TOKEN)
+}
+
 impl Core {
     /// The agent said it needs signing in; a prompt it refused goes again
     /// once it is.
@@ -164,6 +196,7 @@ impl Core {
             run.resend = run.last_prompt.take();
         }
         let methods = followable(&run.info.id, methods);
+        let methods = if run.sandbox.is_some() { in_sandbox(&run.info.id, methods) } else { methods };
         run.sign_in = Some(SignIn { methods, running: None, failed });
         run.error = None;
         Ok(())
@@ -208,6 +241,7 @@ impl Core {
                 code_sent: false,
                 typed_at: None,
                 cancelled: false,
+                keeps_token: false,
             });
             self.restart_agent(thread, Some(chosen.id)).await;
             return Ok("signing in");
@@ -233,6 +267,7 @@ impl Core {
             code_sent: false,
             typed_at: None,
             cancelled: false,
+            keeps_token: keeps_token(&chosen.how),
         });
         self.agent_changed(thread).await;
         Ok("signing in")
@@ -288,6 +323,10 @@ impl Core {
                 let over = running.output.len().saturating_sub(KEPT_OUTPUT);
                 running.output.drain(..over);
                 running.typed_at = running.typed_at.map(|at| at.saturating_sub(over));
+                if let Some(token) = running.keeps_token.then(|| long_lived_token(&running.output)).flatten() {
+                    self.keep_token(thread, &token).await;
+                    return;
+                }
                 let screen = LoginScreen::read(&running.output);
                 // A code pasted back was taken once the program says more.
                 running.code_sent &= screen.asks_code;
@@ -301,11 +340,12 @@ impl Core {
                 }
                 self.announce_agent(thread);
             }
-            LoginEvent::Exited { success: true } => {
+            // One that keeps a token is done only once it printed it.
+            LoginEvent::Exited { success: true } if !running.keeps_token => {
                 run.sign_in = None;
                 self.restart_agent(thread, None).await;
             }
-            LoginEvent::Exited { success: false } => {
+            LoginEvent::Exited { .. } => {
                 let cancelled = running.cancelled;
                 let last = LoginScreen::read(&running.output).tail.lines().last().map(str::to_owned);
                 sign_in.running = None;
@@ -313,6 +353,28 @@ impl Core {
                     Some(last) => format!("the sign-in ended without signing {name} in: {last}"),
                     None => format!("the sign-in ended without signing {name} in"),
                 });
+                self.agent_changed(thread).await;
+            }
+        }
+    }
+
+    /// Keeps the token the thread's sign-in printed, ending it, and starts
+    /// the agent again to use it.
+    async fn keep_token(&mut self, thread: ThreadId, token: &str) {
+        let run = self.acp.get_mut(&thread).expect("caller checked");
+        let kept = super::native_agent(&run.info.id)
+            .ok_or_else(|| std::io::Error::other("Silt has no token to keep for this agent"))
+            .and_then(|agent| crate::kept_sign_ins::keep(&self.data_dir, agent, token));
+        match kept {
+            Ok(()) => {
+                run.sign_in = None;
+                self.restart_agent(thread, None).await;
+            }
+            Err(error) => {
+                if let Some(sign_in) = run.sign_in.as_mut() {
+                    sign_in.running = None;
+                    sign_in.failed = Some(format!("couldn't keep {}'s sign-in: {error}", run.info.name));
+                }
                 self.agent_changed(thread).await;
             }
         }
@@ -463,6 +525,27 @@ mod tests {
             SignInHow::Terminal { args: ["--cli", "auth", "login", "--claudeai"].map(str::to_owned).to_vec(), env: vec![] }
         );
         assert_eq!(followable("other", vec![ui.clone()]), [ui], "another agent's methods are offered as it lists them");
+    }
+
+    #[test]
+    fn claude_s_subscription_in_a_sandbox_makes_a_token_for_silt_to_keep() {
+        let terminal =
+            |args: &[&str]| SignInHow::Terminal { args: args.iter().map(|arg| (*arg).to_owned()).collect(), env: vec![] };
+        let method = |id: &str, how: SignInHow| SignInMethod { id: id.into(), name: id.into(), description: None, how };
+        let listed = vec![
+            method("claude-ai-login", terminal(&["--cli", "auth", "login", "--claudeai"])),
+            method("console-login", terminal(&["--cli", "auth", "login", "--console"])),
+        ];
+        let sandboxed = in_sandbox("claude-acp", listed.clone());
+        assert_eq!(sandboxed[0].how, terminal(&SETUP_TOKEN));
+        assert!(keeps_token(&sandboxed[0].how));
+        assert_eq!(sandboxed[1], listed[1], "a Console key isn't a token Silt keeps");
+        assert!(!keeps_token(&sandboxed[1].how));
+        assert_eq!(
+            in_sandbox("github-copilot-cli", listed.clone()),
+            listed,
+            "an agent with no token to keep signs in as it lists"
+        );
     }
 
     #[test]

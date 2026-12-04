@@ -249,6 +249,10 @@ impl Agent for ClaudeCode {
         self.homes(home, env).first().map(|dir| dir.join(".credentials.json")).into_iter().collect()
     }
 
+    fn kept_sign_in(&self) -> Option<&'static str> {
+        Some("CLAUDE_CODE_OAUTH_TOKEN")
+    }
+
     fn read_only_home(&self, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
         let Some(dir) = self.homes(home, env).into_iter().find(|dir| dir.extension().is_none()) else { return Vec::new() };
         // Its memory, and the folders of what it loads and runs: plugins

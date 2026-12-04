@@ -449,6 +449,13 @@ pub trait Agent: Send + Sync {
     fn sign_in(&self, _home: &Path, _env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
         Vec::new()
     }
+    /// The variable of its [`Agent::model_apis`] that a long-lived token
+    /// Silt keeps for it goes in, when it can sign in with one: in Silt's
+    /// sandbox, where its stored sign-in is hidden, the gateway adds that
+    /// token instead (ADR 0167).
+    fn kept_sign_in(&self) -> Option<&'static str> {
+        None
+    }
     /// The files in its homes that configure what it runs — hooks, MCP server
     /// commands, and the like — kept read-only in Silt's sandbox so an agent
     /// can't plant one that runs on the host the next time it starts outside a

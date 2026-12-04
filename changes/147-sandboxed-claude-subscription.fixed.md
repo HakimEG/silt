@@ -1,0 +1,1 @@
+- Claude Code signed in with a subscription works in Silt's sandbox. Its sign-in card no longer comes back after signing in: there, *Claude Subscription* makes a long-lived token that Silt keeps outside the sandbox and the gateway adds, so the agent never holds it ([Sandbox](docs/guide/sandbox.md)).
