@@ -346,6 +346,7 @@ impl HostDesktop {
     }
 
     /// Escape was held: whoever drives stops.
+    #[cfg(target_os = "linux")]
     fn held_escape(&self) {
         let host = self.clone();
         tokio::spawn(async move {
@@ -462,6 +463,7 @@ impl Driver {
         self.last_call.lock().map_or(Duration::ZERO, |last| last.elapsed())
     }
 
+    #[cfg(target_os = "linux")]
     fn called(&self) {
         if let Ok(mut last) = self.last_call.lock() {
             *last = std::time::Instant::now();

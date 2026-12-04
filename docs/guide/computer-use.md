@@ -60,7 +60,7 @@ This reaches only agents that run outside Silt's sandbox. A run in the sandbox n
 - **You choose the apps.** The agent asks for the apps it needs, and a card in the thread lists the apps open on your screen, with those it asked for ticked. You allow them for that run only. Terminals and Silt itself are never offered.
 - **Nothing else.** Windows of apps you didn't allow are black in its screenshots, as is any part of an allowed window that another covers, and they refuse its input. It types only into an allowed app's window that has the focus.
 - **One run at a time.** While one run drives your desktop, another that asks is told to wait, on every Silt on the machine.
-- **You can take it back.** Press Stop in the thread, or hold Esc for a second on your keyboard. Silt's own key presses can't set it off or hold it back. Its next call is refused, and it has to ask you again.
+- **You can take it back.** Press Stop in the thread's Computer tab, which shows the apps it may use, or hold Esc for a second on your keyboard. Silt's own key presses can't set it off or hold it back. Its next call is refused, and it has to ask you again.
 
 The agent can't start programs on your desktop: ask it to tell you what to open.
 

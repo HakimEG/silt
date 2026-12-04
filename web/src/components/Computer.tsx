@@ -1,10 +1,18 @@
 // A thread's Computer tab (ADR 0161): its virtual desktop live, the person
 // taking it over and handing it back, stopping it, and the agent's steps on it.
 
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type KeyboardEvent, type PointerEvent, type WheelEvent, useEffect, useRef, useState } from 'react'
-import { api, type ComputerControl, type ComputerInput, type ComputerView, type HistoryEntry, type PointerButton } from '../api'
+import {
+  api,
+  type ComputerControl,
+  type ComputerInput,
+  type ComputerView,
+  type HistoryEntry,
+  type HostDrivingView,
+  type PointerButton,
+} from '../api'
 import { clock, keyInput, latestRun, profileName, profileOf } from '../computer'
 import { keys } from '../query'
 import { agentName } from '../rules'
@@ -15,7 +23,10 @@ function useControl(thread: string) {
   const queries = useQueryClient()
   return useMutation({
     mutationFn: (control: ComputerControl) => api.computerControl(thread, control),
-    onSettled: () => queries.invalidateQueries({ queryKey: keys.computer(thread) }),
+    onSettled: async () => {
+      await queries.invalidateQueries({ queryKey: keys.computer(thread) })
+      await queries.invalidateQueries({ queryKey: keys.hostDesktop(thread) })
+    },
     onError: (error) => toast(error instanceof Error ? error.message : String(error), 'danger'),
   })
 }
@@ -38,6 +49,33 @@ export function ComputerTabLabel({ view }: { view: ComputerView | undefined }) {
   )
 }
 
+/** The thread's agent on the person's own desktop, when the person granted it apps there (ADR 0161). */
+function useHostDriving(thread: string): HostDrivingView | null {
+  const host = useQuery({
+    queryKey: keys.hostDesktop(thread),
+    queryFn: () => api.hostDesktop(thread),
+    enabled: !hosted(),
+    refetchInterval: 30_000,
+  })
+  return host.data?.driving ?? null
+}
+
+/** What the agent may reach on the person's desktop, and how to take it back. */
+function HostSection({ driving }: { driving: HostDrivingView | null }) {
+  if (!driving) return null
+  return (
+    <Section title="Your desktop">
+      <KeyValue
+        rows={[
+          ['Apps', `${driving.apps.join(', ')} · this run only`],
+          ['Other windows', 'black in its screenshots, and refuse its input'],
+          ['Take it back', 'Stop, or hold Esc for a second'],
+        ]}
+      />
+    </Section>
+  )
+}
+
 /** Under the tabs while the desktop starts or runs: who has it, and the controls. */
 export function ComputerToolbar({
   thread,
@@ -51,7 +89,9 @@ export function ComputerToolbar({
   working: boolean
 }) {
   const control = useControl(thread)
-  if (!view || (view.state !== 'running' && view.state !== 'starting')) return null
+  const driving = useHostDriving(thread)
+  const virtual = view?.state === 'running' || view?.state === 'starting'
+  if (!view || (!virtual && !driving)) return null
   const stop = (
     <Button
       variant="danger"
@@ -69,7 +109,15 @@ export function ComputerToolbar({
       aria-label="the computer"
       className="flex min-h-10 flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-1 text-xs text-fg-2"
     >
-      {view.state === 'starting' ? (
+      {!virtual ? (
+        <span
+          role="status"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-warn bg-warn-tint px-2 py-0.5 text-xs text-fg-1"
+        >
+          <span aria-hidden="true" className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
+          {agent} is using your desktop
+        </span>
+      ) : view.state === 'starting' ? (
         <span
           role="status"
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface-1 px-2 py-0.5 text-xs text-fg-1"
@@ -303,6 +351,7 @@ export function ComputerPanel({
   agent: string | null | undefined
 }) {
   const control = useControl(thread)
+  const driving = useHostDriving(thread)
   const name = agentName(agent ?? 'the agent')
   if (hosted() || !view) {
     return (
@@ -324,6 +373,7 @@ export function ComputerPanel({
         <Section title="This desktop">
           <KeyValue rows={details(view, agent, false)} />
         </Section>
+        <HostSection driving={driving} />
       </div>
     )
   }
@@ -339,6 +389,7 @@ export function ComputerPanel({
         <Section title="This desktop">
           <KeyValue rows={details(view, agent, false)} />
         </Section>
+        <HostSection driving={driving} />
       </div>
     )
   }
@@ -364,6 +415,7 @@ export function ComputerPanel({
           </Button>
         </span>
         <Actions entries={entries} />
+        <HostSection driving={driving} />
       </div>
     )
   }
@@ -389,6 +441,7 @@ export function ComputerPanel({
         </span>
       </div>
       <Actions entries={entries} />
+      <HostSection driving={driving} />
       {view.allowed && (
         <Section
           title="When it starts"

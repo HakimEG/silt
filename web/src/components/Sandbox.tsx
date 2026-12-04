@@ -11,7 +11,6 @@ import {
   type Extra,
   type GrantScope,
   type HostAskView,
-  type HostDrivingView,
   type Installed,
   type FolderAnswer,
   type FolderRule,
@@ -289,36 +288,7 @@ export function HostAskCard({ ask, first }: { ask: HostAskView; first: boolean }
   )
 }
 
-/** The thread's agent drives the person's desktop: what it may reach, and Stop. */
-function HostDriving({ thread, driving }: { thread: string; driving: HostDrivingView }) {
-  const queries = useQueryClient()
-  const desktop = useDesktopName()
-  const [error, setError] = useState<string>()
-  const stop = () => {
-    setError(undefined)
-    api
-      .computerControl(thread, 'stop')
-      .then(() => void queries.invalidateQueries({ queryKey: ['approvals'] }))
-      .catch((failure: unknown) => setError(message(failure)))
-  }
-  return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center gap-2 rounded-md border border-warn bg-elevated px-3.5 py-2 text-xs"
-    >
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
-      <span className="text-fg-2">
-        Using {desktop}: <span className="font-medium text-fg-1">{driving.apps.join(', ')}</span> · hold Esc for a second to stop
-      </span>
-      <Button className="ml-auto" onClick={stop}>
-        Stop
-      </Button>
-      {error && <span className="w-full text-danger">{error}</span>}
-    </div>
-  )
-}
-
-/** The thread's asks for the person's own desktop, and its use of it. */
+/** The thread's asks for the person's own desktop. */
 function HostDesktop({ thread }: { thread: string }) {
   const host = useQuery({
     queryKey: keys.hostDesktop(thread),
@@ -328,7 +298,6 @@ function HostDesktop({ thread }: { thread: string }) {
   })
   return (
     <>
-      {host.data?.driving && <HostDriving thread={thread} driving={host.data.driving} />}
       {host.data?.asks.map((ask, index) => (
         <HostAskCard key={ask.id} ask={ask} first={index === 0} />
       ))}
