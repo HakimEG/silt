@@ -1084,7 +1084,7 @@ Serve Silt's history tools to an agent over MCP on stdio
 - `--checkout <CHECKOUT>`: The checkout whose skills to offer; defaults to the current directory
 - `--token <TOKEN>`: The run's token, which limits answers to its workspace
 - `--ui`: A person watches the run in the web UI: offer the tools that show them images and artifacts
-- `--computer <PROFILE>`: Serve the computer tools instead, in this format: claude, openai, gemini or agnostic
+- `--computer <PROFILE>`: Serve the computer tools instead, in this format: claude, openai, gemini, agnostic, qwen or qwen-pixels
 - `--host`: With --computer: the run may ask for the person's own desktop too
 
 ### `silt sample-tools`

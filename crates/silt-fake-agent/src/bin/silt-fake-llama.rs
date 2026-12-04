@@ -11,6 +11,9 @@
 //!   `{"name", "arguments"}`, makes a chat completion offered tools call
 //!   those after a prompt, then answer `Done: <the last result>` once their
 //!   results come back.
+//! - Images in a chat need `--mmproj`, as llama.cpp's do; a reply after
+//!   results that brought one says `(saw a <W>x<H> image)`, read from the
+//!   PNG.
 
 use std::convert::Infallible;
 use std::env;
@@ -36,6 +39,8 @@ struct Served {
     key: String,
     model: String,
     context: u64,
+    /// The projector's file name, which images need.
+    projector: Option<String>,
     ready: AtomicBool,
 }
 
@@ -69,6 +74,9 @@ async fn main() -> ExitCode {
             .unwrap_or_default(),
         model: Path::new(&model).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
         context: flag(&args, "-c").and_then(|context| context.parse().ok()).unwrap_or(4096),
+        projector: flag(&args, "--mmproj")
+            .filter(|projector| Path::new(projector).is_file())
+            .map(|projector| Path::new(&projector).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()),
         ready: AtomicBool::new(false),
     });
     let load = env::var("FAKE_MODEL_LOAD_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(0);
@@ -133,7 +141,7 @@ async fn read(served: &Served, request: Request) -> Result<Value, StatusCode> {
     if let Some(log) = env::var_os("FAKE_MODEL_LOG")
         && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log)
     {
-        let _ = writeln!(file, "{}", json!({"model": served.model, "path": path, "body": body}));
+        let _ = writeln!(file, "{}", json!({"model": served.model, "projector": served.projector, "path": path, "body": body}));
     }
     Ok(body)
 }
@@ -149,10 +157,46 @@ fn last_prompt(body: &Value) -> String {
     }
 }
 
+/// The images a message carries, as their `data:` URLs.
+fn images(message: &Value) -> Vec<&str> {
+    message["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "image_url")
+        .filter_map(|part| part["image_url"]["url"].as_str())
+        .collect()
+}
+
+/// A PNG's size from its `data:` URL.
+fn png_size(url: &str) -> Option<(u32, u32)> {
+    use base64::Engine as _;
+    let data = url.strip_prefix("data:image/png;base64,")?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+    let at = |offset: usize| Some(u32::from_be_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?));
+    (bytes.get(1..4)? == b"PNG").then_some((at(16)?, at(20)?))
+}
+
+/// Whether the last message is a person's prompt, rather than the images
+/// of the results before it.
+fn is_prompt(messages: &[Value]) -> bool {
+    match messages {
+        [.., before, last] => last["role"] == "user" && before["role"] != "tool",
+        [last] => last["role"] == "user",
+        [] => false,
+    }
+}
+
 fn reply_to(body: &Value) -> String {
-    let last = body["messages"].as_array().and_then(|messages| messages.last());
-    if let Some(result) = last.filter(|message| message["role"] == "tool") {
-        return format!("Done: {}", result["content"].as_str().unwrap_or_default());
+    let messages = body["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if let Some(result) = messages.iter().rev().take(2).find(|message| message["role"] == "tool")
+        && !is_prompt(messages)
+    {
+        let mut reply = format!("Done: {}", result["content"].as_str().unwrap_or_default());
+        if let Some((width, height)) = messages.last().and_then(|last| images(last).last().copied()).and_then(png_size) {
+            reply.push_str(&format!(" (saw a {width}x{height} image)"));
+        }
+        return reply;
     }
     env::var("FAKE_MODEL_REPLY").unwrap_or_else(|_| format!("Heard: {}", last_prompt(body)))
 }
@@ -160,8 +204,7 @@ fn reply_to(body: &Value) -> String {
 /// The calls the script makes, when the request offers tools and its last
 /// message is a prompt.
 fn scripted_calls(body: &Value) -> Vec<Value> {
-    let last_is_prompt =
-        body["messages"].as_array().and_then(|messages| messages.last()).is_some_and(|message| message["role"] == "user");
+    let last_is_prompt = body["messages"].as_array().is_some_and(|messages| is_prompt(messages));
     if !body["tools"].is_array() || !last_is_prompt {
         return Vec::new();
     }
@@ -198,6 +241,11 @@ async fn chat(State(served): State<Arc<Served>>, request: Request) -> Response {
         Ok(body) => body,
         Err(status) => return status.into_response(),
     };
+    let seen = body["messages"].as_array().into_iter().flatten().any(|message| !images(message).is_empty());
+    if seen && served.projector.is_none() {
+        let message = "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj";
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"code": 400, "message": message}}))).into_response();
+    }
     let calls = scripted_calls(&body);
     let reply = if calls.is_empty() { reply_to(&body) } else { String::new() };
     let usage = json!({"prompt_tokens": 10, "completion_tokens": words(&reply).len(), "total_tokens": 10 + words(&reply).len()});

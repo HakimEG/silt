@@ -367,6 +367,25 @@ pub(crate) fn question_asked(question: &Question) -> crate::protocol::QuestionAs
 }
 
 /// The tool call id a question is recorded under.
+/// What tells `local` it has a computer (ADR 0161): the format the rules
+/// chose, else `auto` for its model's own, which only it can tell, the
+/// daemon's socket its calls go to outside a sandbox, and whether it may
+/// ask for the person's desktop.
+pub(crate) fn local_computer_env(
+    chosen: Option<silt_workspace::ComputerProfile>,
+    most: silt_workspace::Desktop,
+    socket: &Path,
+) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("SILT_COMPUTER".to_owned(), chosen.map_or("auto", silt_workspace::ComputerProfile::as_str).to_owned()),
+        ("SILT_COMPUTER_SOCKET".to_owned(), socket.to_string_lossy().into_owned()),
+    ];
+    if most == silt_workspace::Desktop::Host {
+        env.push(("SILT_COMPUTER_HOST".to_owned(), "1".to_owned()));
+    }
+    env
+}
+
 fn question_call(id: u64) -> String {
     format!("question-{id}")
 }
@@ -943,6 +962,11 @@ impl Core {
         }
         if run.agent == registry::LOCAL_AGENT {
             env.extend(self.local_env(run.token).await?);
+            if let Some((_, most)) = run.computer {
+                let policy = self.workspace_policy(run.workspace.id.as_str()).unwrap_or_default();
+                let socket = crate::paths::socket_path_in(&self.data_dir);
+                env.extend(local_computer_env(silt_workspace::ComputerRules::of(&policy).profile, most, &socket));
+            }
         }
         Ok(Start {
             program: String::new(),
@@ -3429,6 +3453,20 @@ mod tests {
     use silt_types::{ActorId, FamilyId};
 
     use super::*;
+
+    #[test]
+    fn local_is_told_its_computers_format_or_to_choose_its_models() {
+        use silt_workspace::{ComputerProfile, Desktop};
+        let env = |chosen, most| {
+            let env = local_computer_env(chosen, most, Path::new("/d/daemon.sock"));
+            env.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>()
+        };
+        assert_eq!(env(None, Desktop::Virtual), ["SILT_COMPUTER=auto", "SILT_COMPUTER_SOCKET=/d/daemon.sock"]);
+        assert_eq!(
+            env(Some(ComputerProfile::Claude), Desktop::Host),
+            ["SILT_COMPUTER=claude", "SILT_COMPUTER_SOCKET=/d/daemon.sock", "SILT_COMPUTER_HOST=1"]
+        );
+    }
 
     #[test]
     fn claude_in_a_managed_checkout_keeps_its_clones_memory() {

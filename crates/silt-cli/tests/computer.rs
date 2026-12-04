@@ -679,3 +679,142 @@ fn a_sandboxed_run_never_reaches_the_persons_desktop() {
     let said = replies[0]["result"].to_string();
     assert!(said.contains("in Silt's sandbox, which never reaches the person's own desktop"), "{said}");
 }
+
+/// A GGUF header naming its architecture.
+#[cfg(target_os = "linux")]
+fn gguf(architecture: &str, name: &str) -> Vec<u8> {
+    let mut bytes = b"GGUF".to_vec();
+    bytes.extend(3u32.to_le_bytes());
+    bytes.extend(0u64.to_le_bytes());
+    bytes.extend(2u64.to_le_bytes());
+    for (key, value) in [("general.architecture", architecture), ("general.name", name)] {
+        bytes.extend((key.len() as u64).to_le_bytes());
+        bytes.extend(key.as_bytes());
+        bytes.extend(8u32.to_le_bytes());
+        bytes.extend((value.len() as u64).to_le_bytes());
+        bytes.extend(value.as_bytes());
+    }
+    bytes
+}
+
+/// Hugging Face with one vision model: its weights and its projector.
+#[cfg(target_os = "linux")]
+fn vision_hub() -> String {
+    use axum::Router;
+    use axum::extract::Path as UrlPath;
+    use axum::routing::get;
+    use sha2::{Digest, Sha256};
+
+    let (weights, projector) = (gguf("qwen3vl", "Seer VL"), b"a projector".to_vec());
+    let sha = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let file = |path: &str, bytes: &[u8]| json!({"rfilename": path, "size": bytes.len(), "lfs": {"sha256": sha(bytes), "size": bytes.len()}});
+    let model = json!({
+        "id": "owner/Seer-VL-GGUF",
+        "gguf": {"architecture": "qwen3vl"},
+        "siblings": [file("Seer-VL-Q4_K_M.gguf", &weights), file("mmproj-F16.gguf", &projector)],
+    });
+    let app = Router::new().route("/api/models/{owner}/{name}", get(move || async move { axum::Json(model) })).route(
+        "/{owner}/{name}/resolve/main/{*file}",
+        get(move |UrlPath((_, _, file)): UrlPath<(String, String, String)>| async move {
+            if file == "mmproj-F16.gguf" { projector } else { weights }
+        }),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new().expect("runtime").block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+            axum::serve(listener, app).await.expect("serves");
+        });
+    });
+    url
+}
+
+/// Silt's own agent, on a vision model it downloaded with its projector,
+/// gets the computer tools as function calls in its family's format and
+/// grid, and drives a window on the thread's desktop through the daemon
+/// like any agent (ADR 0161, ADR 0092).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_local_agent_sees_and_drives_the_desktop_in_its_models_own_format() {
+    let missing = silt_daemon::sandbox::unavailable(silt_workspace::Backend::Bubblewrap)
+        .map(str::to_owned)
+        .or_else(|| silt_os::find_program("Xvfb", &silt_os::program_path()).is_none().then(|| "no Xvfb".to_owned()));
+    if let Some(why) = missing {
+        assert!(std::env::var_os("SILT_REQUIRE_XVFB").is_none(), "CI has the desktop's tools: {why}");
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let root = tempfile::tempdir().expect("temp dir");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    let policy = ["workspace", "policy", "Default", "--computer", "virtual", "--network", "none"];
+    assert!(laptop.silt(&policy).status.success());
+    let hub = vision_hub();
+    laptop.silt(&["daemon", "stop"]);
+    laptop.silt_with(&["daemon", "start"], &[("SILT_HUGGINGFACE_URL", &hub)]);
+    laptop.silt_with(&["model", "pull", "owner/Seer-VL-GGUF:Seer-VL-Q4_K_M.gguf"], &[("SILT_HUGGINGFACE_URL", &hub)]);
+
+    let log = laptop.agents.join("logs/model-requests.jsonl");
+    let requests = || -> Vec<Value> {
+        fs::read_to_string(&log).unwrap_or_default().lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    };
+    let replied = |thread: &str, start: &str| {
+        common::eventually(|| {
+            let history = laptop.web("GET", &format!("/api/threads/{thread}/history"), None);
+            let said = history["entries"].as_array().is_some_and(|entries| {
+                entries.iter().any(|entry| entry["text"].as_str().is_some_and(|text| text.starts_with(start)))
+            });
+            said && laptop.web("GET", &format!("/api/threads/{thread}/live"), None)["agent"]["state"] == "idle"
+        })
+    };
+    let start = json!({"agent": "local", "chat": true, "prompt": "Hello", "preset": "full_access"});
+    let thread = laptop.web("POST", "/api/agents/start", Some(start)).as_str().expect("the new chat").to_owned();
+    assert!(replied(&thread, "Heard: Hello"), "{}", laptop.daemon_log());
+    let first = requests().remove(0);
+    let tools = first["body"]["tools"].as_array().cloned().unwrap_or_default();
+    let offered = |name: &str| tools.iter().find(|tool| tool["function"]["name"] == name).cloned();
+    let computer_use = offered("computer_use").expect("Qwen's own tool, for a Qwen3-VL model");
+    let described = computer_use["function"]["description"].as_str().unwrap_or_default();
+    assert!(described.contains("0–1000 grid"), "on the grid Qwen3-VL was trained on: {described}");
+    assert!(offered("ax").is_some() && offered("launch").is_some() && offered("read_file").is_some(), "{tools:?}");
+    assert!(offered("gui").is_none(), "not the agnostic format");
+
+    let home = laptop.silt_home.join("desktops").join(&thread).join("home");
+    fs::create_dir_all(&home).expect("the desktop's home");
+    fs::copy(common::fake_agent("window"), home.join("fake-window")).expect("the window's program");
+    let script = laptop.agents.join("logs/model-tools.json");
+    let prompt = |text: &str| laptop.web("POST", &format!("/api/threads/{thread}/agent/prompt"), Some(json!({"text": text})));
+    fs::write(&script, json!([{"name": "launch", "arguments": {"command": "$HOME/fake-window"}}]).to_string()).expect("script");
+    prompt("Open the app");
+    assert!(replied(&thread, "Done: "), "{}", laptop.web("GET", &format!("/api/threads/{thread}/history"), None));
+    let window = home.join("fake-window.log");
+    wait_for(&window, "ready");
+
+    // The window is at (100, 100), 400×300 on the 1280×800 desktop: (300, 250) is 234, 312 on the grid.
+    let look = json!({"name": "computer_use", "arguments": {"action": "screenshot"}});
+    let click = json!({"name": "computer_use", "arguments": {"action": "left_click", "coordinate": [234, 312]}});
+    fs::write(&script, json!([look, click]).to_string()).expect("script");
+    prompt("Click it");
+    assert!(
+        replied(&thread, "Done: Done. (saw a 1280x800 image)"),
+        "the screenshot after the click reached the model: {}",
+        laptop.web("GET", &format!("/api/threads/{thread}/history"), None)
+    );
+    let said = wait_for(&window, "click ");
+    let line = said.lines().find(|line| line.starts_with("click ")).expect("a click");
+    let parts: Vec<i32> = line.split_whitespace().skip(1).map(|part| part.parse().expect("a number")).collect();
+    assert!((parts[0] - 200).abs() <= 3 && (parts[1] - 150).abs() <= 3, "it clicks where it meant: {line}");
+
+    let seen = requests()
+        .into_iter()
+        .filter(|request| request["body"].to_string().contains("data:image/png;base64,"))
+        .collect::<Vec<_>>();
+    assert!(!seen.is_empty(), "screenshots went to the model");
+    assert!(seen.iter().all(|request| request["projector"] == "mmproj-F16.gguf"), "llama-server had the projector to see them");
+    let history = laptop.web("GET", &format!("/api/threads/{thread}/history"), None).to_string();
+    assert!(history.contains("Computer: left_click"), "the calls are in the thread: {history}");
+    laptop.web("POST", &format!("/api/threads/{thread}/computer"), Some(json!({"control": "stop"})));
+}

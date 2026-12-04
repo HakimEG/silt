@@ -79,7 +79,9 @@ The survey's Gemini section describes a retired API. `gemini-2.5-computer-use-pr
 - **Qwen2.5-VL and UI-TARS-1.5** answer in absolute pixels of the image they were given. **Qwen3-VL** answers on a 0–1000 grid (checked in the Qwen3-VL technical report).
 - **UI-TARS-1.5-7B** is Apache-2.0.
 - **OmniParser v2**'s detector weights are AGPL-3.0. Its VM control API had CVE-2025-55322 (an unauthenticated bind to 0.0.0.0).
-- **No common tool format.** Neither model family has one, so they get Silt's agnostic format. In the `local` agent, whose requests Silt builds, they get their own grid.
+- **No common tool format.** Neither model family has one across providers, so through MCP they get Silt's agnostic format. In the `local` agent, whose requests Silt builds, they get the function their cookbooks declare, Qwen-Agent's `computer_use` (one `action` per call: `key`, `type`, `mouse_move`, the clicks, `left_click_drag` from the cursor, `scroll` in wheel notches with positive up, `wait`, `terminate`), on their own grid, with a screenshot after every call as their loop shows one each turn.
+  - UI-TARS-1.5 answers in a text format of its own (`click(start_box='(x,y)')`); being Qwen2.5-VL underneath, it's given Qwen's function in pixels instead *(unverified with the real model)*.
+  - Qwen2.5-VL's pixels are those of the image as its processor resized it, to multiples of 28. A 1280×800 screenshot is close to that already, so a click should land within about half a percent *(unverified with llama.cpp's resizing)*.
 
 ## What the survey gets right about the harness
 The survey's evidence is benchmarks run by labs and vendors. The numbers are *(unverified)*, but the direction is consistent across all of them, and the reasoning stands on its own:

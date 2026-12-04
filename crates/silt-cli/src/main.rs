@@ -619,7 +619,9 @@ fn local_agent() -> Result<(), Exn<CliError>> {
         .enable_all()
         .build()
         .map_err(|error| commands::fail(format!("could not start a runtime: {error}")))?;
-    runtime.block_on(silt_local::serve(home)).map_err(|error| commands::fail(format!("the local agent stopped: {error}")))
+    runtime
+        .block_on(silt_local::serve(home, mcp::local_computer()))
+        .map_err(|error| commands::fail(format!("the local agent stopped: {error}")))
 }
 
 #[derive(Debug, Subcommand)]

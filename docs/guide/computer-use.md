@@ -73,6 +73,14 @@ Models are trained on their makers' computer-use tools, so Silt offers each fami
 
 Silt picks the format from the agent: Claude Code gets Claude's, Codex OpenAI's, Gemini CLI and Antigravity Gemini's, and the rest Silt's. To choose one for every agent in a workspace, use `silt workspace policy Work --computer-profile agnostic`, or `claude`, `openai` or `gemini`, or `auto` to go back to Silt's choice.
 
+### Silt's own agent on a local model
+Silt (local model) builds its own requests, so it gets the computer tools as the model's own function calls rather than through a server, when its model can see. In a vision model's format:
+- **Qwen3-VL** gets Qwen's `computer_use` function on its 0 to 1000 grid.
+- **Qwen2.5-VL and UI-TARS-1.5** get the same function in screenshot pixels.
+- **Any other model that can see** gets Silt's own format.
+
+A model sees when it came with its projector: see [Local models](local-models.md#models-that-see). The workspace's `--computer-profile`, when it names one, applies to it as to any agent. Starting a program with `launch` asks as a command does in its mode; everything else on the desktop doesn't ask.
+
 ## The rules every call follows
 - **Look before acting.** The agent's first input waits for a screenshot. If the screen changed since it last looked, its input is refused until it looks again, so it never clicks on something that has moved.
 - **Loops are pointed out.** Clicks near one spot that leave the screen unchanged, or `ax` actions on one ref that change neither the screen nor the tree, earn a hint to try something else.

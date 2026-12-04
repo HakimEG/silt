@@ -109,6 +109,38 @@ impl silt_mcp::Backend for ComputerTools {
     }
 }
 
+/// `local`'s computer, when the daemon gave its run one: `SILT_COMPUTER`
+/// names the format, or `auto` for the model's own, and
+/// `SILT_COMPUTER_HOST` lets it ask for the person's desktop. Its calls go
+/// to the daemon as `silt mcp --computer`'s do, with the run's token: in a
+/// sandbox through the run's socket, else `SILT_COMPUTER_SOCKET`, since the
+/// agent's environment doesn't say where the daemon's data is.
+pub fn local_computer() -> Option<silt_local::Computer> {
+    let choice = silt_local::Choice::parse(&env::var("SILT_COMPUTER").ok()?)?;
+    let token = env::var("SILT_MODEL_TOKEN").ok().filter(|token| !token.is_empty())?;
+    let socket = paths::run_channel()
+        .map(|(socket, _)| socket)
+        .or_else(|| env::var_os("SILT_COMPUTER_SOCKET").filter(|socket| !socket.is_empty()).map(PathBuf::from))
+        .unwrap_or_else(paths::socket_path);
+    let mut extra = vec![silt_daemon::computer_calls::launch_tool()];
+    if env::var_os("SILT_COMPUTER_HOST").is_some_and(|host| host == "1") {
+        extra.push(silt_daemon::computer_host::desktop_tool());
+    }
+    let run: silt_local::Run = std::sync::Arc::new(move |profile, tool, arguments| {
+        let asking = Request::Scoped {
+            token: token.clone(),
+            asking: Box::new(Request::ComputerCall { profile: profile.to_string(), tool, arguments }),
+        };
+        let socket = socket.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || ask_at::<Value>(&socket, &asking, COMPUTER_TIMEOUT))
+                .await
+                .map_err(|error| error.to_string())?
+        })
+    });
+    Some(silt_local::Computer { choice, extra, run })
+}
+
 /// An MCP `tools/call` result from the daemon as an answer, or the error
 /// it reports.
 fn computer_answer(result: &Value) -> Result<silt_mcp::Answer, String> {
@@ -145,7 +177,11 @@ fn ask_daemon<T: DeserializeOwned>(request: &Request) -> Result<T, String> {
 
 fn ask_daemon_within<T: DeserializeOwned>(request: &Request, timeout: std::time::Duration) -> Result<T, String> {
     let socket = paths::run_channel().map_or_else(paths::socket_path, |(socket, _)| socket);
-    match client::send(&socket, request, Some(timeout)) {
+    ask_at(&socket, request, timeout)
+}
+
+fn ask_at<T: DeserializeOwned>(socket: &std::path::Path, request: &Request, timeout: std::time::Duration) -> Result<T, String> {
+    match client::send(socket, request, Some(timeout)) {
         Ok(Response::Ok { data }) => serde_json::from_value(data).map_err(|error| error.to_string()),
         Ok(Response::Error { message }) => Err(message),
         Err(error) => Err(format!("the Silt daemon is not answering: {error}")),
