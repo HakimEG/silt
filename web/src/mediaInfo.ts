@@ -128,6 +128,21 @@ export function thumbSrc(thread: string, blob: string, previews: PreviewView[] |
   return blobUrl(thread, smallest ? smallest.blob : blob)
 }
 
+/**
+ * The size of what `thumbSrc` shows, no taller than `maxHeight`, set before it loads: its row is then measured at
+ * that size rather than growing once the image arrives, which moved the conversation under the person scrolling it.
+ * A narrower space shrinks it by `max-width`, keeping `aspect-ratio`. Unknown pixels leave it to its natural size.
+ */
+export function thumbBox(
+  previews: PreviewView[] | undefined,
+  original: { width?: number | null; height?: number | null },
+  maxHeight: number,
+): { width: number; aspectRatio: string } | undefined {
+  const { width, height } = previews?.[0] ?? original
+  if (!width || !height) return undefined
+  return { width: Math.min(width, (maxHeight * width) / height), aspectRatio: `${width} / ${height}` }
+}
+
 /** An image of `previews` as the viewer opens it: on its largest preview, with Full resolution for the original. */
 function viewed(
   thread: string,

@@ -6,7 +6,7 @@ import { useContext, useState } from 'react'
 import type { HistoryEntry } from '../api'
 import { ArtifactActions } from '../artifactActions'
 import { kindLabel } from '../artifacts'
-import { artifactMedia, clock, formatOf, sizeOf, thumbSrc } from '../mediaInfo'
+import { artifactMedia, clock, formatOf, sizeOf, thumbBox, thumbSrc } from '../mediaInfo'
 import { Icon, cx } from '../ui'
 import { AudioPlayer } from './Audio'
 import { KeptHereOnly, MediaViewer, Unavailable, VideoPlayer } from './Media'
@@ -105,7 +105,8 @@ export function ShownImage({ thread, entry, tile = false }: { thread: string; en
             src={thumbSrc(thread, artifact.blob, artifact.previews)}
             alt={alt}
             onError={() => setMissing(true)}
-            className="block max-h-72 max-w-full object-contain md:max-w-[420px]"
+            style={thumbBox(artifact.previews, artifact, 288)}
+            className="block h-auto max-h-72 max-w-full object-contain md:max-w-[420px]"
           />
         </button>
       )}

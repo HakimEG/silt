@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { type VirtualItem, type Virtualizer, useVirtualizer } from '@tanstack/react-virtual'
 import {
   type ComponentProps,
   type ReactNode,
@@ -1881,6 +1881,7 @@ const HistoryList = memo(function HistoryList({
     overscan: 6,
     scrollMargin: list.current?.offsetTop ?? 0,
   })
+  virtual.shouldAdjustScrollPositionOnItemSizeChange = keepsViewInPlace
   const scrollTo = useCallback((row: number) => virtual.scrollToIndex(row, { align: 'center' }), [virtual])
   // The column that scrolls is the page's, an element above this one, whose ref is set only after this list's own
   // layout effects ran: the list looks for it again once it's there, or a history already loaded drew no rows.
@@ -1965,6 +1966,16 @@ const HistoryList = memo(function HistoryList({
     </>
   )
 })
+
+/**
+ * Whether the page moves by as much as a row changed size, keeping what's in view where it is. A row seen before
+ * moves it only when it's wholly above the view, as its image loads or its entry is read; the list's own rule
+ * leaves those alone while scrolling up, so everything in view jumped down by what an image above it grew.
+ */
+function keepsViewInPlace(item: VirtualItem, _delta: number, list: Virtualizer<HTMLElement, Element>): boolean {
+  const offset = list.scrollOffset ?? 0
+  return list.itemSizeCache.has(item.key) ? item.end <= offset : item.start < offset
+}
 
 /** How far above what's shown an earlier page starts to load, so it's there by the time the person reaches it. */
 const EARLIER_AHEAD = 1200

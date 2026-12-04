@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { api, type AutoView, type HistoryEntry, type QuestionAsked, type QuestionView } from '../api'
 import { ArtifactActions } from '../artifactActions'
-import { entryMedia, formatOf, sizeOf, thumbSrc } from '../mediaInfo'
+import { entryMedia, formatOf, sizeOf, thumbBox, thumbSrc } from '../mediaInfo'
 import { AudioPlayer } from './Audio'
 import { KeptHereOnly, MediaViewer } from './Media'
 import { LiveQuestions } from '../liveQuestions'
@@ -61,7 +61,8 @@ export function ImageThumb({ entry: given, from }: { entry: HistoryEntry; from: 
           <img
             src={image.stored && thread ? thumbSrc(thread, image.stored.blob, image.stored.previews) : media.src}
             alt={media.title}
-            className="block max-h-44 max-w-[320px] object-contain"
+            style={image.stored ? thumbBox(image.stored.previews, image.stored, 176) : undefined}
+            className="block h-auto max-h-44 max-w-[320px] object-contain"
           />
         )}
       </button>
