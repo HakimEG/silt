@@ -11,7 +11,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::download::{self, Wanted};
 use crate::hub::{Hub, PinnedFile};
-use crate::{GgufError, LlmError, Meta, ModelId, Remote, parse_gguf};
+use crate::{Fit, GgufError, KvCache, LlmError, Meta, ModelId, Placement, Remote, Sampling, parse_gguf};
 
 const MANIFEST: &str = "model.json";
 /// The context a model the catalog doesn't know starts with, at most.
@@ -32,7 +32,7 @@ pub enum Source {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Installed {
     pub id: ModelId,
     pub name: String,
@@ -41,14 +41,30 @@ pub struct Installed {
     /// where it is.
     pub files: Vec<PinnedFile>,
     pub size: u64,
+    /// The context it runs with, as far as it's known: the one chosen, else
+    /// what `--fit` gave it when it last loaded, else what it was expected
+    /// to give.
     pub context: u32,
+    /// The context the person chose; with none, `--fit` sizes it (ADR 0166).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_context: Option<u32>,
+    #[serde(default)]
+    pub kv_cache: KvCache,
+    /// From its source model's `generation_config.json`, or the person.
+    #[serde(default, skip_serializing_if = "Sampling::is_empty")]
+    pub sampling: Sampling,
+    /// How it fits here and where it runs, as `llama-fit-params` said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<Fit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Placement>,
     pub flags: Vec<String>,
     #[serde(default)]
     pub meta: Meta,
 }
 
 /// What to fetch for a model, before any of it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     pub id: ModelId,
     pub name: String,
@@ -56,6 +72,7 @@ pub struct Plan {
     pub files: Vec<(PinnedFile, String)>,
     /// The context to start it with, where it's known before its header is.
     pub context: Option<u32>,
+    pub sampling: Sampling,
     pub flags: Vec<String>,
 }
 
@@ -64,9 +81,12 @@ impl Plan {
         self.files.iter().map(|(file, _)| file.size).sum()
     }
 
-    /// Asks the Hub for the file's pins; they're kept from then on.
+    /// Asks the Hub for the file's pins, which are kept from then on, and
+    /// for the sampling its source model's makers publish.
     pub async fn remote(client: &reqwest::Client, hub: &Hub, remote: Remote) -> Result<Self, LlmError> {
-        let files = hub.files(client, &remote).await?;
+        let model = hub.model(client, &remote.repo).await?;
+        let files = crate::select(&model, &remote.file)?;
+        let sampling = hub.sampling(client, &model).await;
         let name = remote.file.rsplit('/').next().unwrap_or(&remote.file).trim_end_matches(".gguf").to_owned();
         Ok(Self {
             id: ModelId::for_file(&remote.file)?,
@@ -74,6 +94,7 @@ impl Plan {
             files: files.into_iter().map(|file| (file.clone(), hub.file_url(&remote, &file.path))).collect(),
             source: Source::HuggingFace { remote },
             context: None,
+            sampling,
             flags: Vec::new(),
         })
     }
@@ -154,10 +175,10 @@ impl Models {
         }
     }
 
-    /// Sets the context a model starts with, as fits this machine.
-    pub async fn set_context(&self, id: &ModelId, context: u32) -> Result<Installed, LlmError> {
-        let mut model = self.get(id).await.ok_or_else(|| LlmError::NotOnHub(id.to_string()))?;
-        model.context = context;
+    /// Changes how a model is run.
+    pub async fn update(&self, id: &ModelId, change: impl FnOnce(&mut Installed)) -> Result<Installed, LlmError> {
+        let mut model = self.get(id).await.ok_or_else(|| LlmError::NotHere(id.clone()))?;
+        change(&mut model);
         let manifest = serde_json::to_vec_pretty(&model).expect("a manifest serializes");
         let path = self.model_dir(id).join(MANIFEST);
         let partial = path.with_extension("json.partial");
@@ -221,6 +242,11 @@ impl Models {
             source: plan.source,
             files: plan.files.into_iter().map(|(file, _)| file).collect(),
             size: total,
+            chosen_context: None,
+            kv_cache: KvCache::default(),
+            sampling: plan.sampling,
+            fit: None,
+            placement: None,
             flags: plan.flags,
             meta,
         };
@@ -251,6 +277,11 @@ impl Models {
             source,
             files: Vec::new(),
             size,
+            chosen_context: None,
+            kv_cache: KvCache::default(),
+            sampling: Sampling::default(),
+            fit: None,
+            placement: None,
             flags: Vec::new(),
             meta,
         };
@@ -363,14 +394,18 @@ mod tests {
 
         let bytes = model_bytes();
         let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-        let listing = serde_json::json!({"siblings": [
+        let listing = serde_json::json!({"cardData": {"base_model": "maker/tiny"}, "siblings": [
             {"rfilename": "README.md", "size": 5},
             {"rfilename": "Tiny-Q4.gguf", "size": bytes.len(), "lfs": {"sha256": sha256, "size": bytes.len()}},
         ]});
         let served = bytes.clone();
         let app = Router::new()
             .route("/api/models/owner/tiny", get(move || async move { axum::Json(listing) }))
-            .route("/owner/tiny/resolve/main/Tiny-Q4.gguf", get(move || async move { served }));
+            .route("/owner/tiny/resolve/main/Tiny-Q4.gguf", get(move || async move { served }))
+            .route(
+                "/maker/tiny/resolve/main/generation_config.json",
+                get(|| async { axum::Json(serde_json::json!({"temperature": 0.6, "top_k": 20, "top_p": 0.95})) }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let hub = Hub::new(format!("http://{}", listener.local_addr().expect("address")));
         tokio::spawn(async move { axum::serve(listener, app).await });
@@ -387,6 +422,11 @@ mod tests {
         assert_eq!(model.id.as_str(), "tiny-q4");
         assert_eq!(model.name, "Tiny Llama");
         assert_eq!(model.files[0].sha256, sha256);
+        assert_eq!(
+            model.sampling,
+            Sampling { temperature: Some(0.6), top_p: Some(0.95), top_k: Some(20), min_p: None },
+            "as the source model's makers publish it"
+        );
         assert_eq!(std::fs::read(models.weights(&model)).expect("read"), bytes);
         assert!(!dir.path().join("tiny-q4.partial").exists());
         assert_eq!(models.pull(&client, plan, &mut |_| ()).await.expect("kept"), model, "a second pull finds it there");

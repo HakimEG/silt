@@ -19,6 +19,7 @@ git clone -q --bare "$work/logs-seed" "$work/logs.git"
 export SILT_HOME="$work/me/silt"
 export SILT_VOICE_BIN="${SILT_VOICE_BIN:-/nonexistent}"
 export SILT_LLAMA_SERVER="$root/target/debug/silt-fake-llama"
+export SILT_LLAMA_FIT_PARAMS="$root/target/debug/silt-fake-fit-params"
 export CLAUDE_CONFIG_DIR="$work/me/claude"
 export HOME="$work/me/home"
 unset CODEX_HOME GEMINI_CLI_HOME COPILOT_HOME XDG_DATA_HOME XDG_CONFIG_HOME

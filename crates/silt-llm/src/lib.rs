@@ -11,6 +11,7 @@ mod names;
 mod runtime;
 mod schedule;
 mod server;
+mod settings;
 
 use std::path::PathBuf;
 
@@ -22,7 +23,8 @@ pub use installed::{DEFAULT_CONTEXT, Installed, Models, Plan, Progress, Source};
 pub use names::{ModelId, Remote, Repo, SplitPart, checked_file, local_model, local_model_in_args, split_part};
 pub use runtime::{Asset, RELEASES, Release, Runtimes, choose_asset, parse_release};
 pub use schedule::{Schedule, Step, Ticket};
-pub use server::{Launch, Server, find_server, free_port, list_devices};
+pub use server::{Launch, Server, find_server, fit_params, free_port, list_devices};
+pub use settings::{Fitted, KvCache, Placement, Sampling, find_fit_params, parse_fitted};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LlmError {
@@ -42,6 +44,8 @@ pub enum LlmError {
     Fetch(String),
     #[error("{0} didn't match its pinned size and SHA-256, so it was thrown away")]
     Corrupt(String),
+    #[error("there's no local model {0} here")]
+    NotHere(ModelId),
     #[error("a model named {0} is already here, from somewhere else")]
     Taken(ModelId),
     #[error("{0}")]

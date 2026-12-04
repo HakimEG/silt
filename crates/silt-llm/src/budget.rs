@@ -1,5 +1,7 @@
 //! How much memory this machine has for a model: what `llama-server
-//! --list-devices` reports, else the machine's memory for a CPU-only build.
+//! --list-devices` reports free, else the machine's free memory for a
+//! CPU-only build. Only a guess for when `llama-fit-params` can't say
+//! (ADR 0166).
 
 use serde::{Deserialize, Serialize};
 
@@ -47,15 +49,15 @@ pub fn parse_devices(output: &str) -> Vec<Device> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Budget {
     pub devices: Vec<Device>,
-    /// The machine's memory, which a CPU-only build uses.
+    /// The machine's free memory, which a CPU-only build uses.
     pub memory: u64,
 }
 
 impl Budget {
-    /// All devices together, as `llama-server` splits a model across them;
-    /// the machine's memory when there are none.
+    /// What all devices have free together, as `llama-server` splits a
+    /// model across them; the machine's free memory when there are none.
     pub fn room(&self) -> u64 {
-        if self.devices.is_empty() { self.memory } else { self.devices.iter().map(|device| device.total).sum() }
+        if self.devices.is_empty() { self.memory } else { self.devices.iter().map(|device| device.free).sum() }
     }
 }
 
@@ -145,7 +147,9 @@ Available devices:
             32_768,
             "on 24 GB an 18.6 GB model has room for 32k"
         );
-        assert_eq!(context_to_fit(17_000_000_000, Some(kv), Some(262_144), &gpu), 65_536, "a 17 GB one for 64k");
+        assert_eq!(context_to_fit(16_000_000_000, Some(kv), Some(262_144), &gpu), 65_536, "a 16 GB one for 64k");
+        let q8 = crate::KvCache::Q8_0.bytes(kv);
+        assert_eq!(context_to_fit(18_556_689_568, Some(q8), Some(262_144), &gpu), 65_536, "twice that with a q8_0 cache");
         assert_eq!(context_to_fit(1 << 30, Some(kv), Some(262_144), &gpu), 131_072, "never past the most Silt starts with");
         assert_eq!(context_to_fit(1 << 30, Some(kv), Some(4096), &gpu), 4096, "never past what it was trained for");
         assert_eq!(context_to_fit(30 << 30, Some(kv), Some(262_144), &gpu), 8192, "the least, when nothing fits");

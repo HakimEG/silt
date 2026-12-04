@@ -2895,7 +2895,23 @@ export type LocalModel = { id: string, name: string,
 /**
  * Where it came from: `owner/repo:file` or a file here.
  */
-source: string, size: number, context: number, fit: ModelFit, 
+source: string, size: number, 
+/**
+ * The context it runs with, as far as it's known.
+ */
+context: number, 
+/**
+ * The context the person chose; with none, llama.cpp sizes it.
+ */
+chosen_context: number | null, 
+/**
+ * Its KV cache's type: `q8_0` or `f16`.
+ */
+kv_cache: string, sampling: ModelSampling, fit: ModelFit, 
+/**
+ * Where it runs, where llama.cpp said before it loaded.
+ */
+placement: ModelPlacement | null, 
 /**
  * The file `llama-server` loads.
  */
@@ -2940,6 +2956,10 @@ parts: number, fit: ModelFit,
 context: number, };
 
 export type ModelFit = "fits" | "tight" | "too_big";
+
+export type ModelSampling = { temperature: number | null, top_p: number | null, top_k: number | null, min_p: number | null, };
+
+export type ModelPlacement = "gpu" | "gpu_and_cpu" | "cpu";
 
 export type ModelPull = { id: string, done: number, 
 /**

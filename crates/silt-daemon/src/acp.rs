@@ -3493,6 +3493,11 @@ mod tests {
             files: Vec::new(),
             size: 1,
             context: 4096,
+            chosen_context: None,
+            kv_cache: silt_llm::KvCache::default(),
+            sampling: silt_llm::Sampling::default(),
+            fit: None,
+            placement: None,
             flags: Vec::new(),
             meta: silt_llm::Meta::default(),
         };

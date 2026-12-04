@@ -1573,6 +1573,10 @@ impl Core {
                 let models = self.models.clone();
                 return answer_later(reply, Ok(async move { models.remove(&model).await }));
             }
+            Request::ModelSet { model, context, kv_cache, sampling } => {
+                let models = self.models.clone();
+                return answer_later(reply, Ok(async move { models.set(&model, context, &kv_cache, sampling.into()).await }));
+            }
             Request::ChatSettings => to_response(Ok::<_, CoreError>(crate::chats::settings(&self.data_dir))),
             Request::SetChatSettings { settings } => {
                 to_response(crate::chats::save_settings(&self.data_dir, &settings).map(|()| "chat settings saved"))

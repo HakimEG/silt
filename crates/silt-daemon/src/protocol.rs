@@ -113,6 +113,15 @@ pub enum Request {
     ModelRemove {
         model: String,
     },
+    /// Sets how a model runs, all of it at once: the context it starts with
+    /// (none lets llama.cpp size it, ADR 0166), its KV cache's type, `q8_0`
+    /// or `f16`, and its sampling. A loaded model restarts with them.
+    ModelSet {
+        model: String,
+        context: Option<u32>,
+        kv_cache: String,
+        sampling: ModelSampling,
+    },
     /// GGUF models on Hugging Face matching `query`, the most downloaded
     /// first; with an empty query, the most downloaded of all.
     ModelSearch {
@@ -2310,7 +2319,7 @@ pub struct UsageLimit {
 }
 
 /// The local models on this machine and what it can run (ADR 0092).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LocalModels {
     /// The `llama-server` models run with, if one was found.
@@ -2334,7 +2343,7 @@ pub struct ModelDevice {
     pub free: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LocalModel {
     pub id: String,
@@ -2342,8 +2351,16 @@ pub struct LocalModel {
     /// Where it came from: `owner/repo:file` or a file here.
     pub source: String,
     pub size: u64,
+    /// The context it runs with, as far as it's known.
     pub context: u32,
+    /// The context the person chose; with none, llama.cpp sizes it.
+    pub chosen_context: Option<u32>,
+    /// Its KV cache's type: `q8_0` or `f16`.
+    pub kv_cache: String,
+    pub sampling: ModelSampling,
     pub fit: ModelFit,
+    /// Where it runs, where llama.cpp said before it loaded.
+    pub placement: Option<ModelPlacement>,
     /// The file `llama-server` loads.
     pub path: PathBuf,
 }
@@ -2394,6 +2411,49 @@ pub enum ModelFit {
     /// It may load, with less context or nothing else running.
     Tight,
     TooBig,
+}
+
+/// The sampling a model starts with; what's unset is llama-server's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ModelSampling {
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u32>,
+    pub min_p: Option<f64>,
+}
+
+impl From<silt_llm::Sampling> for ModelSampling {
+    fn from(sampling: silt_llm::Sampling) -> Self {
+        Self { temperature: sampling.temperature, top_p: sampling.top_p, top_k: sampling.top_k, min_p: sampling.min_p }
+    }
+}
+
+impl From<ModelSampling> for silt_llm::Sampling {
+    fn from(sampling: ModelSampling) -> Self {
+        Self { temperature: sampling.temperature, top_p: sampling.top_p, top_k: sampling.top_k, min_p: sampling.min_p }
+    }
+}
+
+/// Where a model's weights go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ModelPlacement {
+    Gpu,
+    /// Some of it on the CPU, so it runs more slowly.
+    GpuAndCpu,
+    Cpu,
+}
+
+impl From<silt_llm::Placement> for ModelPlacement {
+    fn from(placement: silt_llm::Placement) -> Self {
+        match placement {
+            silt_llm::Placement::Gpu => Self::Gpu,
+            silt_llm::Placement::GpuAndCpu => Self::GpuAndCpu,
+            silt_llm::Placement::Cpu => Self::Cpu,
+        }
+    }
 }
 
 impl From<silt_llm::Fit> for ModelFit {
@@ -3627,6 +3687,8 @@ mod tests {
             ModelFiles::decl(&config),
             ModelQuantization::decl(&config),
             ModelFit::decl(&config),
+            ModelSampling::decl(&config),
+            ModelPlacement::decl(&config),
             ModelPull::decl(&config),
             ModelFailure::decl(&config),
             silt_update::UpdateView::decl(&config),

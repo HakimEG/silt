@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use exn::{Exn, ResultExt};
-use silt_daemon::protocol::{FoundModel, LocalModels, ModelFiles, ModelFit, Request};
+use silt_daemon::protocol::{FoundModel, LocalModel, LocalModels, ModelFiles, ModelFit, ModelPlacement, ModelSampling, Request};
 
 use crate::CliError;
 use crate::commands::{call, ensure_daemon, fail};
@@ -23,6 +23,28 @@ pub enum ModelCommand {
     Pull { model: String },
     /// Remove a model; a GGUF file of your own stays where it is
     Rm { model: String },
+    /// Set how a model runs; what isn't given stays as it is, and a loaded model restarts with it
+    Set {
+        model: String,
+        /// Tokens of context to start it with, or `auto` for llama.cpp to size it to the memory free when it loads
+        #[arg(long)]
+        context: Option<String>,
+        /// The KV cache's type: `q8_0`, the default, takes about half the memory of `f16`
+        #[arg(long)]
+        kv_cache: Option<String>,
+        /// Sampling temperature, or `default` for llama-server's own
+        #[arg(long)]
+        temperature: Option<String>,
+        /// Top-p sampling, or `default`
+        #[arg(long)]
+        top_p: Option<String>,
+        /// Top-k sampling, or `default`
+        #[arg(long)]
+        top_k: Option<String>,
+        /// Min-p sampling, or `default`
+        #[arg(long)]
+        min_p: Option<String>,
+    },
     /// Download llama.cpp's latest build of llama-server for this machine
     Runtime,
 }
@@ -61,7 +83,47 @@ pub fn run(command: ModelCommand) -> Result<(), Exn<CliError>> {
             println!("{said}");
             Ok(())
         }
+        ModelCommand::Set { model, context, kv_cache, temperature, top_p, top_k, min_p } => {
+            let view: LocalModels = call(&Request::Models)?;
+            let Some(here) = view.models.iter().find(|here| here.id == model) else {
+                return Err(fail(format!("there's no local model {model} here")));
+            };
+            let mut sampling = here.sampling;
+            change(&mut sampling.temperature, temperature.as_deref(), "--temperature")?;
+            change(&mut sampling.top_p, top_p.as_deref(), "--top-p")?;
+            change(&mut sampling.top_k, top_k.as_deref(), "--top-k")?;
+            change(&mut sampling.min_p, min_p.as_deref(), "--min-p")?;
+            let mut chosen = here.chosen_context;
+            match context.as_deref() {
+                None => {}
+                Some("auto") => chosen = None,
+                Some(tokens) => {
+                    chosen = Some(tokens.parse().map_err(|_| fail(format!("--context takes tokens or `auto`, not {tokens}")))?);
+                }
+            }
+            let request = Request::ModelSet {
+                model,
+                context: chosen,
+                kv_cache: kv_cache.unwrap_or_else(|| here.kv_cache.clone()),
+                sampling,
+            };
+            let said: String = call(&request)?;
+            println!("{said}");
+            Ok(())
+        }
     }
+}
+
+/// Sets `value` from `given`, if given: `default` unsets it.
+fn change<T: std::str::FromStr>(value: &mut Option<T>, given: Option<&str>, flag: &str) -> Result<(), Exn<CliError>> {
+    match given {
+        None => {}
+        Some("default") => *value = None,
+        Some(given) => {
+            *value = Some(given.parse().map_err(|_| fail(format!("{flag} takes a number or `default`, not {given}")))?)
+        }
+    }
+    Ok(())
 }
 
 fn pull(model: &str) -> Result<(), Exn<CliError>> {
@@ -132,6 +194,7 @@ fn list(view: &LocalModels) {
         for model in &view.models {
             println!("  {}  {}, {}, {} context, {}", model.id, model.name, size(model.size), model.context, fit(model.fit));
             println!("      from {}", model.source);
+            println!("      {}", how_it_runs(model));
         }
     }
     if let Some(pull) = &view.pull {
@@ -168,6 +231,35 @@ fn files(model: &ModelFiles) {
     }
 }
 
+/// Where a model runs, and with what.
+fn how_it_runs(model: &LocalModel) -> String {
+    let mut said = Vec::new();
+    match model.placement {
+        Some(ModelPlacement::Gpu) => said.push("on the GPU".to_owned()),
+        Some(ModelPlacement::GpuAndCpu) => said.push("partly on the CPU, so more slowly".to_owned()),
+        Some(ModelPlacement::Cpu) => said.push("on the CPU".to_owned()),
+        None => {}
+    }
+    said.push(match model.chosen_context {
+        Some(_) => "context chosen".to_owned(),
+        None => "context sized by llama.cpp".to_owned(),
+    });
+    said.push(format!("{} KV cache", model.kv_cache));
+    let sampling = sampling_text(&model.sampling);
+    said.push(if sampling.is_empty() { "llama-server's sampling".to_owned() } else { sampling });
+    said.join(", ")
+}
+
+fn sampling_text(sampling: &ModelSampling) -> String {
+    let named = [
+        ("temperature", sampling.temperature.map(|value| value.to_string())),
+        ("top-p", sampling.top_p.map(|value| value.to_string())),
+        ("top-k", sampling.top_k.map(|value| value.to_string())),
+        ("min-p", sampling.min_p.map(|value| value.to_string())),
+    ];
+    named.into_iter().filter_map(|(name, value)| Some(format!("{name} {}", value?))).collect::<Vec<_>>().join(" ")
+}
+
 fn fit(fit: ModelFit) -> &'static str {
     match fit {
         ModelFit::Fits => "fits",
@@ -184,6 +276,16 @@ fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampling_reads_as_its_flags() {
+        let sampling = ModelSampling { temperature: Some(0.6), top_k: Some(20), ..ModelSampling::default() };
+        assert_eq!(sampling_text(&sampling), "temperature 0.6 top-k 20");
+        let mut value = Some(1.0);
+        change(&mut value, Some("default"), "--x").expect("unset");
+        assert_eq!(value, None);
+        assert!(change(&mut value, Some("hot"), "--x").is_err());
+    }
 
     #[test]
     fn sizes_read_in_gigabytes_or_megabytes() {

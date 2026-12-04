@@ -196,6 +196,7 @@ The first resume or fork of such a thread imports the commit's tree before check
 | `SILT_LAN_ADDRESSES` | The private addresses phones reach the machine at, comma-separated, in place of its interfaces', for tests and fixtures |
 | `SILT_VOICE_BIN` | The speech helper; else `silt-voice` beside `silt`, else on the `PATH` |
 | `SILT_LLAMA_SERVER` | llama.cpp's `llama-server` for local models; else the `PATH`'s |
+| `SILT_LLAMA_FIT_PARAMS` | llama.cpp's `llama-fit-params`, which says how a model fits before it loads; else the one beside `llama-server` |
 | `SILT_HUGGINGFACE_URL` | Where models are found and fetched, in place of Hugging Face, for tests |
 | `SILT_LLAMA_RELEASES_URL` | Where llama.cpp's latest release is read, in place of GitHub's API, for tests |
 | `SILT_DAEMONLESS_CAPTURE=1` | Capture in the hook's own process even when a daemon runs |

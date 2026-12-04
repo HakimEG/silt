@@ -464,6 +464,18 @@ Remove a model; a GGUF file of your own stays where it is
 
 - `<MODEL>`
 
+### `silt model set`
+
+Set how a model runs; what isn't given stays as it is, and a loaded model restarts with it
+
+- `<MODEL>`
+- `--context <CONTEXT>`: Tokens of context to start it with, or `auto` for llama.cpp to size it to the memory free when it loads
+- `--kv-cache <KV_CACHE>`: The KV cache's type: `q8_0`, the default, takes about half the memory of `f16`
+- `--temperature <TEMPERATURE>`: Sampling temperature, or `default` for llama-server's own
+- `--top-p <TOP_P>`: Top-p sampling, or `default`
+- `--top-k <TOP_K>`: Top-k sampling, or `default`
+- `--min-p <MIN_P>`: Min-p sampling, or `default`
+
 ### `silt model runtime`
 
 Download llama.cpp's latest build of llama-server for this machine

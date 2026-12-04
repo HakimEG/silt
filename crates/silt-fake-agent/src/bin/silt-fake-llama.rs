@@ -5,7 +5,8 @@
 //! - `FAKE_MODEL_LOAD_MS` takes that long to load, answering 503 meanwhile;
 //! - `FAKE_MODEL_FAILS` fails to load;
 //! - `FAKE_MODEL_LOG` names a file each request is appended to, as a JSON
-//!   line with the model's file name, the path and the body;
+//!   line with the model's file name, the path and the body, after a line
+//!   with the path `start` and the server's arguments;
 //! - `FAKE_DEVICES` replaces what `--list-devices` prints;
 //! - `FAKE_MODEL_TOOLS_FILE` names a file that, while it holds a JSON list of
 //!   `{"name", "arguments"}`, makes a chat completion offered tools call
@@ -16,7 +17,8 @@
 //!   `reasoning_content`.
 //!
 //! A request's tokens are its bytes over four, and one past the context
-//! (`-c`, else 4096) is refused as llama-server refuses it.
+//! (`-c`, else 16384, what `silt-fake-fit-params` says `--fit` gives) is
+//! refused as llama-server refuses it.
 
 use std::convert::Infallible;
 use std::env;
@@ -76,10 +78,15 @@ async fn main() -> ExitCode {
             .map(|key| key.trim().to_owned())
             .unwrap_or_default(),
         model: Path::new(&model).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-        context: flag(&args, "-c").and_then(|context| context.parse().ok()).unwrap_or(4096),
+        context: flag(&args, "-c").and_then(|context| context.parse().ok()).unwrap_or(16_384),
         ready: AtomicBool::new(false),
         steps: AtomicU64::new(0),
     });
+    if let Some(log) = env::var_os("FAKE_MODEL_LOG")
+        && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log)
+    {
+        let _ = writeln!(file, "{}", json!({"model": served.model, "path": "start", "args": args}));
+    }
     let load = env::var("FAKE_MODEL_LOAD_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(0);
     let loading = served.clone();
     tokio::spawn(async move {

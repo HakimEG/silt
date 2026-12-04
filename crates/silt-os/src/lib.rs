@@ -354,16 +354,23 @@ pub fn data_dir() -> PathBuf {
     home.join(".local").join("share").join("silt")
 }
 
-/// The machine's memory in bytes, which a CPU-only model runs in.
 /// This machine's name on its network, as the OS gives it.
 pub fn host_name() -> Option<String> {
     sysinfo::System::host_name().ok().map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
 }
 
+/// The machine's memory in bytes, which a CPU-only model runs in.
 pub fn total_memory() -> io::Result<u64> {
     let mut system = sysinfo::System::new().map_err(io::Error::other)?;
     system.refresh_memory();
     Ok(system.total_memory())
+}
+
+/// The memory a program could have now without anything swapped out.
+pub fn free_memory() -> io::Result<u64> {
+    let mut system = sysinfo::System::new().map_err(io::Error::other)?;
+    system.refresh_memory();
+    Ok(system.available_memory())
 }
 
 /// Whether this process runs as the superuser.

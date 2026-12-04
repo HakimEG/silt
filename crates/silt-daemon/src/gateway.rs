@@ -257,15 +257,21 @@ impl Gateway {
         let program = crate::models::server_in(&self.runtimes)
             .ok_or("there's no llama-server here; download llama.cpp in Settings › Local models or with `silt model runtime`")?;
         let installed = self.models.get(model).await.ok_or_else(|| format!("there's no model {model} here"))?;
-        let launch = Launch {
-            weights: self.models.weights(&installed),
-            context: installed.context,
-            flags: installed.flags.clone(),
-            port: silt_llm::free_port().map_err(|error| error.to_string())?,
-            key: uuid::Uuid::new_v4().simple().to_string(),
-            key_file: self.models.dir().join(".server-key"),
-        };
-        Server::start(&program, &launch, LOADING).await.map_err(|error| error.to_string())
+        let launch = Launch::of(
+            self.models.weights(&installed),
+            &installed,
+            silt_llm::free_port().map_err(|error| error.to_string())?,
+            uuid::Uuid::new_v4().simple().to_string(),
+            self.models.dir().join(".server-key"),
+        );
+        let server = Server::start(&program, &launch, LOADING).await.map_err(|error| error.to_string())?;
+        // `--fit` sized the context to what was free; agents and the next run's settings go by that.
+        if let Some(context) = server.context().await.filter(|context| *context != installed.context)
+            && let Err(error) = self.models.update(model, |model| model.context = context).await
+        {
+            tracing::warn!("couldn't keep {model}'s context: {error}");
+        }
+        Ok(server)
     }
 }
 

@@ -128,7 +128,7 @@ fn claude_code_runs_on_a_local_model_through_the_gateway() {
     assert_eq!(env["ANTHROPIC_MODEL"], "local:tiny");
     assert_eq!(env["ANTHROPIC_SMALL_FAST_MODEL"], "local:tiny");
     assert_eq!(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1");
-    assert_eq!(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "32768", "it compacts for the local model's context");
+    assert_eq!(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "16384", "it compacts for the context llama.cpp gives the model");
     assert_eq!(env["CLAUDE_CODE_ATTRIBUTION_HEADER"], "0", "no line that differs each request, so the prompt cache hits");
     let settings = args.iter().skip_while(|arg| **arg != "--settings").nth(1).expect("its settings");
     let settings: Value = serde_json::from_str(settings).expect("JSON");
@@ -416,4 +416,94 @@ fn an_erasure_a_stop_interrupted_is_finished_at_the_next_start() {
     laptop.silt(&["model", "list"]);
     assert!(eventually(|| !marker.exists()), "the erasure was finished");
     assert_eq!(laptop.web("GET", "/api/threads", None).as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn a_long_tool_loop_on_a_small_context_makes_room_and_finishes() {
+    let root = common::temp_root("silt-local-long");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    let model = root.path().join("Tiny.gguf");
+    fs::write(&model, gguf("Tiny")).expect("write");
+    laptop.silt(&["model", "pull", &model.to_string_lossy()]);
+    let set = laptop.stdout(&["model", "set", "tiny", "--context", "8192"]);
+    assert!(set.contains("8192 tokens of context"), "{set}");
+    let log: String = (0..400).map(|line| format!("{line:04} the build step finished\n")).collect();
+    fs::write(laptop.repo.join("build.log"), log).expect("write");
+    common::git(&laptop.repo, &["add", "build.log"]);
+    common::git(&laptop.repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "the log"]);
+    let script = json!({"repeat": 12, "calls": [{"name": "read_file", "arguments": {"path": "build.log"}}]});
+    fs::write(laptop.agents.join("logs/model-tools.json"), script.to_string()).expect("the script");
+
+    let start = json!({"clone": laptop.repo, "agent": "local", "prompt": "Read the log over and over"});
+    let thread = laptop.web("POST", "/api/agents/start", Some(start)).as_str().expect("the new thread").to_owned();
+    assert!(
+        said_like(&laptop, &thread, "Done: "),
+        "the turn finished: {}\n{}",
+        laptop.web("GET", &format!("/api/threads/{thread}/history"), None),
+        laptop.daemon_log()
+    );
+    let history = laptop.web("GET", &format!("/api/threads/{thread}/history"), None).to_string();
+    assert!(!history.contains("The local model failed"), "{history}");
+
+    let log = laptop.agents.join("logs/model-requests.jsonl");
+    let sent = requests(&log);
+    let started = fs::read_to_string(&log).expect("the log");
+    assert!(started.contains(r#""-c","8192""#), "the chosen context is passed: {started}");
+    let streamed: Vec<&Value> = sent.iter().filter(|request| request["body"]["stream"] == true).collect();
+    assert!(streamed.len() >= 13, "every step was asked for: {}", streamed.len());
+    assert!(started.contains("bytes cut here to save context"), "old results were cut short");
+    assert!(sent.iter().any(|request| request["body"]["stream"] != true), "and then summarized");
+    let carried = streamed.iter().any(|request| {
+        request["body"]["messages"].as_array().is_some_and(|messages| {
+            messages
+                .iter()
+                .any(|message| message["tool_calls"].is_array() && message["reasoning_content"] == "I'll call read_file.")
+        })
+    });
+    assert!(carried, "a call's reasoning goes back with it");
+}
+
+#[test]
+fn llama_cpp_places_a_model_and_its_settings_are_kept() {
+    let root = common::temp_root("silt-local-fit");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    let model = root.path().join("Tiny.gguf");
+    fs::write(&model, gguf("Tiny")).expect("write");
+    let told = laptop.agents.join("logs/fit-params.json");
+    fs::write(&told, json!({"overrides": r"blk\.1\.ffn_(up|down|gate)_(ch|)exps=CPU"}).to_string()).expect("write");
+    laptop.silt(&["model", "pull", &model.to_string_lossy()]);
+    let listed = laptop.stdout(&["model", "list"]);
+    assert!(listed.contains("16384 context"), "the context llama-fit-params chose: {listed}");
+    assert!(listed.contains("partly on the CPU"), "{listed}");
+    assert!(listed.contains("context sized by llama.cpp, q8_0 KV cache"), "{listed}");
+    let view = laptop.web("GET", "/api/models", None);
+    assert_eq!(view["models"][0]["placement"], "gpu_and_cpu", "{view}");
+
+    laptop.silt(&["model", "set", "tiny", "--kv-cache", "f16", "--temperature", "0.6", "--top-k", "20"]);
+    let listed = laptop.stdout(&["model", "list"]);
+    assert!(listed.contains("f16 KV cache, temperature 0.6 top-k 20"), "{listed}");
+    let refused = laptop.run(&["model", "set", "tiny", "--kv-cache", "q4"]);
+    assert!(!refused.status.success());
+
+    let started = laptop.web("POST", "/api/agents/start", Some(json!({"agent": "local", "chat": true, "prompt": "Hi"})));
+    let thread = started.as_str().expect("the new chat").to_owned();
+    assert!(said(&laptop, &thread, "Heard: Hi"));
+    let log = fs::read_to_string(laptop.agents.join("logs/model-requests.jsonl")).expect("the log");
+    let start: Value = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["path"] == "start")
+        .expect("a start");
+    let args: Vec<&str> = start["args"].as_array().expect("args").iter().filter_map(Value::as_str).collect();
+    let args = args.join(" ");
+    assert!(args.contains("--temp 0.6") && args.contains("--top-k 20"), "{args}");
+    assert!(!args.contains("-ngl") && !args.contains("-c ") && !args.contains("cache-type"), "--fit decides: {args}");
+
+    fs::write(&told, json!({"fails": true}).to_string()).expect("write");
+    laptop.silt(&["model", "set", "tiny", "--kv-cache", "q8_0"]);
+    assert!(laptop.stdout(&["model", "list"]).contains("too big here"));
 }

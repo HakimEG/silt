@@ -6,7 +6,10 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use silt_llm::{Budget, Device, Hub, Installed, LlmError, ModelId, Models, Plan, Remote, Repo, Runtimes, Source};
+use silt_llm::{
+    Budget, Device, Fit, Hub, Installed, KvCache, Launch, LlmError, ModelId, Models, Plan, Remote, Repo, Runtimes, Sampling,
+    Source,
+};
 
 use crate::core::CoreError;
 use crate::protocol::{FoundModel, LocalModel, LocalModels, ModelFiles, ModelFit, ModelPull, ModelQuantization};
@@ -113,7 +116,7 @@ impl LocalModelsHere {
     }
 
     async fn budget(&self, server: Option<&Path>) -> Budget {
-        let memory = silt_os::total_memory().unwrap_or(0);
+        let memory = silt_os::free_memory().unwrap_or(0);
         let Some(server) = server else {
             return Budget { devices: Vec::new(), memory };
         };
@@ -150,10 +153,11 @@ impl LocalModelsHere {
                 source: source_text(model),
                 size: model.size,
                 context: model.context,
-                fit: ModelFit::from(silt_llm::fit(
-                    silt_llm::need(model.size, model.meta.kv_bytes_per_token(), model.context),
-                    &budget,
-                )),
+                chosen_context: model.chosen_context,
+                kv_cache: model.kv_cache.as_str().to_owned(),
+                sampling: model.sampling.into(),
+                fit: ModelFit::from(model.fit.unwrap_or_else(|| estimated_fit(model, &budget))),
+                placement: model.placement.map(Into::into),
                 path: self.models.weights(model),
             })
             .collect();
@@ -269,15 +273,71 @@ impl LocalModelsHere {
         self.sized(model).await
     }
 
-    /// Gives a model the most context that fits this machine, now that its
-    /// header says how large its KV cache is.
+    /// Asks llama.cpp's `llama-fit-params` how a model fits here, where it
+    /// runs and the context it gets, as `--fit` will place it when it loads
+    /// (ADR 0166). Without one, or when it fails, Silt's own estimate says.
     async fn sized(&self, model: Installed) -> Result<Installed, LlmError> {
-        let budget = self.budget(self.server().as_deref()).await;
-        let context = silt_llm::context_to_fit(model.size, model.meta.kv_bytes_per_token(), model.meta.context_length, &budget);
-        if context == model.context {
+        let server = self.server();
+        let program = server
+            .as_deref()
+            .and_then(|server| silt_llm::find_fit_params(env::var_os("SILT_LLAMA_FIT_PARAMS"), server, Path::is_file));
+        let launch = Launch::of(self.models.weights(&model), &model, 0, String::new(), PathBuf::new());
+        let fitted = match &program {
+            Some(program) => silt_llm::fit_params(program, &launch).await.inspect_err(|error| tracing::warn!("{error}")).ok(),
+            None => None,
+        };
+        let (context, fit, placement) = match fitted {
+            Some(Some(fitted)) => {
+                let fit = if fitted.context < LEAST_CONTEXT { Fit::Tight } else { Fit::Fits };
+                (fitted.context, Some(fit), Some(fitted.placement(model.meta.block_count)))
+            }
+            Some(None) => (model.chosen_context.unwrap_or(model.context), Some(Fit::TooBig), None),
+            None => {
+                let budget = self.budget(server.as_deref()).await;
+                let context = model.chosen_context.unwrap_or_else(|| {
+                    silt_llm::context_to_fit(model.size, kv_bytes(&model), model.meta.context_length, &budget)
+                });
+                (context, None, None)
+            }
+        };
+        if (context, fit, placement) == (model.context, model.fit, model.placement) {
             return Ok(model);
         }
-        self.models.set_context(&model.id, context).await
+        self.models
+            .update(&model.id, |model| {
+                model.context = context;
+                model.fit = fit;
+                model.placement = placement;
+            })
+            .await
+    }
+
+    /// Sets how a model runs, and how it then fits; a loaded model stops,
+    /// to start again with them.
+    pub(crate) async fn set(
+        &self,
+        id: &str,
+        context: Option<u32>,
+        kv_cache: &str,
+        sampling: Sampling,
+    ) -> Result<String, CoreError> {
+        let id = ModelId::new(id)?;
+        let kv_cache = KvCache::parse(kv_cache)
+            .ok_or_else(|| CoreError::Invalid(format!("{kv_cache:?} isn't a KV cache type: use q8_0 or f16")))?;
+        if context.is_some_and(|context| context < 512) {
+            return Err(CoreError::Invalid("a context under 512 tokens is too small for anything".to_owned()));
+        }
+        let model = self
+            .models
+            .update(&id, |model| {
+                model.chosen_context = context;
+                model.kv_cache = kv_cache;
+                model.sampling = sampling;
+            })
+            .await?;
+        let model = self.sized(model).await?;
+        self.unload().await;
+        Ok(format!("{id} will run with {} tokens of context and an {} KV cache", model.context, kv_cache.as_str()))
     }
 
     /// Starts fetching llama.cpp's latest build for this machine.
@@ -372,6 +432,19 @@ impl LocalModelsHere {
             ))
         })
     }
+}
+
+/// The context below which a model fits only tightly.
+const LEAST_CONTEXT: u32 = 8192;
+
+/// A model's KV cache's bytes per token, in the type it runs with.
+fn kv_bytes(model: &Installed) -> Option<u64> {
+    model.meta.kv_bytes_per_token().map(|bytes| model.kv_cache.bytes(bytes))
+}
+
+/// How a model fits by Silt's own estimate, for when llama.cpp hasn't said.
+fn estimated_fit(model: &Installed, budget: &Budget) -> Fit {
+    silt_llm::fit(silt_llm::need(model.size, kv_bytes(model), model.context), budget)
 }
 
 fn source_text(model: &Installed) -> String {

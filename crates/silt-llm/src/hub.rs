@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{LlmError, Remote, Repo, checked_file, split_part};
+use crate::{LlmError, Remote, Repo, Sampling, checked_file, split_part};
 
 /// A file of a model, pinned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,9 @@ pub struct Model {
     pub architecture: Option<String>,
     /// The most context the model was trained for.
     pub context_length: Option<u64>,
+    /// The model this one was made from, as its card says: for a GGUF
+    /// repository, the model it quantizes.
+    pub base_model: Option<Repo>,
     /// Smallest first.
     pub quantizations: Vec<Quantization>,
 }
@@ -143,9 +146,16 @@ pub fn parse_model(repo: Repo, answer: &Value) -> Result<Model, LlmError> {
     Ok(Model {
         architecture: gguf["architecture"].as_str().map(str::to_owned),
         context_length: gguf["context_length"].as_u64(),
+        base_model: base_model(&answer["cardData"]["base_model"]),
         quantizations: quantizations(&siblings),
         repo,
     })
+}
+
+/// A card's `base_model`: a repository, or a list whose first is the one.
+fn base_model(named: &Value) -> Option<Repo> {
+    let first = named.as_str().or_else(|| named.as_array()?.first()?.as_str())?;
+    Repo::new(first).ok()
 }
 
 /// Reads a search's answer (`/api/models?…`), skipping what isn't a
@@ -228,6 +238,22 @@ impl Hub {
         parse_model(repo.clone(), &answer)
     }
 
+    /// The sampling `model`'s makers publish in their own repository's
+    /// `generation_config.json`, else in this one's; none where neither has
+    /// one Silt can read.
+    pub async fn sampling(&self, client: &reqwest::Client, model: &Model) -> Sampling {
+        for repo in model.base_model.iter().chain([&model.repo]) {
+            let url = format!("{}/{repo}/resolve/main/generation_config.json", self.base);
+            if let Ok(config) = self.get(client, &url, &[]).await {
+                let sampling = Sampling::from_generation_config(&config);
+                if !sampling.is_empty() {
+                    return sampling;
+                }
+            }
+        }
+        Sampling::default()
+    }
+
     /// The pinned files `remote` needs.
     pub async fn files(&self, client: &reqwest::Client, remote: &Remote) -> Result<Vec<PinnedFile>, LlmError> {
         let model = self.model(client, &remote.repo).await?;
@@ -255,6 +281,7 @@ mod tests {
     fn answer() -> Value {
         json!({
             "id": "unsloth/Big-GGUF",
+            "cardData": {"base_model": ["Qwen/Big"], "tags": ["unsloth"]},
             "gguf": {"architecture": "qwen35moe", "context_length": 262_144, "total": 122_111_526_912_u64},
             "siblings": [
                 file(".gitattributes", 9487, None),
@@ -277,6 +304,7 @@ mod tests {
         let model = parse_model(Repo::new("unsloth/Big-GGUF").expect("repo"), &answer()).expect("parses");
         assert_eq!(model.architecture.as_deref(), Some("qwen35moe"));
         assert_eq!(model.context_length, Some(262_144));
+        assert_eq!(model.base_model.as_ref().map(Repo::as_str), Some("Qwen/Big"));
         let shown: Vec<(&str, &str, u64)> = model
             .quantizations
             .iter()

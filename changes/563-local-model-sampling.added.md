@@ -1,0 +1,1 @@
+- Local models run with the sampling their makers publish: at download, Silt reads temperature, top-p, top-k and min-p from the source model's `generation_config.json` on Hugging Face, and passes them to `llama-server`, where a request's own values still win. `silt model set` changes them ([Local models](docs/guide/local-models.md)).

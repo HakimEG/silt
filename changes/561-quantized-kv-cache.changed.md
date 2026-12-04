@@ -1,0 +1,1 @@
+- Local models run with a q8_0 KV cache, about half f16's memory, so they get more context. `silt model set <model> --kv-cache f16` turns it off for one ([Local models](docs/guide/local-models.md)).

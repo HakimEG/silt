@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::{Device, LlmError, parse_devices};
+use crate::{Device, Fitted, Installed, KvCache, LlmError, Sampling, parse_devices, parse_fitted};
 
 /// Lines of the server's output kept, to say why it failed.
 const KEPT_LINES: usize = 20;
@@ -28,11 +28,19 @@ pub fn find_server(chosen: Option<OsString>, path: Option<&OsStr>, is_file: impl
     std::env::split_paths(path?).map(|dir| dir.join(&name)).find(|candidate| is_file(candidate))
 }
 
+/// The least context `--fit` may shrink a model's to: less is too little
+/// for an agent's system prompt and tools.
+const LEAST_FITTED_CONTEXT: u32 = 8192;
+
 /// What a start passes `llama-server`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Launch {
     pub weights: PathBuf,
-    pub context: u32,
+    /// The context the person chose; else llama.cpp's `--fit` sizes it to
+    /// the memory free when it loads (ADR 0166).
+    pub context: Option<u32>,
+    pub kv_cache: KvCache,
+    pub sampling: Sampling,
     pub flags: Vec<String>,
     pub port: u16,
     pub key: String,
@@ -42,17 +50,64 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn args(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec!["-m".into(), self.weights.clone().into()];
-        for arg in ["--jinja", "-ngl", "999", "--host", "127.0.0.1"] {
-            args.push(arg.into());
+    /// `model`'s start, from `weights`, on `port` with `key`.
+    pub fn of(weights: PathBuf, model: &Installed, port: u16, key: String, key_file: PathBuf) -> Self {
+        Self {
+            weights,
+            context: model.chosen_context,
+            kv_cache: model.kv_cache,
+            sampling: model.sampling,
+            flags: model.flags.clone(),
+            port,
+            key,
+            key_file,
         }
-        args.extend(["-c".into(), self.context.to_string().into()]);
+    }
+
+    /// What decides how the model fits: `llama-fit-params` takes these too.
+    /// No `-ngl`, which would turn `--fit` off.
+    pub fn fitting_args(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec!["-m".into(), self.weights.clone().into()];
+        if let Some(context) = self.context {
+            args.extend(["-c".into(), context.to_string().into()]);
+        }
+        args.extend(["--fit-ctx".into(), LEAST_FITTED_CONTEXT.to_string().into()]);
+        args.extend(self.kv_cache.args().into_iter().map(OsString::from));
+        args
+    }
+
+    pub fn args(&self) -> Vec<OsString> {
+        let mut args = self.fitting_args();
+        args.extend(["--jinja", "--host", "127.0.0.1"].map(OsString::from));
         args.extend(["--port".into(), self.port.to_string().into()]);
         args.extend(["--api-key-file".into(), self.key_file.clone().into()]);
+        args.extend(self.sampling.args().into_iter().map(OsString::from));
         args.extend(self.flags.iter().map(OsString::from));
         args
     }
+}
+
+/// How `program`, llama.cpp's `llama-fit-params`, would place the model
+/// `launch` starts: `None` when it says the model doesn't fit at all.
+pub async fn fit_params(program: &Path, launch: &Launch) -> Result<Option<Fitted>, LlmError> {
+    let mut command = Command::new(program);
+    command.args(launch.fitting_args()).stdin(Stdio::null()).kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(120), command.output())
+        .await
+        .map_err(|_| LlmError::Start("llama-fit-params didn't answer".to_owned()))?
+        .map_err(|error| LlmError::Start(format!("could not run {}: {error}", program.display())))?;
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let logged = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() {
+        return parse_fitted(&printed)
+            .map(Some)
+            .ok_or_else(|| LlmError::Start(format!("llama-fit-params printed what Silt can't read: {printed}")));
+    }
+    if logged.contains("failed to fit") {
+        return Ok(None);
+    }
+    let last = logged.lines().last().unwrap_or_default();
+    Err(LlmError::Start(format!("llama-fit-params failed ({}): {last}", output.status)))
 }
 
 /// A free port on loopback, for the server to take.
@@ -87,8 +142,6 @@ impl Server {
     pub async fn start(program: &Path, launch: &Launch, within: Duration) -> Result<Self, LlmError> {
         silt_os::write_private(&launch.key_file, launch.key.as_bytes())
             .map_err(|error| LlmError::Start(format!("could not keep the server's key: {error}")))?;
-        silt_os::write_private(&launch.key_file, launch.key.as_bytes())
-            .map_err(|error| LlmError::Start(format!("could not keep the server's key: {error}")))?;
         let mut command = Command::new(program);
         command.args(launch.args()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         silt_os::own_group(&mut command);
@@ -118,6 +171,22 @@ impl Server {
 
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// The context the server loaded the model with, as `/props` says.
+    pub async fn context(&self) -> Option<u32> {
+        let client = reqwest::Client::builder().no_proxy().build().ok()?;
+        let props: serde_json::Value = client
+            .get(format!("{}/props", self.url()))
+            .bearer_auth(&self.key)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        props["default_generation_settings"]["n_ctx"].as_u64().and_then(|context| u32::try_from(context).ok())
     }
 
     /// Whether it has stopped by itself.
@@ -171,18 +240,28 @@ mod tests {
 
     #[test]
     fn a_launch_binds_loopback_with_its_key() {
-        let launch = Launch {
+        let mut launch = Launch {
             weights: "/m/model.gguf".into(),
-            context: 32_768,
-            flags: vec!["--cache-type-k".into(), "q8_0".into()],
+            context: None,
+            kv_cache: KvCache::Q8_0,
+            sampling: Sampling { temperature: Some(0.6), top_k: Some(20), ..Sampling::default() },
+            flags: vec!["--no-mmap".into()],
             port: 18431,
             key: "k".into(),
             key_file: "/run/key".into(),
         };
-        let args: Vec<String> = launch.args().into_iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let args = |launch: &Launch| launch.args().into_iter().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
         assert_eq!(
-            args.join(" "),
-            "-m /m/model.gguf --jinja -ngl 999 --host 127.0.0.1 -c 32768 --port 18431 --api-key-file /run/key --cache-type-k q8_0"
+            args(&launch).join(" "),
+            "-m /m/model.gguf --fit-ctx 8192 --cache-type-k q8_0 --cache-type-v q8_0 --jinja --host 127.0.0.1 --port 18431 \
+             --api-key-file /run/key --temp 0.6 --top-k 20 --no-mmap",
+            "--fit places it and sizes its context"
+        );
+        launch.context = Some(16_384);
+        launch.kv_cache = KvCache::F16;
+        assert!(
+            args(&launch).join(" ").starts_with("-m /m/model.gguf -c 16384 --fit-ctx 8192 --jinja"),
+            "a chosen context is kept"
         );
     }
 }
