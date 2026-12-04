@@ -1,0 +1,309 @@
+[
+  {
+    "description": "Use the computer: run a batch of actions in order, in screenshot pixels, and get a screenshot taken after them. The first call may contain only a screenshot action.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "button": {
+                    "enum": [
+                      "left",
+                      "right",
+                      "wheel",
+                      "back",
+                      "forward"
+                    ],
+                    "type": "string"
+                  },
+                  "keys": {
+                    "description": "Modifier keys held during the action, such as [\"SHIFT\"].",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "type": {
+                    "const": "click"
+                  },
+                  "x": {
+                    "type": "integer"
+                  },
+                  "y": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "type",
+                  "button",
+                  "x",
+                  "y"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "keys": {
+                    "description": "Modifier keys held during the action, such as [\"SHIFT\"].",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "type": {
+                    "const": "double_click"
+                  },
+                  "x": {
+                    "type": "integer"
+                  },
+                  "y": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "type",
+                  "x",
+                  "y"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "keys": {
+                    "description": "Modifier keys held during the action, such as [\"SHIFT\"].",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "path": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "x": {
+                          "type": "integer"
+                        },
+                        "y": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "type": "object"
+                    },
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "type": {
+                    "const": "drag"
+                  }
+                },
+                "required": [
+                  "type",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "keys": {
+                    "description": "Modifier keys held during the action, such as [\"SHIFT\"].",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "type": {
+                    "const": "move"
+                  },
+                  "x": {
+                    "type": "integer"
+                  },
+                  "y": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "type",
+                  "x",
+                  "y"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "keys": {
+                    "description": "Modifier keys held during the action, such as [\"SHIFT\"].",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "scroll_x": {
+                    "description": "Pixels to scroll right; negative scrolls left.",
+                    "type": "integer"
+                  },
+                  "scroll_y": {
+                    "description": "Pixels to scroll down; negative scrolls up.",
+                    "type": "integer"
+                  },
+                  "type": {
+                    "const": "scroll"
+                  },
+                  "x": {
+                    "type": "integer"
+                  },
+                  "y": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "type",
+                  "x",
+                  "y",
+                  "scroll_x",
+                  "scroll_y"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "keys": {
+                    "description": "Keys pressed together, such as [\"CTRL\", \"S\"].",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "type": {
+                    "const": "keypress"
+                  }
+                },
+                "required": [
+                  "type",
+                  "keys"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "type"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "type": {
+                    "const": "wait"
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "type": {
+                    "const": "screenshot"
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "actions"
+      ],
+      "type": "object"
+    },
+    "name": "computer"
+  },
+  {
+    "description": "Read and act on the accessibility tree, which is often quicker and surer than pixels. mode observe lists the focused window's nodes, each with a ref such as r12; mode act runs up to 64 actions on those refs. Refs last until the next observe. Answers start with a JSON status line {ok, code, hint, completed, windows}.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "ref": {
+                "pattern": "^r[1-9][0-9]*$",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "click",
+                  "focus",
+                  "set_value",
+                  "select",
+                  "expand",
+                  "collapse"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "The new text or value, for set_value.",
+                "maxLength": 10000,
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "ref"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "mode": {
+          "enum": [
+            "observe",
+            "act"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "name": "ax"
+  }
+]

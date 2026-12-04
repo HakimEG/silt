@@ -1,0 +1,21 @@
+[package]
+name = "silt-computer"
+description = "Computer use (ADR 0161): the action list, the coordinate frame, the profiles that mirror each model family's format, and the rules every call goes through"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+png = "0.18.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+pretty_assertions = "1.4.1"
