@@ -89,37 +89,44 @@ async function shoot(page: Page, name: string, ready: (page: Page) => Promise<vo
   }
 }
 
-test('the Computer tab in each state', async ({ page }) => {
-  // Fourteen screens, each opened afresh beside a running desktop, outgrow the default time on a busy runner.
-  test.slow()
-  const live = async (shown: Page) => {
+// One test a state, each with its own time: fourteen shots in one outran a slow runner's.
+test('the Computer tab live', async ({ page }) => {
+  await shoot(page, 'live', async (shown) => {
     await expect(
       panel(shown)
         .getByRole('img', { name: /The desktop .* uses, live/ })
         .locator('img'),
     ).toHaveAttribute('src', /^blob:/)
-  }
-  await shoot(page, 'live', live)
-
-  await control(page, 'take_over')
-  await shoot(page, 'taken-over', async (shown) => {
-    await expect(page.getByRole('toolbar', { name: 'the computer' })).toContainText('You have it')
-    await expect(panel(shown).getByRole('application').locator('img')).toHaveAttribute('src', /^blob:/)
-    await shown.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
   })
-  await control(page, 'return_control')
+})
 
+test('the Computer tab taken over', async ({ page }) => {
+  await page.goto(world.url)
+  await control(page, 'take_over')
+  try {
+    await shoot(page, 'taken-over', async (shown) => {
+      await expect(shown.getByRole('toolbar', { name: 'the computer' })).toContainText('You have it')
+      await expect(panel(shown).getByRole('application').locator('img')).toHaveAttribute('src', /^blob:/)
+      await shown.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+    })
+  } finally {
+    await control(page, 'return_control')
+  }
+})
+
+test('the Computer tab while the desktop starts', async ({ page }) => {
   await answer(page, { state: 'starting', taken_over: false })
   await shoot(
     page,
     'loading',
     async (shown) => {
-      await expect(panel(shown).getByRole('toolbar', { name: 'the computer' })).toContainText('Starting the desktop')
+      await expect(shown.getByRole('toolbar', { name: 'the computer' })).toContainText('Starting the desktop')
     },
     false,
   )
-  await page.unrouteAll()
+})
 
+test('the Computer tab when the desktop couldn’t start', async ({ page }) => {
   await answer(page, {
     state: 'failed',
     taken_over: false,
@@ -133,8 +140,9 @@ test('the Computer tab in each state', async ({ page }) => {
     },
     false,
   )
-  await page.unrouteAll()
+})
 
+test('the Computer tab with no desktop', async ({ page }) => {
   await answer(page, { state: 'off', taken_over: false })
   await shoot(
     page,
@@ -144,7 +152,6 @@ test('the Computer tab in each state', async ({ page }) => {
     },
     false,
   )
-  await page.unrouteAll()
 })
 
 test('the person watches the desktop, takes it over and uses it, hands it back, and stops and starts it', async ({ page }) => {
