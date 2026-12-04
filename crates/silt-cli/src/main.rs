@@ -55,6 +55,24 @@ enum Command {
         #[arg(last = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Start a Deep Research investigation producing a citation-verified report artifact
+    Research {
+        /// The research question to investigate
+        #[arg(required = true)]
+        question: Vec<String>,
+        /// Investigation depth: quick, standard, or thorough
+        #[arg(long, default_value = "standard")]
+        effort: String,
+        /// Start in a standalone chat rather than the current git repository
+        #[arg(long)]
+        chat: bool,
+        /// Start parallel workers automatically without pausing to review the research plan
+        #[arg(long)]
+        skip_plan: bool,
+        /// The workspace it's in, by id; the default workspace otherwise
+        #[arg(long)]
+        workspace: Option<String>,
+    },
     /// Run Claude Code with Silt recording the session and every file edit
     Claude(AgentRun),
     /// Run Codex with Silt recording the session and every file edit
@@ -1005,6 +1023,9 @@ fn run() -> Result<(), Exn<CliError>> {
     match cli.command {
         Command::Run { agent, run } => commands::run_agent(&agent, run.isolated, &run.args),
         Command::Chat { agent, about, workspace, args } => commands::chat(&agent, about.as_deref(), workspace.as_deref(), &args),
+        Command::Research { question, effort, chat, skip_plan, workspace } => {
+            commands::research(&question, &effort, chat, skip_plan, workspace)
+        }
         Command::Workspace { command } => workspace::run(command),
         Command::Credential { command } => credential::run(command),
         Command::Plugin { command } => plugin::run(command),

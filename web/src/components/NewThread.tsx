@@ -40,6 +40,8 @@ import { hosted } from '../served'
 import { type Backend, newThreadOn, useBackends, useListings, useMachinesView } from '../desktop'
 import { countsOf, machineName } from '../elsewhere'
 import { ComposerBox } from './Composer'
+import { DeepResearchChip } from './DeepResearchChip'
+import { type DeepResearchConfig, defaultDeepResearchConfig } from '../research'
 import { Page } from './Page'
 import { CloneHere } from './Projects'
 import { ThreadMark } from './ThreadMark'
@@ -756,6 +758,7 @@ export function NewThread() {
   const workspace = workspaceOf(workspacesQuery.data, repo, defaults?.workspace)
   // The new thread's own choice of Silt's sandbox, for the workspace it was made in (ADR 0140).
   const [sandboxFor, setSandboxFor] = useState<{ workspace: string; choice: SandboxChoice | null }>()
+  const [deepResearch, setDeepResearch] = useState<DeepResearchConfig | null>(null)
   const sandbox = sandboxFor && sandboxFor.workspace === workspace?.workspace.id ? sandboxFor.choice : null
   const allowed = (id: string | undefined | null) => (id && !agentRefused(workspace, id) ? id : undefined)
   const agent =
@@ -854,6 +857,42 @@ export function NewThread() {
       return
     }
     if (!agent || !project) return
+    if (deepResearch) {
+      if (!prompt.trim()) {
+        setError('Enter a research question to start Deep Research.')
+        return
+      }
+      setStarting(true)
+      api
+        .researchStart({
+          question: prompt.trim(),
+          effort: deepResearch.effort,
+          sources: deepResearch.sources,
+          review_plan: deepResearch.reviewPlan,
+          clone: project,
+          worktree: chosenWhere === 'worktree',
+          branch: chosenWhere === 'worktree' && base ? base : null,
+          workspace: workspace?.workspace.id ?? null,
+          lead_agent: agent,
+        })
+        .then(
+          (run) => {
+            clear()
+            setPrompt('')
+            setDeepResearch(null)
+            void queries.invalidateQueries({ queryKey: keys.threads })
+            void queries.invalidateQueries({ queryKey: keys.research })
+            if (!background) {
+              void navigate({ to: '/t/$id', params: { id: run.thread } })
+              return
+            }
+            toast(`Deep research started: ${run.title}`, 'ok')
+          },
+          (failure: unknown) => setError(message(failure)),
+        )
+        .finally(() => setStarting(false))
+      return
+    }
     setStarting(true)
     api
       .startAgent(
@@ -960,13 +999,32 @@ export function NewThread() {
             placeholder={
               chosenWhere === 'cloud'
                 ? 'Describe the task for the cloud session.'
-                : 'Describe the task. You can also start the agent and prompt it later.'
+                : deepResearch
+                  ? 'Ask a research question across this repository and the public web…'
+                  : 'Describe the task. You can also start the agent and prompt it later.'
             }
             onFiles={chosenWhere === 'cloud' ? undefined : attach}
             onRefused={setError}
             commands={chosenWhere === 'cloud' ? undefined : seen?.commands}
             voice={!hosted()}
-            below={chosenWhere !== 'cloud' && <AttachedFiles files={attached} onRemove={remove} />}
+            below={
+              chosenWhere !== 'cloud' && (
+                <>
+                  {deepResearch && (
+                    <div className="mb-1.5 flex items-center">
+                      <DeepResearchChip
+                        config={deepResearch}
+                        onChange={setDeepResearch}
+                        onRemove={() => setDeepResearch(null)}
+                        hasRepo
+                        workspace={workspace}
+                      />
+                    </div>
+                  )}
+                  <AttachedFiles files={attached} onRemove={remove} />
+                </>
+              )
+            }
             tools={
               chosenWhere !== 'cloud' && (
                 <>
@@ -1030,7 +1088,18 @@ export function NewThread() {
             menu={[
               ...(chosenWhere === 'cloud'
                 ? []
-                : [{ label: 'Start in the background', icon: 'clock' as const, onSelect: () => start(true), disabled: !ready }]),
+                : [
+                    {
+                      label: 'Deep research',
+                      icon: 'compass' as const,
+                      checked: Boolean(deepResearch),
+                      onSelect: () =>
+                        setDeepResearch((cur) =>
+                          cur ? null : defaultDeepResearchConfig(true, Boolean(workspace?.effective.local_only)),
+                        ),
+                    },
+                    { label: 'Start in the background', icon: 'clock' as const, onSelect: () => start(true), disabled: !ready },
+                  ]),
               { label: 'Save as a draft', icon: 'edit' as const, onSelect: saveDraft, disabled: !prompt.trim() },
             ]}
           />

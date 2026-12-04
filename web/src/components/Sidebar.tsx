@@ -6,6 +6,7 @@ import { api, type ThreadSummary } from '../api'
 import type { AskView } from '../api.generated'
 import { type Caller, type FoldSaid, byCaller, foldListed, foldSaid, useAsksOpen } from '../askFold'
 import { askedIn, useAsks } from '../asks'
+import { researchWorkerThreads, useResearchRuns } from '../research'
 import { isChat } from '../chats'
 import { useTopic } from '../bus'
 import {
@@ -917,8 +918,18 @@ export function Sidebar() {
   const now = useNow()
   const shown = useInWorkspace()
   const machines = useAllMachines(threads.data ?? [])
-  const mine = machines.threads.filter(shown)
+  const researchRuns = useResearchRuns()
+  const workerIds = researchWorkerThreads(researchRuns)
+  const awaitingPlanThreads = new Set(researchRuns.filter((run) => run.stage === 'awaiting_plan').map((run) => run.thread))
+  // Hide isolated deep-research worker threads from top-level lists; their parent card links to each worker.
+  const mine = machines.threads.filter((thread) => shown(thread) && !workerIds.has(thread.id))
   const grouped = sections(mine, now)
+  const needsYouList = [
+    ...grouped.needs_you,
+    ...mine.filter(
+      (thread) => awaitingPlanThreads.has(thread.id) && !grouped.needs_you.some((existing) => existing.id === thread.id),
+    ),
+  ]
   // A thread that needs the person stays in its project too, where it lives.
   const listed = mine.filter((thread) => [...LISTED, 'needs_you'].includes(section(thread, now)))
   // Chats have a section of their own above the projects (ADR 0059).
@@ -985,16 +996,13 @@ export function Sidebar() {
             <Skeleton className="h-4 w-2/3" />
           </div>
         )}
-        {grouped.needs_you.length > 0 && (
+        {needsYouList.length > 0 && (
           <section aria-label="needs you" className="mt-3 mb-1 rounded-md border border-accent bg-accent-tint px-1 pt-1 pb-0.5">
-            <SectionLabel
-              className="px-2 pt-1 text-accent-fg"
-              aside={<span className="font-mono">{grouped.needs_you.length}</span>}
-            >
+            <SectionLabel className="px-2 pt-1 text-accent-fg" aside={<span className="font-mono">{needsYouList.length}</span>}>
               Needs you
             </SectionLabel>
             <ul>
-              {grouped.needs_you.map((thread) => (
+              {needsYouList.map((thread) => (
                 <NeedsYouItem key={thread.id} thread={thread} />
               ))}
             </ul>

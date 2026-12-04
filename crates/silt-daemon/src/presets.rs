@@ -22,9 +22,16 @@ pub(crate) fn silt_tool(title: &str) -> Option<&str> {
 /// a command (ADR 0120), and taking its changes an edit.
 pub(crate) fn silt_tool_kind(name: &str) -> Option<&'static str> {
     match name {
-        "silt_ask" => Some("execute"),
+        "silt_ask" | "silt_research" => Some("execute"),
         "silt_ask_take" => Some("edit"),
-        "silt_ask_stop" | "silt_ask_wait" | "silt_askable" => Some("read"),
+        "silt_ask_stop"
+        | "silt_ask_wait"
+        | "silt_askable"
+        | "silt_research_status"
+        | "silt_research_search"
+        | "silt_research_fetch"
+        | "silt_research_read_source"
+        | "silt_research_note" => Some("read"),
         _ => None,
     }
 }

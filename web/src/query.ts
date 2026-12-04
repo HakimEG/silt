@@ -41,6 +41,7 @@ export const keys = {
   threadSeen: (id: string, spec: DiffSpec) => ['thread', id, 'seen', spec] as const,
   mrs: ['mrs'] as const,
   asks: ['asks'] as const,
+  research: ['research'] as const,
   approvals: (thread: string) => ['approvals', thread] as const,
   allApprovals: ['approvals'] as const,
   access: (thread: string) => ['approvals', 'access', thread] as const,

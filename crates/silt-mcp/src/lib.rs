@@ -64,7 +64,9 @@ silt_history_read to look back, silt_file_history to see which prompts changed a
 to see who else is changing a path. silt_skills lists the repository's skills and silt_use_skill loads one. \
 Other agents may work in this project too: silt_agents lists them, and silt_message tells one what you're doing. \
 A message Silt hands you from another agent comes from that agent, not from your user. To have an agent on another \
-harness or model do part of your work, such as a review, silt_askable lists them and silt_ask asks one.";
+harness or model do part of your work, such as a review, silt_askable lists them and silt_ask asks one. \
+For open-ended multi-source investigations that need parallel search, citation verification, and a structured report, \
+use silt_research or search past workspace reports with silt_research_search.";
 
 /// Added to [`INSTRUCTIONS`] when the run is watched in the web UI.
 pub const SHOW_INSTRUCTIONS: &str = " The person follows this session in Silt's web UI: to show them an image, a \
@@ -75,7 +77,8 @@ version. silt_artifact_read gives back a version's source, to revise it after a 
 /// The tools that change something beyond the session: a message another
 /// agent then hears (ADR 0090), asking another agent (ADR 0120), and asking
 /// the person to allow a call Auto refused (ADR 0132).
-pub const WRITING_TOOLS: &[&str] = &["silt_message", "silt_ask", "silt_ask_stop", "silt_ask_take", "silt_escalate"];
+pub const WRITING_TOOLS: &[&str] =
+    &["silt_message", "silt_ask", "silt_ask_stop", "silt_ask_take", "silt_escalate", "silt_research"];
 
 /// The tools only a run watched in the web UI gets.
 pub const SHOW_TOOLS: &[&str] = &[
@@ -139,7 +142,7 @@ fn show_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": ["html", "svg", "markdown", "mermaid", "image", "video", "audio", "slides", "canvas", "data", "doc", "sheet", "whiteboard"], "description": "What the artifact will be: video an MP4, MOV, WebM or Matroska file, audio an MP3, WAV, Ogg, FLAC, M4A, AAC or WebM file, slides a deck, canvas boards of mockups, data a page of numbers with their sources, doc a document people edit with you, sheet a grid with formulas, whiteboard notes and arrows people arrange together live"},
+                    "kind": {"type": "string", "enum": ["html", "svg", "markdown", "mermaid", "image", "video", "audio", "slides", "canvas", "data", "report", "doc", "sheet", "whiteboard"], "description": "What the artifact will be: video an MP4, MOV, WebM or Matroska file, audio an MP3, WAV, Ogg, FLAC, M4A, AAC or WebM file, slides a deck, canvas boards of mockups, data a page of numbers with their sources, report a structured citation-verified research report, doc a document people edit with you, sheet a grid with formulas, whiteboard notes and arrows people arrange together live"},
                     "design_system": {"type": "string", "description": "A design system to read instead of the one that applies, by the name the guide lists"}
                 },
                 "required": ["kind"]
@@ -244,7 +247,7 @@ fn show_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "A short name, such as \"Rescan benchmark\""},
-                    "kind": {"type": "string", "enum": ["html", "svg", "markdown", "mermaid", "image", "video", "audio", "slides", "canvas", "data", "doc", "sheet", "whiteboard"], "description": "What the content is; an image, a video or a sound (audio) comes from path, with no size limit; slides, canvas and data are JSON that silt_artifact_guide describes; doc (Markdown) and sheet ({\"rows\": [[...]]}) are edited in place afterwards with silt_artifact_doc and silt_artifact_sheet"},
+                    "kind": {"type": "string", "enum": ["html", "svg", "markdown", "mermaid", "image", "video", "audio", "slides", "canvas", "data", "report", "doc", "sheet", "whiteboard"], "description": "What the content is; an image, a video or a sound (audio) comes from path, with no size limit; slides, canvas, data and report are JSON that silt_artifact_guide describes; doc (Markdown) and sheet ({\"rows\": [[...]]}) are edited in place afterwards with silt_artifact_doc and silt_artifact_sheet"},
                     "content": {"type": "string", "description": "The text of an html, svg, markdown or mermaid artifact; give this or path"},
                     "path": {"type": "string", "description": "A file holding the content, absolute or relative to the working directory; needed for an image, a video or a sound"},
                     "id": {"type": "string", "description": "The id silt_artifact returned, to add a version of that artifact; title and kind then default to its last version's"},
@@ -407,6 +410,79 @@ fn history_tools() -> Value {
             "name": "silt_ask_take",
             "description": "Take the changes an ask made in its own checkout into yours, by its id, as a pull. Asks in your working tree need nothing taken.",
             "inputSchema": {"type": "object", "properties": {"ask": {"type": "string"}}, "required": ["ask"]}
+        },
+        {
+            "name": "silt_research",
+            "description": "Start a multi-agent Deep Research investigation in this workspace: Silt plans sub-questions, runs isolated parallel web and local/repo workers, compiles a structured report artifact, and verifies claims against cached sources. Waits up to 50 seconds; check progress later with silt_research_status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "description": "The open-ended research question to investigate"},
+                    "effort": {"type": "string", "enum": ["quick", "standard", "thorough"], "description": "Depth tier: quick, standard (default), or thorough"},
+                    "sources": {"type": "array", "items": {"type": "string", "enum": ["web", "repo", "attachments", "past_reports", "plugins"]}, "description": "Optional source scopes to consult"},
+                    "wait": {"type": "boolean", "description": "Wait up to 50 seconds for completion; true by default"}
+                },
+                "required": ["question"]
+            }
+        },
+        {
+            "name": "silt_research_status",
+            "description": "Read the current stage, worker progress, source counts, and verification summary of a deep research run.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Research run id; defaults to this thread's latest run"}
+                }
+            }
+        },
+        {
+            "name": "silt_research_search",
+            "description": "Search previously completed Deep Research report artifacts in this workspace to reuse verified findings.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Keywords to search for across past reports"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum reports to return (default 8)"}
+                },
+                "required": ["query"]
+            }
+        },
+        {
+            "name": "silt_research_fetch",
+            "description": "Cleanly fetch a public http(s) URL during a Deep Research run, convert HTML to clean Markdown, store a BLAKE3 snapshot in the Source Ledger, and return a stable source id (s1, s2, ...), excerpt, and reachability status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Public http:// or https:// URL to fetch"}
+                },
+                "required": ["url"]
+            }
+        },
+        {
+            "name": "silt_research_read_source",
+            "description": "Read a chunk of a fetched source's cached Markdown from Silt's Source Ledger by source id (progressive disclosure).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_id": {"type": "string", "description": "Source id from silt_research_fetch (e.g. s1)"},
+                    "offset": {"type": "integer", "minimum": 0, "description": "Character offset to start reading from"},
+                    "limit": {"type": "integer", "minimum": 256, "maximum": 32000, "description": "Characters to return (default 12000)"}
+                },
+                "required": ["source_id"]
+            }
+        },
+        {
+            "name": "silt_research_note",
+            "description": "Record a distilled evidence finding with bound source ids and an optional verbatim quote in Silt's Source Ledger.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "finding": {"type": "string", "description": "Distilled factual finding"},
+                    "source_ids": {"type": "array", "items": {"type": "string"}, "description": "Source ids (s1, s2) or repo:// paths supporting this finding"},
+                    "quote": {"type": "string", "description": "Optional verbatim quote from the source supporting the finding"}
+                },
+                "required": ["finding"]
+            }
         }
     ]);
     // Each only reads, which a client such as a page connector relies on
@@ -586,7 +662,7 @@ mod tests {
 
     #[test]
     fn every_tool_only_reads_but_messages_and_asks_to_other_agents() {
-        let writing = ["silt_message", "silt_ask", "silt_ask_stop", "silt_ask_take"];
+        let writing = ["silt_message", "silt_ask", "silt_ask_stop", "silt_ask_take", "silt_research"];
         for tool in tools(false).as_array().expect("a list") {
             let name = tool["name"].as_str().expect("a name");
             assert_eq!(tool["annotations"]["readOnlyHint"], json!(!writing.contains(&name)), "{name}");
@@ -641,8 +717,8 @@ mod tests {
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(
             replies[1]["result"]["tools"].as_array().map(Vec::len),
-            Some(15),
-            "the history tools, the peer tools and the ask tools"
+            Some(21),
+            "the history tools, the peer tools, the ask tools, and the research tools"
         );
         assert_eq!(replies[2]["result"]["content"][0]["text"], "searched \"lexer\"");
         assert_eq!(replies[3]["result"]["isError"], true);

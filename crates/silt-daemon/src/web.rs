@@ -358,6 +358,15 @@ fn api_routes() -> Router<Web> {
         .route("/api/asks", get(asks))
         .route("/api/asks/{ask}/stop", post(ask_stop))
         .route("/api/asks/{ask}/take", post(ask_take))
+        .route("/api/research", get(research_list).post(research_start))
+        .route("/api/research/search", get(research_search))
+        .route("/api/research/{id}/approve", post(research_approve))
+        .route("/api/research/{id}/revise", post(research_revise))
+        .route("/api/research/{id}/steer", post(research_steer))
+        .route("/api/research/{id}/synthesize", post(research_synthesize))
+        .route("/api/research/{id}/retry", post(research_retry_worker))
+        .route("/api/research/{id}/stop", post(research_stop))
+        .route("/api/research/{id}/save", post(research_save_to_repo))
         .route("/api/mrs/{id}", get(merge_request))
         .route("/api/mrs/{id}/approve", post(approve))
         .route("/api/mrs/{id}/decline", post(decline))
@@ -502,6 +511,94 @@ async fn ask_stop(State(web): State<Web>, Path(id): Path<String>) -> HttpRespons
 
 async fn ask_take(State(web): State<Web>, Path(id): Path<String>) -> HttpResponse {
     ask(&web, Request::AskTake { thread: None, ask: id }).await
+}
+
+async fn research_list(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::ResearchList).await
+}
+
+async fn research_start(State(web): State<Web>, Json(input): Json<silt_research::ResearchStartInput>) -> HttpResponse {
+    ask(&web, Request::ResearchStart { input }).await
+}
+
+#[derive(Deserialize)]
+struct ResearchSearchQuery {
+    #[serde(default)]
+    thread: Option<String>,
+    #[serde(default)]
+    q: String,
+    #[serde(default = "default_research_limit")]
+    limit: u32,
+}
+
+fn default_research_limit() -> u32 {
+    8
+}
+
+async fn research_search(State(web): State<Web>, Query(query): Query<ResearchSearchQuery>) -> HttpResponse {
+    ask(&web, Request::ResearchSearch { thread: query.thread, query: query.q, limit: query.limit }).await
+}
+
+async fn research_approve(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    input: Option<Json<silt_research::ResearchApproveInput>>,
+) -> HttpResponse {
+    let input = input.map(|Json(v)| v).unwrap_or_default();
+    ask(&web, Request::ResearchApprove { id, input }).await
+}
+
+#[derive(Deserialize)]
+struct NoteBody {
+    note: String,
+}
+
+async fn research_revise(State(web): State<Web>, Path(id): Path<String>, Json(body): Json<NoteBody>) -> HttpResponse {
+    ask(&web, Request::ResearchRevise { id, note: body.note }).await
+}
+
+async fn research_steer(State(web): State<Web>, Path(id): Path<String>, Json(body): Json<NoteBody>) -> HttpResponse {
+    ask(&web, Request::ResearchSteer { id, note: body.note }).await
+}
+
+async fn research_synthesize(State(web): State<Web>, Path(id): Path<String>) -> HttpResponse {
+    ask(&web, Request::ResearchSynthesize { id }).await
+}
+
+#[derive(Deserialize)]
+struct RetryWorkerBody {
+    worker: String,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+async fn research_retry_worker(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Json(body): Json<RetryWorkerBody>,
+) -> HttpResponse {
+    ask(&web, Request::ResearchRetryWorker { id, worker: body.worker, agent: body.agent, model: body.model }).await
+}
+
+async fn research_stop(State(web): State<Web>, Path(id): Path<String>) -> HttpResponse {
+    ask(&web, Request::ResearchStop { id }).await
+}
+
+#[derive(Deserialize, Default)]
+struct SaveToRepoBody {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+async fn research_save_to_repo(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    body: Option<Json<SaveToRepoBody>>,
+) -> HttpResponse {
+    let path = body.and_then(|Json(b)| b.path);
+    ask(&web, Request::ResearchSaveToRepo { id, path }).await
 }
 
 async fn ask(web: &Web, request: Request) -> HttpResponse {

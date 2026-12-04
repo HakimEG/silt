@@ -382,6 +382,9 @@ export function useBusInvalidation() {
       case 'asks':
         refetch(keys.asks)
         break
+      case 'research':
+        refetch(keys.research)
+        break
       case 'approvals':
         refetch(['approvals'])
         break

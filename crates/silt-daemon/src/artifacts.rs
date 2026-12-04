@@ -107,7 +107,7 @@ fn content_of(new: &NewArtifact, kind: &str, file: Option<&Path>) -> Result<(Vec
     }
     let media_type = text_media_type(kind).ok_or_else(|| {
         CoreError::Invalid(format!(
-            "an artifact's kind is html, svg, markdown, mermaid, image, video, audio, slides, canvas or data, not {kind}"
+            "an artifact's kind is html, svg, markdown, mermaid, image, video, audio, slides, canvas, data or report, not {kind}"
         ))
     })?;
     if std::str::from_utf8(&bytes).is_err() {
@@ -251,6 +251,40 @@ impl Core {
             ..NewArtifact::default()
         };
         self.put_version(thread, "", reference, None, new, Recorded::ByPage(by)).await
+    }
+
+    /// Publishes or updates a Deep Research `report` artifact on `thread` (ADR 0164).
+    pub(crate) async fn put_report_artifact(
+        &mut self,
+        thread: ThreadId,
+        existing_id: Option<String>,
+        title: String,
+        description: Option<String>,
+        report_json: String,
+        note: Option<String>,
+    ) -> Result<ArtifactPut, CoreError> {
+        let reference = if let Some((session_id, _)) = self.acp_run_place(thread)
+            && let Some(session) = self.session_mut(&session_id)
+        {
+            session.reference()
+        } else if let Some(id) = existing_id.as_deref()
+            && let Some(reference) = self.artifact_session(thread, id)
+        {
+            reference
+        } else {
+            SessionRef { agent: "silt".into(), id: format!("research-{}", thread.short()) }
+        };
+        let new = NewArtifact {
+            title,
+            kind: "report".into(),
+            content: Some(report_json),
+            id: existing_id,
+            note,
+            description,
+            ..NewArtifact::default()
+        };
+        let checkout = Some(self.threads[&thread].repo_root.clone()).filter(|root| !root.as_os_str().is_empty());
+        self.put_version(thread, "", reference, checkout, new, Recorded::ByPage("Silt".into())).await
     }
 
     /// A version's files: the last version's, with `changes` and `edited`

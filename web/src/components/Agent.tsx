@@ -1,5 +1,5 @@
 import { siltTool } from '../askCall'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from 'react'
 import {
   api,
@@ -44,6 +44,8 @@ import { AttachedFiles } from './Attachments'
 import { ChipSelect } from './ChipSelect'
 import { ComposerBox, RoundButton } from './Composer'
 import { LargeScanCard } from './LargeScan'
+import { DeepResearchChip } from './DeepResearchChip'
+import { type DeepResearchConfig, defaultDeepResearchConfig } from '../research'
 import { Markdown, StreamingMarkdown } from './Markdown'
 import { PromptQueue } from './Queue'
 import { dropSending } from '../sending'
@@ -709,6 +711,7 @@ export function AgentDock({
   /** Everyone else here, whose machines may run an agent in the thread. */
   people: Presence[]
 }) {
+  const queries = useQueryClient()
   const [chosenAgent, setAgent] = useState<string>()
   const choices = useQuery({ queryKey: keys.agents, queryFn: api.agents, enabled: !hosted() })
   const agents = choices.data?.agents ?? []
@@ -757,6 +760,7 @@ export function AgentDock({
   const refusedOwn = (mode: string) => modeRefused(workspace, ownAgent, mode)
   const startValue = (setting: AgentSetting) => restart.value(setting, chosenSettings[setting.id])
   const { attached, add, remove, clear, restore, busy, failure } = useAttachments()
+  const [deepResearch, setDeepResearch] = useState<DeepResearchConfig | null>(null)
   const chooseAgent = (chosen: string) => {
     setAgent(chosen)
     setChosenSettings({})
@@ -876,6 +880,38 @@ export function AgentDock({
       held.current = { now }
       return
     }
+    if (deepResearch) {
+      const question = draft.trim()
+      if (!question) {
+        setError('Enter a research question to start Deep Research.')
+        return
+      }
+      setError(undefined)
+      onDraft('')
+      const cfg = deepResearch
+      setDeepResearch(null)
+      api
+        .researchStart({
+          question,
+          effort: cfg.effort,
+          sources: cfg.sources,
+          review_plan: cfg.reviewPlan,
+          thread,
+          lead_agent: (live ? status.agent_id : agent) || null,
+        })
+        .then(
+          () => {
+            void queries.invalidateQueries({ queryKey: keys.research })
+            onSent?.()
+          },
+          (err: unknown) => {
+            onDraft(question)
+            setDeepResearch(cfg)
+            setError(message(err))
+          },
+        )
+      return
+    }
     if (starting.current) return queueAfter(starting.current)
     if (startable) return start()
     if (turning && draft.trim() && now !== steers) return steer()
@@ -969,7 +1005,22 @@ export function AgentDock({
     </>
   )
 
-  const below = <AttachedFiles files={attached} onRemove={remove} />
+  const below = (
+    <>
+      {deepResearch && (
+        <div className="mb-1.5 flex items-center">
+          <DeepResearchChip
+            config={deepResearch}
+            onChange={setDeepResearch}
+            onRemove={() => setDeepResearch(null)}
+            hasRepo
+            workspace={workspace}
+          />
+        </div>
+      )}
+      <AttachedFiles files={attached} onRemove={remove} />
+    </>
+  )
   const attachable = (live || startable) && !hosted()
   const attach = (files: File[], pasted = false) => act(add(files, pasted))
 
@@ -1153,6 +1204,21 @@ export function AgentDock({
         note={note}
         send={touchSend}
         enter={enter}
+        menu={
+          hosted()
+            ? []
+            : [
+                {
+                  label: 'Deep research',
+                  icon: 'compass' as const,
+                  checked: Boolean(deepResearch),
+                  onSelect: () =>
+                    setDeepResearch((cur) =>
+                      cur ? null : defaultDeepResearchConfig(true, Boolean(workspace?.effective.local_only)),
+                    ),
+                },
+              ]
+        }
       />
       {statusLine}
       {preset === 'full_access' && (

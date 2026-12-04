@@ -71,6 +71,9 @@ impl Request {
             | Self::Agents { .. }
             | Self::Askable { .. }
             | Self::Asks
+            | Self::ResearchList
+            | Self::ResearchStatus { .. }
+            | Self::ResearchSearch { .. }
             | Self::Blame { .. }
             | Self::Comments { .. }
             | Self::AnchorLines { .. }
@@ -159,7 +162,9 @@ impl Request {
             | Self::CommentsSent { .. }
             | Self::MrGuide { .. }
             | Self::PublishArtifact { .. }
-            | Self::SaveEditedVersion { .. } => SendPrompts,
+            | Self::SaveEditedVersion { .. }
+            | Self::ResearchRevise { .. }
+            | Self::ResearchSteer { .. } => SendPrompts,
             // What a sandbox hands over, Docker's root included, is this machine's to give.
             Self::AgentSandbox { .. } => Machine,
             Self::AcpStart { options, .. } if options.sandbox.is_some() => Machine,
@@ -175,7 +180,13 @@ impl Request {
             | Self::AcpSignInCancel { .. }
             | Self::Resume { .. }
             | Self::CloudStart { .. }
-            | Self::CloudSend { .. } => RunAgents,
+            | Self::CloudSend { .. }
+            | Self::ResearchStart { .. }
+            | Self::ResearchApprove { .. }
+            | Self::ResearchSynthesize { .. }
+            | Self::ResearchRetryWorker { .. }
+            | Self::ResearchStop { .. }
+            | Self::ResearchSaveToRepo { .. } => RunAgents,
             Self::MrShow { .. }
             | Self::MrSeen { .. }
             | Self::FileAt { .. }
@@ -233,6 +244,10 @@ impl Request {
             | Self::Escalate { .. }
             | Self::AskStop { .. }
             | Self::AskTake { .. }
+            | Self::ResearchMcpStart { .. }
+            | Self::ResearchFetch { .. }
+            | Self::ResearchReadSource { .. }
+            | Self::ResearchNote { .. }
             | Self::SetVisibility { .. }
             | Self::OnServer { .. }
             | Self::PutArtifact { .. }

@@ -26,6 +26,7 @@ import { StorageSettings } from './Storage'
 import { WorkspacesSettings } from './Workspaces'
 import { PluginsSettings } from './Plugins'
 import { AutoSettings } from './AutoSettings'
+import { ResearchSettings } from './ResearchSettings'
 
 const GROUPS: { label: string; sections: { id: string; label: string }[] }[] = [
   {
@@ -34,6 +35,7 @@ const GROUPS: { label: string; sections: { id: string; label: string }[] }[] = [
       ...(hosted() ? [] : [{ id: 'workspaces', label: 'Workspaces' }]),
       ...(hosted() ? [] : [{ id: 'plugins', label: 'Plugins' }]),
       ...(hosted() ? [] : [{ id: 'auto', label: 'Auto' }]),
+      ...(hosted() ? [] : [{ id: 'research', label: 'Research' }]),
       { id: 'projects', label: 'Projects' },
       { id: 'orgs', label: 'Orgs' },
       ...(hosted() ? [] : [{ id: 'design-systems', label: 'Design systems' }]),
@@ -375,6 +377,7 @@ export function Settings() {
     workspaces: <WorkspacesSettings />,
     plugins: <PluginsSettings />,
     auto: <AutoSettings />,
+    research: <ResearchSettings />,
     appearance: <Appearance />,
     text: <TextLayoutSettings />,
     update: <UpdatesSettings />,

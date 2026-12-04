@@ -33,6 +33,7 @@ silt-local = { path = "../silt-local" }
 silt-mcp = { path = "../silt-mcp" }
 silt-os = { path = "../silt-os" }
 silt-proto = { path = "../silt-proto" }
+silt-research = { path = "../silt-research" }
 silt-crdt = { path = "../silt-crdt" }
 silt-redact = { path = "../silt-redact" }
 silt-server = { path = "../silt-server" }

@@ -366,6 +366,52 @@ pub fn chat(name: &str, about: Option<&str>, workspace: Option<&str>, args: &[St
     run_agent_in(name, folder, false, args)
 }
 
+/// Starts a Deep Research run (ADR 0164) in the current project or as a standalone chat.
+pub fn research(
+    question: &[String],
+    effort: &str,
+    chat: bool,
+    skip_plan: bool,
+    workspace: Option<String>,
+) -> Result<(), Exn<CliError>> {
+    let prompt = question.join(" ").trim().to_owned();
+    if prompt.is_empty() {
+        exn::bail!(CliError("give a research question, e.g. `silt research \"Compare CRDT engines\"`".into()));
+    }
+    let effort = match effort.trim().to_ascii_lowercase().as_str() {
+        "quick" => silt_research::Effort::Quick,
+        "standard" => silt_research::Effort::Standard,
+        "thorough" => silt_research::Effort::Thorough,
+        other => exn::bail!(CliError(format!("{other:?} isn't an effort tier: quick, standard, or thorough"))),
+    };
+    ensure_daemon()?;
+    let cwd = env::current_dir().ok();
+    let clone = (!chat)
+        .then(|| {
+            cwd.as_deref()
+                .and_then(|dir| silt_git::Repo::discover(dir).ok())
+                .map(|repo| repo.root().to_string_lossy().into_owned())
+        })
+        .flatten();
+    let input = silt_research::ResearchStartInput {
+        question: prompt,
+        effort,
+        review_plan: !skip_plan,
+        chat: chat || clone.is_none(),
+        clone,
+        workspace,
+        ..silt_research::ResearchStartInput::default()
+    };
+    let run: silt_research::ResearchRunView = call(&Request::ResearchStart { input })?;
+    println!("Started deep research {} ({}, effort: {}) in thread {}", run.id, run.title, run.effort.label(), short(&run.thread));
+    if run.review_plan {
+        println!("Open Silt (`silt open`) to review and approve the research plan, or watch progress live.");
+    } else {
+        println!("Open Silt (`silt open`) to watch workers and inspect the verified report.");
+    }
+    Ok(())
+}
+
 fn run_agent_in(name: &str, cwd: PathBuf, isolated: bool, args: &[String]) -> Result<(), Exn<CliError>> {
     let agent = find_agent(name)?;
     // Before the session starts, so a refused run leaves no thread behind.

@@ -345,19 +345,29 @@ impl Core {
     /// The tools of the plugins on in the run's workspace, an MCP plugin's
     /// as its server lists them now, which it does outside the core.
     pub(crate) async fn plugin_tools(&self, token: &str, reply: oneshot::Sender<Response>) {
-        let workspace = match self.run_of(token).await {
-            Ok((_, workspace, _)) => workspace,
+        let (thread, workspace) = match self.run_of(token).await {
+            Ok((thread, workspace, _)) => (thread, workspace),
             Err(error) => {
                 let _ = reply.send(to_response::<()>(Err(error)));
                 return;
             }
         };
+        // Public web research workers and Critic verifiers never see private workspace plugins (ADR 0164).
+        let restricted = self.research.plugin_restriction(thread).map(|opt| opt.map(str::to_owned));
+        if matches!(restricted, Some(None)) {
+            let _ = reply.send(Response::ok(Vec::<super::PluginTool>::new()));
+            return;
+        }
         let (data_dir, wasm) = (self.data_dir.clone(), self.approvals.wasm.clone());
         let policy = self.workspace_policy(&workspace);
         tokio::spawn(async move {
             // Listing may run a plugin, as Local MCP's lists its server's tools.
-            let offered =
+            let mut offered =
                 tokio::task::spawn_blocking(move || wasm.tools(&data_dir, &workspace, policy.as_ref())).await.unwrap_or_default();
+            if let Some(Some(allowed_id)) = restricted {
+                let prefix = super::installed::tool_name(&allowed_id, "");
+                offered.retain(|tool| tool.name.starts_with(&prefix));
+            }
             let _ = reply.send(Response::ok(offered));
         });
     }
@@ -398,6 +408,11 @@ impl Core {
             tokio::task::spawn_blocking(move || wasm.find(&data_dir, &workspace, &tool, policy.as_ref())).await.ok().flatten()
         };
         if let Some((installed, plugin_tool)) = found {
+            if let Some(allowed) = self.research.plugin_restriction(thread)
+                && allowed != Some(installed.id.as_str())
+            {
+                return Err(CoreError::Invalid("this isolated research worker cannot call private workspace plugins".into()));
+            }
             return self.start_wasm_call(thread, workspace, run_hash, installed, plugin_tool.name, input).await;
         }
         Err(CoreError::Invalid(format!("no plugin on in this workspace offers {tool}")))

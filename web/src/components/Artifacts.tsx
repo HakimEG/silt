@@ -26,6 +26,7 @@ import {
 } from '../artifacts'
 import type { Opened } from '../artifactActions'
 import { canvasOf, canvasOffline, deckOf, deckOffline } from '../typed'
+import { derivativePrompt, type DerivativeKind } from '../research'
 import { keys, message } from '../query'
 import { hosted } from '../served'
 import { useNow } from '../now'
@@ -51,6 +52,7 @@ import { keep, keptFor } from '../bridge/storage'
 const SlidesView = lazy(() => import('./TypedArtifact').then((module) => ({ default: module.SlidesView })))
 const CanvasView = lazy(() => import('./TypedArtifact').then((module) => ({ default: module.CanvasView })))
 const DataView = lazy(() => import('./TypedArtifact').then((module) => ({ default: module.DataView })))
+const ReportView = lazy(() => import('./ReportView').then((module) => ({ default: module.ReportView })))
 const DocEditor = lazy(() => import('./Edited').then((module) => ({ default: module.DocEditor })))
 const SheetGrid = lazy(() => import('./Edited').then((module) => ({ default: module.SheetGrid })))
 const WhiteboardView = lazy(() => import('./Whiteboard').then((module) => ({ default: module.WhiteboardView })))
@@ -582,6 +584,7 @@ export function ArtifactViewer({
             full={Boolean(full)}
             onSelect={(text) => setQuote(text || null)}
             onProblems={(found) => setProblems({ blob: artifact.blob, seen: found })}
+            onShare={() => setSharing(true)}
             holder={holder}
             versions={group?.versions.map((version) => version.artifact) ?? []}
           />
@@ -666,6 +669,7 @@ function ArtifactPage({
   full,
   onSelect,
   onProblems,
+  onShare,
   holder,
   versions,
 }: {
@@ -681,6 +685,7 @@ function ArtifactPage({
   full: boolean
   onSelect: (text: string) => void
   onProblems: (problems: FrameProblem[]) => void
+  onShare: () => void
   holder: Holder
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
@@ -910,6 +915,33 @@ function ArtifactPage({
         live={{ thread, artifact: artifact.id, version: artifact.version }}
       />,
     )
+  if (artifact.kind === 'report') {
+    const derive = (kind: DerivativeKind) => {
+      const promptText = derivativePrompt(artifact.id, artifact.title, kind)
+      api.prompt(thread, promptText).then(
+        () => toast(`Asked the agent to create a ${kind} artifact from this report`, 'ok'),
+        (err: unknown) => toast(message(err), 'danger'),
+      )
+    }
+    const reverify = () => {
+      const promptText = `Re-verify all partial, unverified, or broken claims in report artifact ${artifact.id} ("${artifact.title}") against cached sources and publish an updated verified version.`
+      api.prompt(thread, promptText).then(
+        () => toast('Asked the agent to re-verify claims in this report', 'ok'),
+        (err: unknown) => toast(message(err), 'danger'),
+      )
+    }
+    return typed(
+      <ReportView
+        text={textOf(content)}
+        artifactId={artifact.id}
+        version={artifact.version}
+        canSaveToRepo={!hosted()}
+        onShare={onShare}
+        onDerive={derive}
+        onReverify={reverify}
+      />,
+    )
+  }
   // Docs and sheets show as they stand now, edited in place (ADR 0077).
   if (artifact.kind === 'doc')
     return typed(<DocEditor thread={thread} artifact={artifact.id} title={artifact.title} versions={versions} />)

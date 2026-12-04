@@ -16,6 +16,7 @@ serde_json = "1.0.154"
 thiserror = "2.0.21"
 silt-crdt = { path = "../silt-crdt" }
 silt-log = { path = "../silt-log" }
+silt-research = { path = "../silt-research" }
 silt-sheet = { path = "../silt-sheet" }
 silt-theme = { path = "../silt-theme" }
 silt-types = { path = "../silt-types" }
@@ -28,7 +29,7 @@ quick-xml = "0.42.0"
 
 [features]
 # TypeScript declarations of the types the web UI reads.
-ts = ["dep:ts-rs", "silt-workspace/ts", "silt-theme/ts"]
+ts = ["dep:ts-rs", "silt-research/ts", "silt-workspace/ts", "silt-theme/ts"]
 # A sheet as an `.xlsx` workbook, for the shell crates that serve it.
 xlsx = ["dep:rust_xlsxwriter"]
 

@@ -113,6 +113,10 @@ import type {
   LargeScans,
   LargeScanIgnored,
   IgnorePlace,
+  RelatedReport,
+  ResearchApproveInput,
+  ResearchRunView,
+  ResearchStartInput,
 } from './api.generated'
 
 /** Who views a thread's pages: their id in page data, their level, and the names of the people the thread knows. */
@@ -799,6 +803,27 @@ export const api = {
   asks: () => (hosted() ? Promise.resolve([]) : request<AskView[]>('GET', '/api/asks')),
   askStop: (id: string) => request<AskView>('POST', `/api/asks/${encodeURIComponent(id)}/stop`),
   askTake: (id: string) => request<string>('POST', `/api/asks/${encodeURIComponent(id)}/take`),
+  /** Deep research runs on this machine (ADR 0164); hosted app has no live research runner. */
+  research: () => (hosted() ? Promise.resolve([]) : request<ResearchRunView[]>('GET', '/api/research')),
+  researchStart: (input: Partial<ResearchStartInput> & { question: string }) =>
+    request<ResearchRunView>('POST', '/api/research', input),
+  researchApprove: (id: string, input: Partial<ResearchApproveInput> = {}) =>
+    request<ResearchRunView>('POST', `/api/research/${encodeURIComponent(id)}/approve`, input),
+  researchRevise: (id: string, note: string) =>
+    request<ResearchRunView>('POST', `/api/research/${encodeURIComponent(id)}/revise`, { note }),
+  researchSteer: (id: string, note: string) =>
+    request<ResearchRunView>('POST', `/api/research/${encodeURIComponent(id)}/steer`, { note }),
+  researchSynthesize: (id: string) => request<ResearchRunView>('POST', `/api/research/${encodeURIComponent(id)}/synthesize`),
+  researchRetryWorker: (id: string, worker: string, agent?: string | null, model?: string | null) =>
+    request<ResearchRunView>('POST', `/api/research/${encodeURIComponent(id)}/retry`, { worker, agent, model }),
+  researchStop: (id: string) => request<ResearchRunView>('POST', `/api/research/${encodeURIComponent(id)}/stop`),
+  researchSaveToRepo: (id: string, path?: string) =>
+    request<{ path: string; bytes: number }>('POST', `/api/research/${encodeURIComponent(id)}/save`, path ? { path } : {}),
+  researchSearch: (q: string, thread?: string, limit = 8) =>
+    request<RelatedReport[]>(
+      'GET',
+      `/api/research/search?q=${encodeURIComponent(q)}${thread ? `&thread=${encodeURIComponent(thread)}` : ''}&limit=${limit}`,
+    ),
   /** A merge request; `brief` leaves out its diff and the fork's conversation. */
   mergeRequest: (id: string, hidden: Hidden = {}, brief = false) => {
     const params = hiddenParams(new URLSearchParams(), hidden)

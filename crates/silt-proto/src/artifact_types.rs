@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The kinds whose content is JSON checked here.
-pub const TYPES: &[&str] = &["slides", "canvas", "data"];
+pub const TYPES: &[&str] = &["slides", "canvas", "data", "report"];
 
 /// The most slides a deck has, boards a canvas, or blocks a data page.
 pub const PARTS: usize = 200;
@@ -264,6 +264,7 @@ pub fn validate(kind: &str, text: &str) -> Result<(), String> {
             }
             Ok(())
         }
+        "report" => silt_research::validate_report(text).map(|_| ()),
         _ => Ok(()),
     }
 }
@@ -379,7 +380,8 @@ fn by_ids(document: &Value, patch: &Value) -> Result<Value, String> {
         let mut segments: Vec<String> = path.split('/').map(str::to_owned).collect();
         for at in 1..segments.len() {
             let list = segments[at - 1].as_str();
-            let Some(id) = segments[at].strip_prefix('@').filter(|_| at == 2 && matches!(list, "slides" | "boards")) else {
+            let Some(id) = segments[at].strip_prefix('@').filter(|_| at == 2 && matches!(list, "slides" | "boards" | "sections"))
+            else {
                 continue;
             };
             let items = document.get(list).and_then(Value::as_array);
@@ -525,6 +527,7 @@ pub fn guide(kind: &str) -> Option<(Value, Value)> {
                 {"type": "text", "text": "The walk now happens once."}
             ]}),
         ),
+        "report" => (silt_research::report_schema_json(), silt_research::report_example_json()),
         _ => return None,
     })
 }

@@ -180,6 +180,9 @@ pub struct Policy {
     /// whatever a thread or the workspace's defaults choose (ADR 0132).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_judge: Option<crate::Judge>,
+    /// Deep research limits and isolation rules (ADR 0164).
+    #[serde(default, skip_serializing_if = "crate::ResearchPolicy::is_empty")]
+    pub research: crate::ResearchPolicy,
 }
 
 /// Which of a workspace's sandbox rules Silt can hold an agent to.
@@ -265,6 +268,7 @@ impl Policy {
             asks: self.asks.stricter(&other.asks),
             // An org's choice holds on its members' machines.
             auto_judge: other.auto_judge.clone().or_else(|| self.auto_judge.clone()),
+            research: self.research.stricter(&other.research),
         }
     }
 

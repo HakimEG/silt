@@ -57,6 +57,7 @@ const KINDS: Record<string, string> = {
   slides: 'Slides',
   canvas: 'Canvas',
   data: 'Data',
+  report: 'Report',
   doc: 'Doc',
   sheet: 'Sheet',
   whiteboard: 'Whiteboard',

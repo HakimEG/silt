@@ -9,6 +9,14 @@ pub use silt_proto::view::{
 };
 pub use silt_proto::{ChoiceAsked, QuestionAsked, QuestionFieldAsked, SignInAsked, SignInChoice, SignInShown};
 
+fn default_research_search_limit() -> u32 {
+    8
+}
+
+fn default_research_read_limit() -> usize {
+    12_000
+}
+
 impl Request {
     /// Whether it only reads what a page of the web UI shows. Such a request
     /// is answered ahead of other events, and between the steps of a long
@@ -33,6 +41,9 @@ impl Request {
                 | Request::ThreadSeen { .. }
                 | Request::Status
                 | Request::Asks
+                | Request::ResearchList
+                | Request::ResearchStatus { .. }
+                | Request::ResearchSearch { .. }
                 | Request::Approvals { .. }
                 | Request::MrList { .. }
                 | Request::Projects
@@ -524,6 +535,86 @@ pub enum Request {
     },
     /// Every ask on this machine, for the web UI.
     Asks,
+    /// Deep research runs on this machine (ADR 0164).
+    ResearchList,
+    ResearchStart {
+        input: silt_research::ResearchStartInput,
+    },
+    ResearchMcpStart {
+        thread: String,
+        question: String,
+        #[serde(default)]
+        effort: silt_research::Effort,
+        #[serde(default)]
+        sources: Vec<silt_research::SourceScope>,
+        #[serde(default)]
+        wait: bool,
+    },
+    ResearchApprove {
+        id: String,
+        #[serde(default)]
+        input: silt_research::ResearchApproveInput,
+    },
+    ResearchRevise {
+        id: String,
+        note: String,
+    },
+    ResearchSteer {
+        id: String,
+        note: String,
+    },
+    ResearchSynthesize {
+        id: String,
+    },
+    ResearchRetryWorker {
+        id: String,
+        worker: String,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+    },
+    ResearchStop {
+        id: String,
+    },
+    ResearchSaveToRepo {
+        id: String,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    ResearchStatus {
+        #[serde(default)]
+        thread: Option<String>,
+        #[serde(default)]
+        id: Option<String>,
+    },
+    ResearchSearch {
+        #[serde(default)]
+        thread: Option<String>,
+        query: String,
+        #[serde(default = "default_research_search_limit")]
+        limit: u32,
+    },
+    ResearchFetch {
+        thread: String,
+        url: String,
+    },
+    ResearchReadSource {
+        thread: String,
+        source_id: String,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "default_research_read_limit")]
+        limit: usize,
+    },
+    ResearchNote {
+        thread: String,
+        #[serde(default)]
+        source_ids: Vec<String>,
+        finding: String,
+        #[serde(default)]
+        quote: Option<String>,
+    },
     /// Who wrote each line of `path`, as seen from `cwd` (ADR 0042).
     Blame {
         cwd: PathBuf,
@@ -3218,6 +3309,8 @@ pub enum BusEvent {
     Agents,
     /// An agent asked another, or an ask moved on (ADR 0120).
     Asks,
+    /// A deep research run started, updated, or finished (ADR 0164).
+    Research,
     /// An import from the web UI has gone through `done` of its `total`
     /// sessions.
     Importing { done: usize, total: usize },
@@ -3279,7 +3372,14 @@ impl BusEvent {
             Self::Sample { ask, .. } | Self::SampleTool { ask, .. } => Some(format!("sample:{ask}")),
             Self::Room { .. } => Some("rooms".to_owned()),
             // Rare and small: every socket hears it, as any page may show a composer.
-            Self::Agents | Self::Asks | Self::Approvals | Self::Appearance | Self::Lan | Self::Lagged | Self::Beat => None,
+            Self::Agents
+            | Self::Asks
+            | Self::Research
+            | Self::Approvals
+            | Self::Appearance
+            | Self::Lan
+            | Self::Lagged
+            | Self::Beat => None,
         }
     }
 }
@@ -3587,6 +3687,39 @@ mod tests {
             silt_workspace::FolderRule::decl(&config),
             silt_workspace::PluginPolicy::decl(&config),
             silt_workspace::AskPolicy::decl(&config),
+            silt_workspace::ResearchPolicy::decl(&config),
+            silt_workspace::ResearchDefaults::decl(&config),
+            silt_research::Effort::decl(&config),
+            silt_research::SourceScope::decl(&config),
+            silt_research::WorkerIsolation::decl(&config),
+            silt_research::SubQuestion::decl(&config),
+            silt_research::ResearchPlan::decl(&config),
+            silt_research::RelatedReport::decl(&config),
+            silt_research::SourceKind::decl(&config),
+            silt_research::SourceStatus::decl(&config),
+            silt_research::SourceRecord::decl(&config),
+            silt_research::EvidenceNote::decl(&config),
+            silt_research::WorkerState::decl(&config),
+            silt_research::WorkerView::decl(&config),
+            silt_research::ResearchStage::decl(&config),
+            silt_research::VerificationStats::decl(&config),
+            silt_research::ResearchRunView::decl(&config),
+            silt_research::ResearchStartInput::decl(&config),
+            silt_research::ResearchApproveInput::decl(&config),
+            silt_research::ClaimVerdict::decl(&config),
+            silt_research::CoverageStatus::decl(&config),
+            silt_research::PlanCoverage::decl(&config),
+            silt_research::ReportDiagramFormat::decl(&config),
+            silt_research::ChartLegendItem::decl(&config),
+            silt_research::ChartBar::decl(&config),
+            silt_research::ChartPanel::decl(&config),
+            silt_research::ReportListItem::decl(&config),
+            silt_research::ReportBlock::decl(&config),
+            silt_research::ReportSection::decl(&config),
+            silt_research::ReportSourceUsed::decl(&config),
+            silt_research::ReportSourceReviewed::decl(&config),
+            silt_research::ClaimAudit::decl(&config),
+            silt_research::ReportDocument::decl(&config),
             silt_workspace::Judge::decl(&config),
             silt_workspace::OrgPlugin::decl(&config),
             silt_workspace::OrgPluginRule::decl(&config),

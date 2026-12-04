@@ -198,6 +198,9 @@ pub struct Defaults {
     /// 100 when unset (ADR 0146).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_limit_mib: Option<u32>,
+    /// Deep research defaults for this workspace (ADR 0164).
+    #[serde(default, skip_serializing_if = "crate::ResearchDefaults::is_empty")]
+    pub research: crate::ResearchDefaults,
 }
 
 /// An agent's mode and settings (its model, effort, …) by the ids the

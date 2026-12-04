@@ -19,6 +19,16 @@ Start a chat: an agent CLI in a new folder of its own rather than a project, rec
 - `--workspace <WORKSPACE>`: The workspace it's in, by id; the default workspace otherwise
 - `<ARGS>`: Arguments passed on to the agent, after `--`
 
+## `silt research`
+
+Start a Deep Research investigation producing a citation-verified report artifact
+
+- `<QUESTION>`: The research question to investigate
+- `--effort <EFFORT>`: Investigation depth: quick, standard, or thorough
+- `--chat`: Start in a standalone chat rather than the current git repository
+- `--skip-plan`: Start parallel workers automatically without pausing to review the research plan
+- `--workspace <WORKSPACE>`: The workspace it's in, by id; the default workspace otherwise
+
 ## `silt claude`
 
 Run Claude Code with Silt recording the session and every file edit

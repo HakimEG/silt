@@ -381,7 +381,7 @@ export type BusEvent = { "event": "threads" } | { "event": "thread", thread: str
  * when the words these pieces add to began, as `AgentStatus`'s
  * `said_after`.
  */
-after: number | null, } | { "event": "inbox" } | { "event": "mrs" } | { "event": "agents" } | { "event": "asks" } | { "event": "importing", done: number, total: number, } | { "event": "sample", ask: string, text: string, } | { "event": "sample_tool", ask: string, call: number, name: string, input: unknown, } | { "event": "room", deliveries: unknown, } | { "event": "approvals" } | { "event": "appearance" } | { "event": "lan" } | { "event": "lagged" } | { "event": "beat" };
+after: number | null, } | { "event": "inbox" } | { "event": "mrs" } | { "event": "agents" } | { "event": "asks" } | { "event": "research" } | { "event": "importing", done: number, total: number, } | { "event": "sample", ask: string, text: string, } | { "event": "sample_tool", ask: string, call: number, name: string, input: unknown, } | { "event": "room", deliveries: unknown, } | { "event": "approvals" } | { "event": "appearance" } | { "event": "lan" } | { "event": "lagged" } | { "event": "beat" };
 
 export type DataClass = "location";
 
@@ -2463,6 +2463,112 @@ at_once?: number | null,
  */
 further?: boolean | null, };
 
+export type ResearchPolicy = { 
+/**
+ * Whether agents may start deep research via MCP (`silt_research`); allowed when unset.
+ */
+mcp_allowed?: boolean | null, 
+/**
+ * Maximum concurrent workers per research run; [`RESEARCH_MAX_PARALLEL`] when unset.
+ */
+max_parallel?: number | null, 
+/**
+ * Require public web workers to run in Silt's sandbox (ADR 0093); refuses web workers if unavailable.
+ */
+sandbox_web_workers?: boolean | null, 
+/**
+ * Restrict automated research workers and verifiers to these agents (and enables explicit ADR 0156 opt-in).
+ */
+agents?: Array<AgentKey> | null, 
+/**
+ * Org-mandated search plugin id (e.g. `brave-search`, `tavily`, `exa`).
+ */
+search_plugin?: string | null, 
+/**
+ * Org-mandated verifier agent/model (locks the Critic choice).
+ */
+verifier?: Judge | null, };
+
+export type ResearchDefaults = { lead?: Judge | null, worker?: Judge | null, verifier?: Judge | null, 
+/**
+ * `quick`, `standard`, or `thorough`.
+ */
+effort?: string | null, max_parallel?: number | null, search_plugin?: string | null, sandbox_web_workers?: boolean | null, review_plan?: boolean | null, };
+
+export type Effort = "quick" | "standard" | "thorough";
+
+export type SourceScope = "web" | "repo" | "attachments" | "past_reports" | "plugins";
+
+export type WorkerIsolation = "web_sandboxed" | "web_unsandboxed" | "local_offline";
+
+export type SubQuestion = { id: string, question: string, sources: Array<SourceScope>, counter_check: boolean, enabled: boolean, isolation: WorkerIsolation, };
+
+export type ResearchPlan = { refined_question: string, sub_questions: Array<SubQuestion>, notes?: string | null, related_reports?: Array<RelatedReport>, };
+
+export type RelatedReport = { thread: string, artifact_id: string, title: string, verified_claims: number, total_claims: number, created_ms: number, };
+
+export type SourceKind = "web" | "repo" | "attachment" | "doi" | "past_report" | "plugin";
+
+export type SourceStatus = "ok" | "paywalled" | "blocked" | "broken";
+
+export type SourceRecord = { id: string, url: string, final_url?: string | null, domain: string, title: string, kind: SourceKind, status: SourceStatus, http_status?: number | null, fetched_ms: number, blob_hash?: string | null, bytes: number, excerpt: string, reason?: string | null, worker_id?: string | null, };
+
+export type EvidenceNote = { id: string, worker_id: string, source_ids: Array<string>, finding: string, quote?: string | null, created_ms: number, };
+
+export type WorkerState = "queued" | "running" | "done" | "failed" | "stopped";
+
+export type WorkerView = { id: string, sub_question_id: string, question: string, thread?: string | null, agent: string, agent_name: string, model?: string | null, isolation: WorkerIsolation, counter_check: boolean, state: WorkerState, sources_count: number, blocked_count: number, brief?: string | null, why?: string | null, started_ms?: number | null, ended_ms?: number | null, };
+
+export type ResearchStage = "scoping" | "awaiting_plan" | "investigating" | "synthesizing" | "verifying" | "done" | "failed" | "stopped";
+
+export type VerificationStats = { total_claims: number, verified: number, partial: number, contradicted: number, unverified: number, broken: number, urls_checked: number, urls_ok: number, dois_checked: number, dois_valid: number, quotes_checked: number, quotes_matched: number, questions_covered: number, questions_total: number, };
+
+export type ResearchRunView = { id: string, thread: string, workspace: string, question: string, title: string, effort: Effort, sources_enabled: Array<SourceScope>, review_plan: boolean, max_parallel: number, stage: ResearchStage, lead_agent: string, lead_agent_name: string, lead_model?: string | null, worker_agent: string, worker_agent_name: string, worker_model?: string | null, verifier_agent?: string | null, verifier_agent_name?: string | null, verifier_model?: string | null, sandbox_web_workers: boolean, sandbox_available: boolean, offline: boolean, plan?: ResearchPlan | null, workers: Array<WorkerView>, sources: Array<SourceRecord>, notes: Array<EvidenceNote>, steers?: Array<string>, report_artifact_id?: string | null, report_version?: number | null, verification?: VerificationStats | null, error?: string | null, sandbox_blocked: boolean, started_ms: number, ended_ms?: number | null, };
+
+export type ResearchStartInput = { question: string, effort: Effort, sources: Array<SourceScope>, review_plan: boolean, max_parallel?: number | null, lead_agent?: string | null, lead_model?: string | null, worker_agent?: string | null, worker_model?: string | null, verifier_agent?: string | null, verifier_model?: string | null, 
+/**
+ * Start inside an existing thread rather than creating a new chat/project thread.
+ */
+thread?: string | null, 
+/**
+ * Create a new project thread in this clone path when `thread` is unset and `chat` is false.
+ */
+clone?: string | null, chat: boolean, workspace?: string | null, branch?: string | null, worktree: boolean, };
+
+export type ResearchApproveInput = { effort?: Effort | null, max_parallel?: number | null, sub_questions?: Array<SubQuestion> | null, local_only_fallback: boolean, };
+
+export type ClaimVerdict = "verified" | "partial" | "contradicted" | "unverified" | "broken";
+
+export type CoverageStatus = "covered" | "partial" | "gap";
+
+export type PlanCoverage = { id: string, question: string, status: CoverageStatus, note?: string | null, };
+
+export type ReportDiagramFormat = "mermaid" | "svg";
+
+export type ChartLegendItem = { label: string, 
+/**
+ * `accent`, `series`, `best`, or `muted` (mapped to Nous tokens by the viewer).
+ */
+tone: string, };
+
+export type ChartBar = { label: string, value: number, display?: string | null, tone: string, };
+
+export type ChartPanel = { title: string, scale?: string | null, max?: number | null, bars: Array<ChartBar>, };
+
+export type ReportListItem = { lead?: string | null, text: string, citations?: Array<string>, };
+
+export type ReportBlock = { "type": "paragraph", text: string, citations?: Array<string>, } | { "type": "list", ordered: boolean, items: Array<ReportListItem>, } | { "type": "diagram", title: string, format: ReportDiagramFormat, source: string, caption?: string | null, sources?: Array<string>, } | { "type": "chart", title: string, legend?: Array<ChartLegendItem>, panels: Array<ChartPanel>, caption?: string | null, sources?: Array<string>, } | { "type": "table", title?: string | null, headers: Array<string>, rows: Array<Array<string>>, caption?: string | null, sources?: Array<string>, } | { "type": "callout", title: string, text: string, tone?: string | null, };
+
+export type ReportSection = { id: string, heading: string, level: number, blocks: Array<ReportBlock>, };
+
+export type ReportSourceUsed = { id: string, title: string, domain: string, url: string, kind: SourceKind, status: SourceStatus, http_status?: number | null, fetched_ms: number, excerpt?: string | null, };
+
+export type ReportSourceReviewed = { id: string, title: string, domain: string, url: string, kind: SourceKind, status: SourceStatus, reason?: string | null, };
+
+export type ClaimAudit = { id: string, claim: string, source_ids: Array<string>, verdict: ClaimVerdict, quote?: string | null, quote_matched: boolean, note?: string | null, };
+
+export type ReportDocument = { title: string, summary?: string | null, effort: Effort, duration_ms: number, lead_model?: string | null, verifier_model?: string | null, run_id?: string | null, plan_coverage?: Array<PlanCoverage>, sections: Array<ReportSection>, sources_used: Array<ReportSourceUsed>, sources_reviewed: Array<ReportSourceReviewed>, claims: Array<ClaimAudit>, };
+
 export type Judge = { "kind": "thread" } | { "kind": "agent", agent: string, model?: string | null, };
 
 export type OrgPlugin = { id: string, git: string, 
@@ -2512,7 +2618,11 @@ auto_judge?: Judge | null,
  * Files over this many MiB are recorded by path and size, never read;
  * 100 when unset (ADR 0146).
  */
-record_limit_mib?: number | null, };
+record_limit_mib?: number | null, 
+/**
+ * Deep research defaults for this workspace (ADR 0164).
+ */
+research?: ResearchDefaults, };
 
 export type AgentDefaults = { mode?: string | null, settings?: { [key in string]: string }, };
 
@@ -2629,7 +2739,11 @@ asks?: AskPolicy,
  * Who checks commands on Auto for an agent without an auto mode,
  * whatever a thread or the workspace's defaults choose (ADR 0132).
  */
-auto_judge?: Judge | null, };
+auto_judge?: Judge | null, 
+/**
+ * Deep research limits and isolation rules (ADR 0164).
+ */
+research?: ResearchPolicy, };
 
 export type Network = "none" | "gateway" | "full" | "host";
 

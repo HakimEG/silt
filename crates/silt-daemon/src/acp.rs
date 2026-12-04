@@ -1883,7 +1883,9 @@ impl Core {
             AcpEvent::Started(Err(error)) => {
                 run.error = Some(error.clone());
                 run.state = AgentState::Error;
-                self.ask_ended_early(thread, format!("it couldn't start: {error}")).await;
+                let why = format!("it couldn't start: {error}");
+                self.ask_ended_early(thread, why.clone()).await;
+                self.research_ended_early(thread, why).await;
             }
             AcpEvent::Login { .. } => unreachable!("handled by acp_event"),
             AcpEvent::Agent(silt_acp::Event::Ready {
@@ -2001,7 +2003,9 @@ impl Core {
             AcpEvent::Agent(silt_acp::Event::SignIn(methods)) => {
                 let name = run.info.name.clone();
                 self.sign_in_needed(thread, methods).await?;
-                self.ask_ended_early(thread, format!("{name} needs you to sign in to it on this machine")).await;
+                let why = format!("{name} needs you to sign in to it on this machine");
+                self.ask_ended_early(thread, why.clone()).await;
+                self.research_ended_early(thread, why).await;
             }
             AcpEvent::Agent(silt_acp::Event::Context { used, size }) => run.context = Some(ContextUse { used, size }),
             AcpEvent::Agent(silt_acp::Event::TurnUsage { input, output }) => {
@@ -2048,7 +2052,8 @@ impl Core {
                 let said = std::mem::take(&mut run.last_said);
                 let stopped = run.stopped;
                 self.questions_dropped(thread).await?;
-                self.ask_turn_ended(thread, &reason, stopped, said).await;
+                self.ask_turn_ended(thread, &reason, stopped, said.clone()).await;
+                self.research_turn_ended(thread, &reason, stopped, said).await;
                 if !signing_in && self.restart_for_folders(thread).await {
                     return Ok(());
                 }
@@ -2070,7 +2075,8 @@ impl Core {
                 }
                 let why = run.error.clone().unwrap_or_else(|| "its agent stopped".to_owned());
                 self.close_agent_session(thread).await?;
-                self.ask_ended_early(thread, why).await;
+                self.ask_ended_early(thread, why.clone()).await;
+                self.research_ended_early(thread, why).await;
             }
         }
         Ok(())
@@ -2119,7 +2125,11 @@ impl Core {
             return Ok(());
         }
         // An asked agent starts with only what it was asked (ADR 0120).
-        let primer = if self.asks.asked_in(thread).is_some() { None } else { self.primer(thread) };
+        let primer = if self.asks.asked_in(thread).is_some() || self.research.is_isolated_thread(thread) {
+            None
+        } else {
+            self.primer(thread)
+        };
         let id = uuid::Uuid::now_v7().simple().to_string();
         self.register_session(NewSession {
             agent: &acp::Acp,

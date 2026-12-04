@@ -129,7 +129,9 @@ export function KindIcon({ kind, className }: { kind: string; className?: string
               ? 'play'
               : kind === 'data'
                 ? 'list'
-                : 'file'
+                : kind === 'report'
+                  ? 'compass'
+                  : 'file'
   return <Icon name={name} className={className} />
 }
 

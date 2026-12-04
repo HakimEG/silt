@@ -141,6 +141,18 @@ pub enum Event {
     },
     /// What a judge of Auto's check answered (ADR 0132).
     Judged(Box<crate::judges::Judged>),
+    /// Clean HTTP fetch completed off-core for a Deep Research run (ADR 0164).
+    ResearchFetched {
+        run_id: String,
+        worker_id: Option<String>,
+        result: Box<crate::fetch::FetchResult>,
+        reply: oneshot::Sender<Response>,
+    },
+    /// Background DOI/arXiv existence checks finished for a Deep Research run.
+    ResearchDoiChecked {
+        run_id: String,
+        results: Vec<(String, bool)>,
+    },
     /// An agent's `silt_escalate` waited as long as it may.
     EscalationWaited {
         thread: ThreadId,
@@ -412,6 +424,8 @@ pub struct Core {
     pub(crate) agent_runs: HashMap<ThreadId, silt_store::AgentRunRecord>,
     /// Agents asking other agents (ADR 0120).
     pub(crate) asks: crate::asks::Asks,
+    /// Deep research runs on this machine (ADR 0164).
+    pub(crate) research: crate::research::ResearchState,
     /// The judges threads chose for Auto's check (ADR 0132).
     pub(crate) judges: crate::judges::Judges,
     /// What each thread's summary reads from its log, with the family's log
@@ -882,6 +896,7 @@ impl Core {
             bus,
             agent_runs: HashMap::new(),
             asks: crate::asks::Asks::load(data_dir),
+            research: crate::research::ResearchState::load(data_dir),
             judges: crate::judges::Judges::load(data_dir),
             summary_folds: Mutex::new(HashMap::new()),
             personal: crate::personal::Personal::default(),
@@ -1007,6 +1022,43 @@ impl Core {
                     Err(error) => {
                         let _ = reply.send(to_response::<()>(Err(error)));
                     }
+                }
+                return;
+            }
+            if let Request::ResearchMcpStart { .. }
+            | Request::ResearchFetch { .. }
+            | Request::ResearchReadSource { .. }
+            | Request::ResearchNote { .. }
+            | Request::ResearchStatus { .. }
+            | Request::ResearchSearch { .. } = &*asking
+            {
+                let thread = match self.run_thread(&token).await.and_then(|t| self.find_thread(&t)) {
+                    Ok(thread) => thread,
+                    Err(error) => {
+                        let _ = reply.send(to_response::<()>(Err(error)));
+                        return;
+                    }
+                };
+                match *asking {
+                    Request::ResearchMcpStart { question, effort, sources, wait, .. } => {
+                        self.research_mcp_start(thread, question, effort, sources, wait, reply).await;
+                    }
+                    Request::ResearchFetch { url, .. } => {
+                        self.research_fetch(thread, url, reply);
+                    }
+                    Request::ResearchReadSource { source_id, offset, limit, .. } => {
+                        let _ = reply.send(to_response(self.research_read_source(thread, &source_id, offset, limit).await));
+                    }
+                    Request::ResearchNote { source_ids, finding, quote, .. } => {
+                        let _ = reply.send(to_response(self.research_note(thread, source_ids, finding, quote)));
+                    }
+                    Request::ResearchStatus { id, .. } => {
+                        let _ = reply.send(to_response(self.research_status(Some(thread), id.as_deref())));
+                    }
+                    Request::ResearchSearch { query, limit, .. } => {
+                        let _ = reply.send(to_response(self.research_search_past(Some(thread), &query, limit).await));
+                    }
+                    _ => unreachable!(),
                 }
                 return;
             }
@@ -1159,6 +1211,24 @@ impl Core {
             }
             return;
         }
+        if let Request::ResearchMcpStart { thread, question, effort, sources, wait } = request {
+            match self.find_thread(&thread) {
+                Ok(thread) => self.research_mcp_start(thread, question, effort, sources, wait, reply).await,
+                Err(error) => {
+                    let _ = reply.send(to_response::<()>(Err(error)));
+                }
+            }
+            return;
+        }
+        if let Request::ResearchFetch { thread, url } = request {
+            match self.find_thread(&thread) {
+                Ok(thread) => self.research_fetch(thread, url, reply),
+                Err(error) => {
+                    let _ = reply.send(to_response::<()>(Err(error)));
+                }
+            }
+            return;
+        }
         let response = match request {
             Request::OnServer { .. } => Response::error("a request names one server at a time"),
             Request::Escalate { .. } => Response::error("an escalation is answered above"),
@@ -1171,6 +1241,40 @@ impl Core {
                 Err(error) => Response::error(error),
             },
             Request::Asks => Response::ok(self.asks_view()),
+            Request::ResearchList => Response::ok(self.research_views()),
+            Request::ResearchStart { input } => to_response(self.research_start(input, None).await),
+            Request::ResearchMcpStart { .. } | Request::ResearchFetch { .. } => Response::error("handled above"),
+            Request::ResearchApprove { id, input } => to_response(self.research_approve(&id, input).await),
+            Request::ResearchRevise { id, note } => to_response(self.research_revise(&id, note).await),
+            Request::ResearchSteer { id, note } => to_response(self.research_steer(&id, note).await),
+            Request::ResearchSynthesize { id } => to_response(self.research_synthesize_now(&id).await),
+            Request::ResearchRetryWorker { id, worker, agent, model } => {
+                to_response(self.research_retry_worker(&id, &worker, agent, model).await)
+            }
+            Request::ResearchStop { id } => to_response(self.research_stop(&id).await),
+            Request::ResearchSaveToRepo { id, path } => to_response(self.research_save_to_repo(&id, path).await),
+            Request::ResearchStatus { thread, id } => {
+                let tid = thread.as_deref().map(|t| self.find_thread(t)).transpose();
+                match tid {
+                    Ok(tid) => to_response(self.research_status(tid, id.as_deref())),
+                    Err(error) => Response::error(error),
+                }
+            }
+            Request::ResearchSearch { thread, query, limit } => {
+                let tid = thread.as_deref().map(|t| self.find_thread(t)).transpose();
+                match tid {
+                    Ok(tid) => to_response(self.research_search_past(tid, &query, limit).await),
+                    Err(error) => Response::error(error),
+                }
+            }
+            Request::ResearchReadSource { thread, source_id, offset, limit } => match self.find_thread(&thread) {
+                Ok(tid) => to_response(self.research_read_source(tid, &source_id, offset, limit).await),
+                Err(error) => Response::error(error),
+            },
+            Request::ResearchNote { thread, source_ids, finding, quote } => match self.find_thread(&thread) {
+                Ok(tid) => to_response(self.research_note(tid, source_ids, finding, quote)),
+                Err(error) => Response::error(error),
+            },
             Request::Askable { .. }
             | Request::Ask { .. }
             | Request::AskWait { .. }

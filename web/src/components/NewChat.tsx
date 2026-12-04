@@ -18,8 +18,10 @@ import { AgentChip, PermissionChip } from './AgentPickers'
 import { SandboxChip } from './SandboxChip'
 import { UsageRing } from './UsageRing'
 import { ComposerBox } from './Composer'
+import { DeepResearchChip } from './DeepResearchChip'
 import { WorkspaceLine } from './NewThread'
 import { Page } from './Page'
+import { type DeepResearchConfig, defaultDeepResearchConfig } from '../research'
 
 /**
  * A new chat (ADR 0059): New thread's composer with only what a chat needs. It works in a folder of its own, so there's
@@ -45,6 +47,7 @@ export function NewChat() {
     setChosenMode(mode)
   }
   const [prompt, setPrompt] = useDraft(NEW_CHAT_DRAFT)
+  const [deepResearch, setDeepResearch] = useState<DeepResearchConfig | null>(null)
   const [error, setError] = useState<string>()
   const [starting, setStarting] = useState(false)
   const agents = choices.data?.agents ?? []
@@ -95,6 +98,40 @@ export function NewChat() {
       return
     }
     if (!agent) return
+    if (deepResearch) {
+      if (!prompt.trim()) {
+        setError('Enter a research question to start Deep Research.')
+        return
+      }
+      setStarting(true)
+      api
+        .researchStart({
+          question: prompt.trim(),
+          effort: deepResearch.effort,
+          sources: deepResearch.sources,
+          review_plan: deepResearch.reviewPlan,
+          chat: true,
+          workspace: workspaceId ?? null,
+          lead_agent: agent,
+        })
+        .then(
+          (run) => {
+            clear()
+            setPrompt('')
+            setDeepResearch(null)
+            void queries.invalidateQueries({ queryKey: keys.threads })
+            void queries.invalidateQueries({ queryKey: keys.research })
+            if (!background) {
+              void navigate({ to: '/t/$id', params: { id: run.thread } })
+              return
+            }
+            toast(`Deep research started: ${run.title}`, 'ok')
+          },
+          (failure: unknown) => setError(message(failure)),
+        )
+        .finally(() => setStarting(false))
+      return
+    }
     setStarting(true)
     api
       .startAgent(
@@ -167,11 +204,30 @@ export function NewChat() {
               if (next?.mode !== undefined) chooseMode(next.mode)
               else if (next) setPreset(next.preset)
             }}
-            placeholder="Ask anything: which part to buy, how something works, a quick script. It works in a folder of its own."
+            placeholder={
+              deepResearch
+                ? 'Ask an open-ended question to research thoroughly across web and documents…'
+                : 'Ask anything: which part to buy, how something works, a quick script. It works in a folder of its own.'
+            }
             onFiles={attach}
             onRefused={setError}
             commands={seen?.commands}
-            below={<AttachedFiles files={attached} onRemove={remove} />}
+            below={
+              <>
+                {deepResearch && (
+                  <div className="mb-1.5 flex items-center">
+                    <DeepResearchChip
+                      config={deepResearch}
+                      onChange={setDeepResearch}
+                      onRemove={() => setDeepResearch(null)}
+                      hasRepo={false}
+                      workspace={workspace}
+                    />
+                  </div>
+                )}
+                <AttachedFiles files={attached} onRemove={remove} />
+              </>
+            }
             tools={
               <>
                 {agents.length > 0 && (
@@ -224,7 +280,18 @@ export function NewChat() {
             attach={ATTACH}
             enter="start"
             send={{ label: 'Start', title: 'Start and open it', disabled: !ready, busy: starting, submit: true }}
-            menu={[{ label: 'Start in the background', icon: 'clock' as const, onSelect: () => start(true), disabled: !ready }]}
+            menu={[
+              {
+                label: 'Deep research',
+                icon: 'compass' as const,
+                checked: Boolean(deepResearch),
+                onSelect: () =>
+                  setDeepResearch((cur) =>
+                    cur ? null : defaultDeepResearchConfig(false, Boolean(workspace?.effective.local_only)),
+                  ),
+              },
+              { label: 'Start in the background', icon: 'clock' as const, onSelect: () => start(true), disabled: !ready },
+            ]}
           />
           <p className="mt-2.5 px-0.5 text-xs text-fg-2">
             {`On ${device}, in a folder of its own. Private to you${synced ? ', and on your other devices too' : ''}.`}
