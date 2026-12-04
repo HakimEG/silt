@@ -99,9 +99,9 @@ test('the Computer tab in each state', async ({ page }) => {
   }
   await shoot(page, 'live', live)
 
+  await control(page, 'take_over')
   await shoot(page, 'taken-over', async (shown) => {
-    const take = panel(shown).getByRole('button', { name: 'Take over' })
-    if (await take.isVisible()) await take.click()
+    await expect(page.getByRole('toolbar', { name: 'the computer' })).toContainText('You have it')
     await expect(panel(shown).getByRole('application').locator('img')).toHaveAttribute('src', /^blob:/)
     await shown.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
   })
