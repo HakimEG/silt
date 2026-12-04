@@ -13,6 +13,8 @@ mod secrets;
 mod wsl;
 
 #[cfg(target_os = "linux")]
+pub mod atspi;
+#[cfg(target_os = "linux")]
 pub mod sandbox;
 #[cfg(unix)]
 pub mod seatbelt;
@@ -20,8 +22,6 @@ pub mod seatbelt;
 pub mod serial;
 #[cfg(target_os = "linux")]
 pub mod x11;
-#[cfg(target_os = "linux")]
-pub mod atspi;
 
 #[cfg(unix)]
 mod unix;

@@ -24,8 +24,8 @@ use atspi::proxy::value::ValueProxyBlocking;
 use atspi::{CoordType, Interface, InterfaceSet, State, StateSet};
 use zbus::blocking::Connection;
 use zbus::blocking::proxy::Builder;
-use zbus::proxy::CacheProperties;
 use zbus::names::OwnedUniqueName;
+use zbus::proxy::CacheProperties;
 use zbus::proxy::Defaults;
 use zbus::zvariant::OwnedObjectPath;
 
@@ -256,7 +256,7 @@ impl Accessibility {
         Some(text.chars().take(MAX_VALUE).collect())
     }
 
-    pub fn act(&self, handle: &Handle, act: Act<'static>) -> Result<Acted, AtspiError> {
+    pub fn act(&self, handle: &Handle, act: Act<'_>) -> Result<Acted, AtspiError> {
         let node: AccessibleProxyBlocking<'static> = self.proxy(handle)?;
         let interfaces = node.get_interfaces()?;
         let states = node.get_state()?;
@@ -322,8 +322,7 @@ impl Accessibility {
             }
         }
         if interfaces.contains(Interface::Component) {
-            let (x, y, width, height) =
-                self.proxy::<ComponentProxyBlocking<'static>>(handle)?.get_extents(CoordType::Screen)?;
+            let (x, y, width, height) = self.proxy::<ComponentProxyBlocking<'static>>(handle)?.get_extents(CoordType::Screen)?;
             if width > 0 && height > 0 {
                 let (x, y) = Bounds { x, y, width, height }.centre();
                 return Ok(Acted::ClickAt(x, y));
@@ -385,9 +384,8 @@ mod tests {
 
     #[test]
     fn states_a_model_reads() {
-        let states: StateSet = [State::Enabled, State::Sensitive, State::Focused, State::Expandable, State::Showing]
-            .into_iter()
-            .collect();
+        let states: StateSet =
+            [State::Enabled, State::Sensitive, State::Focused, State::Expandable, State::Showing].into_iter().collect();
         assert_eq!(state_names(states), ["focused", "collapsed"]);
         assert_eq!(state_names(StateSet::from(State::Showing)), ["disabled"]);
     }

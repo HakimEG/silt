@@ -223,10 +223,7 @@ fn ax_acts_answer_with_what_changed() {
     d.desktop.next_tree = Some(window("clicks: 1", vec![node(":1.7", "push button", "Reset")]));
     let r = d.call("ax", json!({"mode": "act", "actions": [{"type": "click", "ref": "r2"}]}));
     assert_eq!(envelope(&r)["ok"], true);
-    assert_eq!(
-        text(&r)[1],
-        "~ label \"clicks: 1\" [r3], was label \"clicks: 0\"\n+ push button \"Reset\" [r4] in r1\n"
-    );
+    assert_eq!(text(&r)[1], "~ label \"clicks: 1\" [r3], was label \"clicks: 0\"\n+ push button \"Reset\" [r4] in r1\n");
     let r = d.call("ax", json!({"mode": "act", "actions": [{"type": "click", "ref": "r4"}]}));
     assert_eq!(envelope(&r)["ok"], true, "a ref a diff gave acts like a snapshot's");
     assert_eq!(d.desktop.acted.last().map(|a| a.0.as_str()), Some(":1.7"));

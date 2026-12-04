@@ -204,12 +204,8 @@ pub(crate) mod tests {
     #[test]
     fn long_diffs_are_cut() {
         let before = node("root", "frame", "App", vec![]);
-        let after = node(
-            "root",
-            "frame",
-            "App",
-            (0..MAX_DIFF + 7).map(|i| node(&format!("n{i}"), "label", "x", vec![])).collect(),
-        );
+        let after =
+            node("root", "frame", "App", (0..MAX_DIFF + 7).map(|i| node(&format!("n{i}"), "label", "x", vec![])).collect());
         let text = diff(&before, &after, &mut Vec::new()).expect("changed");
         assert!(text.ends_with("… 7 more changes: take a new snapshot.\n"), "{text}");
     }
