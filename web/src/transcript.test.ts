@@ -178,6 +178,12 @@ test('a call still waiting for its result says what it is doing, while its turn 
   expect(toolSummary(entries)).toBe('Edited 1 file, read 1 file')
 })
 
+test('a command the agent is still writing is written, not run, until its command comes', () => {
+  const placeholder = call(0, 'a', 'execute', '')
+  expect(toolSummary([placeholder], true)).toBe('Writing 1 command')
+  expect(toolSummary([placeholder, call(1, 'a', 'execute', 'ls')], true)).toBe('Running 1 command')
+})
+
 test('a command says how its tests went, and an image how big it is', () => {
   expect(testsOf('running 2 tests\ntest result: ok. 2 passed; 0 failed; 0 ignored')).toEqual({ passed: 2, failed: 0 })
   expect(testsOf('test result: FAILED. 1 passed; 1 failed')).toEqual({ passed: 1, failed: 1 })

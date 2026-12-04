@@ -6,7 +6,18 @@ import { AudioPlayer } from './Audio'
 import { KeptHereOnly, MediaViewer } from './Media'
 import { LiveQuestions } from '../liveQuestions'
 import { message } from '../query'
-import { duration, imageSize, kindOf, proposedPlan, shortCommand, tailOf, testsOf, toolOf, type ToolStep } from '../transcript'
+import {
+  duration,
+  imageSize,
+  kindOf,
+  proposedPlan,
+  shortCommand,
+  tailOf,
+  testsOf,
+  toolOf,
+  unwritten,
+  type ToolStep,
+} from '../transcript'
 import { LiveTool, TranscriptDetail } from '../detail'
 import { useNow } from '../now'
 import { Button, Icon, Kbd, Spinner, Tag, type Tone, cx } from '../ui'
@@ -340,12 +351,14 @@ export function CommandCard({ step, card = false, running = false }: { step: Too
   const shortened = useMemo(() => tailOf(output), [output])
   // What its page left out counts among the lines a click shows.
   const tail = result?.cut ? { ...shortened, hidden: result.cut.lines - shortened.lines.length } : shortened
-  const command = call.tool?.subject ?? toolOf(call.text).name
-  const action = call.tool?.detail?.trim()
+  const writing = under && unwritten(step)
+  const command = writing ? '' : (call.tool?.subject ?? toolOf(call.text).name)
+  const action = writing ? 'Writing a command' : call.tool?.detail?.trim()
   const asked = useContext(LiveQuestions)
   const waiting = asked?.awaiting.includes(call.tool?.id ?? '') ?? false
   const checking = asked?.checking.includes(call.tool?.id ?? '') ?? false
-  const openable = under || Boolean(output.trim()) || step.images.length > 0 || command.length > 80 || command.includes('\n')
+  const openable =
+    (under && !writing) || Boolean(output.trim()) || step.images.length > 0 || command.length > 80 || command.includes('\n')
   return (
     <div data-testid="command" className={cx('text-xs', card && 'overflow-hidden rounded-md border border-line bg-elevated')}>
       <button
@@ -353,7 +366,7 @@ export function CommandCard({ step, card = false, running = false }: { step: Too
         aria-expanded={openable ? open : undefined}
         disabled={!openable}
         onClick={() => setOpen(!open)}
-        title={command}
+        title={command || undefined}
         className={cx(
           'group/row flex w-full min-w-0 items-center gap-2 text-left max-md:min-h-11',
           card ? 'px-3 py-1.5' : 'py-px',
@@ -374,7 +387,7 @@ export function CommandCard({ step, card = false, running = false }: { step: Too
         >
           {action ?? <span className="font-mono">{shortCommand(command.trim().split('\n')[0]!)}</span>}
         </span>
-        {action && (
+        {action && command && (
           <span className="min-w-0 flex-1 truncate font-mono text-output text-fg-3 max-sm:hidden">
             {shortCommand(command.trim().split('\n')[0]!)}
           </span>
@@ -389,17 +402,25 @@ export function CommandCard({ step, card = false, running = false }: { step: Too
               outcome?.failed ? 'text-danger' : waiting ? 'text-warn-fg' : 'text-fg-2',
             )}
           >
-            {waiting ? 'waiting for you' : under ? <Running since={call.time_ms} /> : commandStatus(step)}
+            {waiting ? (
+              'waiting for you'
+            ) : under ? (
+              <Running since={call.time_ms} doing={writing ? 'writing' : 'running'} />
+            ) : (
+              commandStatus(step)
+            )}
           </span>
         )}
       </button>
       {!card && <RefusedReason step={step} />}
       {open && (
         <div className={cx('flex flex-col gap-1.5', card ? 'px-3 py-2' : 'mt-1 ml-5 rounded-sm bg-bg px-2.5 py-2')}>
-          <pre className="font-mono text-output whitespace-pre-wrap text-fg-1 [overflow-wrap:anywhere]">
-            <span className="text-fg-2">$ </span>
-            {command}
-          </pre>
+          {command && (
+            <pre className="font-mono text-output whitespace-pre-wrap text-fg-1 [overflow-wrap:anywhere]">
+              <span className="text-fg-2">$ </span>
+              {command}
+            </pre>
+          )}
           {output.trim() && (
             <pre
               data-testid={under ? 'tool-output' : undefined}
@@ -441,12 +462,12 @@ export function CommandCard({ step, card = false, running = false }: { step: Too
 }
 
 /** A command under way, and how long it has run; its output is a click away. */
-function Running({ since }: { since: number }) {
+function Running({ since, doing }: { since: number; doing: 'running' | 'writing' }) {
   const now = useNow(1000)
   const seconds = Math.max(0, Math.floor((now - since) / 1000))
   return (
     <span>
-      running{' '}
+      {doing}{' '}
       <span data-volatile>
         · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
       </span>

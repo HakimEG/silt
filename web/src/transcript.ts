@@ -299,10 +299,19 @@ export function kindOf(call: HistoryEntry): string {
   return EDITS.has(name) ? 'edit' : file ? 'read' : 'other'
 }
 
+/**
+ * A command the agent is still writing: Claude's ACP adapter announces a call as the model starts it, titled
+ * "Terminal", and gives its command only once the model has written all of it, which for a long script takes a while.
+ */
+export function unwritten(step: ToolStep): boolean {
+  return !step.result && step.call !== null && kindOf(step.call) === 'execute' && !step.call.tool?.subject
+}
+
 // What changed things comes first: edits, then commands, then what only looked.
 const SAID: Record<string, [string, string, string]> = {
   edit: ['edited', 'file', 'files'],
   execute: ['ran', 'command', 'commands'],
+  unwritten: ['wrote', 'command', 'commands'],
   subagent: ['started', 'subagent', 'subagents'],
   question: ['asked', 'question', 'questions'],
   search: ['searched', 'pattern', 'patterns'],
@@ -317,6 +326,7 @@ const DOING: Record<string, string> = {
   search: 'searching',
   read: 'reading',
   execute: 'running',
+  unwritten: 'writing',
   subagent: 'waiting on',
   edit: 'editing',
   question: 'asking',
@@ -333,8 +343,14 @@ export function toolSummary(entries: HistoryEntry[], live = false, most = Infini
   for (const step of stepsOf(entries)) {
     const call = step.call
     if (!call) continue
-    const kind = call.plan ? 'plan' : kindOf(call) in SAID ? kindOf(call) : 'other'
     const counts = step.result || !live ? done : doing
+    const kind = call.plan
+      ? 'plan'
+      : counts === doing && unwritten(step)
+        ? 'unwritten'
+        : kindOf(call) in SAID
+          ? kindOf(call)
+          : 'other'
     const which = (kind === 'read' || kind === 'edit') && call.tool?.subject ? call.tool.subject : String(call.index)
     counts.set(kind, (counts.get(kind) ?? new Set()).add(which))
   }

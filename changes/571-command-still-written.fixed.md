@@ -1,0 +1,1 @@
+- A command an agent is still writing, such as a long PowerShell script from Claude, reads "Writing a command" with how long it has been writing, rather than a running command titled "Terminal" that opens onto `$ Terminal`.
