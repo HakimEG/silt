@@ -3,7 +3,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { languageOf, useHighlighted } from '../highlight'
 import { COMPONENTS } from './markdownParts'
-import { markdownBlocks } from '../markdownBlocks'
+import { healed, markdownBlocks } from '../markdownBlocks'
 import { Icon, cx } from '../ui'
 
 /** Highlighted code, line by line, as it would be in an editor. */
@@ -112,8 +112,8 @@ export function StreamingMarkdown({ text, className }: { text: string; className
   return (
     <div className={cx(PROSE, !sized(className) && 'text-chat', className)}>
       {blocks.map((block, index) => (
-        // Blocks only grow at the end, so each keeps its place.
-        <MarkdownBlock key={index} text={block} />
+        // Blocks only grow at the end, so each keeps its place; only the last can be unfinished.
+        <MarkdownBlock key={index} text={index === blocks.length - 1 ? healed(block) : block} />
       ))}
     </div>
   )
