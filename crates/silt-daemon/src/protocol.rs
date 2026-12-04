@@ -1005,6 +1005,19 @@ pub enum Request {
         tool: String,
         arguments: serde_json::Value,
     },
+    /// The thread's virtual desktop, for its Computer panel (ADR 0161).
+    Computer {
+        thread: String,
+    },
+    /// What the thread's desktop shows now, as a PNG.
+    ComputerFrame {
+        thread: String,
+    },
+    /// The person takes over the thread's desktop, hands it back, or stops it.
+    ComputerControl {
+        thread: String,
+        control: ComputerControl,
+    },
     /// Calls a plugin's tool for the run; only inside [`Request::Scoped`].
     PluginCall {
         tool: String,
@@ -1786,6 +1799,30 @@ pub struct MemoryProject {
     pub name: String,
     pub clone: PathBuf,
     pub count: MemoryCount,
+}
+
+/// A thread's virtual desktop (ADR 0161).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ComputerView {
+    /// Whether it runs: it starts on the agent's first computer call.
+    pub running: bool,
+    /// Whether the person has control, so the agent's input is refused.
+    pub taken_over: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What the person does with a thread's desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum ComputerControl {
+    /// Takes control: the agent's input waits until it's handed back.
+    TakeOver,
+    ReturnControl,
+    /// Stops the desktop and everything on it; the next call starts it again.
+    Stop,
 }
 
 /// What agents remember in one place: a project, or everywhere.
@@ -3486,6 +3523,8 @@ mod tests {
             MemoryCount::decl(&config),
             MemoryProject::decl(&config),
             MemoryView::decl(&config),
+            ComputerView::decl(&config),
+            ComputerControl::decl(&config),
             MemoryStoreView::decl(&config),
             MemoryEntryView::decl(&config),
             MemoryThread::decl(&config),

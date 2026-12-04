@@ -1127,6 +1127,9 @@ impl Core {
             self.scope = None;
             return;
         }
+        if matches!(request, Request::Computer { .. } | Request::ComputerFrame { .. } | Request::ComputerControl { .. }) {
+            return answer_later(reply, self.computer_request(request));
+        }
         match self.elsewhere(&request) {
             Some(crate::control::Elsewhere::PassOn(thread, command)) => {
                 return answer_later(reply, self.pass_on(thread, command));
@@ -1189,6 +1192,9 @@ impl Core {
                 Response::error("only an agent's run calls plugins, with its token")
             }
             Request::ComputerCall { .. } => Response::error("only an agent's run calls the computer tools, with its token"),
+            Request::Computer { .. } | Request::ComputerFrame { .. } | Request::ComputerControl { .. } => {
+                Response::error("the desktop is answered above")
+            }
             Request::Plugins => Response::ok(crate::plugins::installed::views(&self.data_dir)),
             Request::PluginRule { id, action, rule, field, pattern } => {
                 let matching = field.zip(pattern);

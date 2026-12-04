@@ -38,7 +38,13 @@ pub(crate) struct Driven {
     desktop: crate::computer::Desktop,
     #[cfg(target_os = "linux")]
     sessions: std::sync::Mutex<HashMap<silt_computer::Profile, silt_computer::Session>>,
+    /// The person has control: the agent's input waits (ADR 0161).
+    taken_over: std::sync::atomic::AtomicBool,
 }
+
+/// What an agent's input is told while the person has the desktop.
+const TAKEN_OVER: &str = "The person has taken control of the desktop, so your input wasn't sent. Wait for them to hand it \
+back, then take a screenshot before acting: the screen may have changed.";
 
 impl Core {
     /// Runs `tool`'s call on the run's desktop, in `profile`'s format,
@@ -100,6 +106,103 @@ impl Core {
     }
 }
 
+impl Core {
+    /// The Computer panel's requests: the desktop, its screen, and the
+    /// person's control of it.
+    pub(crate) fn computer_request(
+        &self,
+        request: crate::protocol::Request,
+    ) -> Result<impl Future<Output = Result<Value, CoreError>> + Send + 'static, CoreError> {
+        use crate::protocol::{ComputerControl, ComputerView, Request};
+        let (thread, control) = match &request {
+            Request::Computer { thread } | Request::ComputerFrame { thread } => (thread, None),
+            Request::ComputerControl { thread, control } => (thread, Some(*control)),
+            _ => return Err(CoreError::Invalid("not a desktop's request".into())),
+        };
+        let thread = self.find_thread(thread)?.to_string();
+        let frame = matches!(request, Request::ComputerFrame { .. });
+        let desktops = self.desktops.clone();
+        Ok(async move {
+            let mut held = desktops.0.lock().await;
+            let driven = held.get(&thread).cloned();
+            let view = |view: ComputerView| serde_json::to_value(view).map_err(|error| CoreError::Invalid(error.to_string()));
+            match (driven, control) {
+                (None, Some(ComputerControl::Stop)) => Ok(json!("stopped")),
+                (None, Some(_)) => Err(CoreError::Invalid("the thread's desktop isn't running".into())),
+                (None, None) if frame => Err(CoreError::Invalid("the thread's desktop isn't running".into())),
+                (None, None) => view(ComputerView { running: false, taken_over: false, width: 0, height: 0 }),
+                (Some(driven), Some(ComputerControl::Stop)) => {
+                    held.remove(&thread);
+                    drop(held);
+                    stop(driven).await;
+                    Ok(json!("stopped"))
+                }
+                (Some(driven), Some(control)) => {
+                    let taking = control == ComputerControl::TakeOver;
+                    driven.taken_over.store(taking, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!(if taking { "taken over" } else { "returned" }))
+                }
+                (Some(driven), None) if frame => {
+                    drop(held);
+                    frame_of(driven).await
+                }
+                (Some(driven), None) => {
+                    let (width, height) = size_of(&driven);
+                    let taken_over = driven.taken_over.load(std::sync::atomic::Ordering::SeqCst);
+                    view(ComputerView { running: true, taken_over, width, height })
+                }
+            }
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn size_of(driven: &Driven) -> (u32, u32) {
+    driven.desktop.display().lock().map_or((0, 0), |display| {
+        let (width, height) = display.size();
+        (width.into(), height.into())
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn size_of(_: &Driven) -> (u32, u32) {
+    (0, 0)
+}
+
+/// The screen as a PNG, base64-encoded for the web API to send as bytes.
+#[cfg(target_os = "linux")]
+async fn frame_of(driven: Arc<Driven>) -> Result<Value, CoreError> {
+    use base64::Engine as _;
+    tokio::task::spawn_blocking(move || {
+        let display = driven.desktop.display();
+        let mut display = display.lock().map_err(|_| CoreError::Invalid("the desktop's display broke".into()))?;
+        let capture =
+            silt_computer::Computer::capture(&mut crate::computer::X11Computer(&mut display)).map_err(CoreError::Invalid)?;
+        let shot = silt_computer::image::shot(&capture, silt_computer::image::whole(&capture), capture.size)
+            .map_err(|error| CoreError::Invalid(error.to_string()))?;
+        Ok(json!(base64::engine::general_purpose::STANDARD.encode(&shot.png)))
+    })
+    .await
+    .map_err(|error| CoreError::Invalid(error.to_string()))?
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn frame_of(_: Arc<Driven>) -> Result<Value, CoreError> {
+    Err(CoreError::Invalid("only Linux has a virtual desktop so far".into()))
+}
+
+#[cfg(target_os = "linux")]
+async fn stop(driven: Arc<Driven>) {
+    // A call still running holds it; its X server is killed once that ends
+    // and drops it.
+    if let Ok(driven) = Arc::try_unwrap(driven) {
+        driven.desktop.stop().await;
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn stop(_: Arc<Driven>) {}
+
 #[cfg(target_os = "linux")]
 async fn start(
     data_dir: &std::path::Path,
@@ -110,7 +213,7 @@ async fn start(
     let silt = crate::acp::silt_exe();
     let start = crate::computer::DesktopStart { data_dir, thread, checkout, reach, silt: &silt };
     let desktop = crate::computer::Desktop::start(start).await.map_err(|error| CoreError::Invalid(error.to_string()))?;
-    Ok(Driven { desktop, sessions: std::sync::Mutex::default() })
+    Ok(Driven { desktop, sessions: std::sync::Mutex::default(), taken_over: std::sync::atomic::AtomicBool::new(false) })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -122,7 +225,11 @@ async fn start(_: &std::path::Path, _: &str, _: &std::path::Path, _: &silt_works
 async fn call(driven: Arc<Driven>, profile: &str, tool: &str, arguments: Value) -> Result<Value, CoreError> {
     let profile: silt_computer::Profile =
         profile.parse().map_err(|error: silt_computer::profile::UnknownProfile| CoreError::Invalid(error.to_string()))?;
+    let taken_over = driven.taken_over.load(std::sync::atomic::Ordering::SeqCst);
     if tool == LAUNCH_TOOL {
+        if taken_over {
+            return Ok(json!({"content": [{"type": "text", "text": TAKEN_OVER}], "isError": true}));
+        }
         let command = arguments["command"].as_str().unwrap_or_default();
         if command.trim().is_empty() {
             return Ok(json!({"content": [{"type": "text", "text": "give `command`, the program to start"}], "isError": true}));
@@ -145,6 +252,9 @@ async fn call(driven: Arc<Driven>, profile: &str, tool: &str, arguments: Value) 
             )
         });
         let result = match profile.parse(&tool, &arguments, session.frame(), silt_computer::Target::Desktop) {
+            Ok(call) if taken_over && call.actions.iter().any(silt_computer::Action::is_input) => {
+                return Ok(json!({"content": [{"type": "text", "text": TAKEN_OVER}], "isError": true}));
+            }
             Ok(call) => {
                 let outcome = session.run(&mut computer, &call.actions, profile.lists_windows(&tool));
                 profile.answer(&call, &outcome, session.frame())

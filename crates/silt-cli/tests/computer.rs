@@ -138,7 +138,8 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
     let (thread, token) = (after("--thread"), after("--token"));
     let mcp = |tool: &str, arguments: Value| -> Value {
         let args = ["mcp", "--thread", &thread, "--computer", "claude", "--token", &token];
-        let replies = exchange(&laptop, &args, &[json!({"method": "tools/call", "params": {"name": tool, "arguments": arguments}})]);
+        let replies =
+            exchange(&laptop, &args, &[json!({"method": "tools/call", "params": {"name": tool, "arguments": arguments}})]);
         replies[0]["result"].clone()
     };
 
@@ -175,4 +176,21 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
     wait_for(&log, "key 0x69");
     let said = fs::read_to_string(&log).expect("log");
     assert!(said.contains("key 0x68\nkey 0x69"), "h then i: {said}");
+
+    // The person watches it, takes it over and hands it back, and stops it.
+    let panel = format!("/api/threads/{thread}/computer");
+    let view = laptop.web("GET", &panel, None);
+    assert_eq!(view, json!({"running": true, "taken_over": false, "width": 1280, "height": 800}));
+    let (status, frame) = laptop.web_answer("GET", &format!("{panel}/frame"), None);
+    assert!(status == "200" && frame.contains("PNG"), "{status}");
+    laptop.web("POST", &panel, Some(json!({"control": "take_over"})));
+    assert_eq!(laptop.web("GET", &panel, None)["taken_over"], true);
+    let held = mcp("type", json!({"text": "x"}));
+    assert_eq!(held["isError"], true, "{held}");
+    assert!(held.to_string().contains("taken control"), "{held}");
+    assert!(mcp("screenshot", json!({}))["isError"] == false, "looking still works");
+    laptop.web("POST", &panel, Some(json!({"control": "return_control"})));
+    assert_eq!(mcp("type", json!({"text": "x"}))["isError"], false);
+    laptop.web("POST", &panel, Some(json!({"control": "stop"})));
+    assert_eq!(laptop.web("GET", &panel, None)["running"], false);
 }

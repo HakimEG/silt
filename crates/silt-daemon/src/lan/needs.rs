@@ -142,6 +142,8 @@ impl Request {
             | Self::Update { .. }
             | Self::Plugins { .. }
             | Self::PluginActivity { .. }
+            | Self::Computer { .. }
+            | Self::ComputerFrame { .. }
             | Self::LanPush { .. } => Read,
             Self::AcpAnswer { .. } | Self::AcpReply { .. } | Self::ApprovalAnswer { .. } | Self::EscalationAnswer { .. } => {
                 AnswerPermissions
@@ -175,7 +177,8 @@ impl Request {
             | Self::AcpSignInCancel { .. }
             | Self::Resume { .. }
             | Self::CloudStart { .. }
-            | Self::CloudSend { .. } => RunAgents,
+            | Self::CloudSend { .. }
+            | Self::ComputerControl { .. } => RunAgents,
             Self::MrShow { .. }
             | Self::MrSeen { .. }
             | Self::FileAt { .. }

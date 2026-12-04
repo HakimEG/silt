@@ -190,6 +190,8 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/waiting", get(waiting))
         .route("/api/threads/{id}/handoff", get(handoff).post(hand_off))
         .route("/api/threads/{id}/handoff/stop", post(stop_handoff))
+        .route("/api/threads/{id}/computer", get(computer).post(computer_control))
+        .route("/api/threads/{id}/computer/frame", get(computer_frame))
         .route("/api/graph", get(graph))
         .route("/api/threads/{id}/diff", get(diff))
         .route("/api/threads/{id}/diff/stats", get(diff_stats))
@@ -855,6 +857,35 @@ async fn hand_off(State(web): State<Web>, Path(thread): Path<String>) -> HttpRes
 
 async fn stop_handoff(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
     ask(&web, Request::StopHandoff { thread }).await
+}
+
+async fn computer(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::Computer { thread }).await
+}
+
+#[derive(Deserialize)]
+struct ComputerControlBody {
+    control: crate::protocol::ComputerControl,
+}
+
+async fn computer_control(
+    State(web): State<Web>,
+    Path(thread): Path<String>,
+    Json(body): Json<ComputerControlBody>,
+) -> HttpResponse {
+    ask(&web, Request::ComputerControl { thread, control: body.control }).await
+}
+
+/// The desktop's screen now, as the Computer panel's live view polls it.
+async fn computer_frame(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    use base64::Engine as _;
+    match answer(&web, Request::ComputerFrame { thread }).await {
+        Ok(data) => match data.as_str().map(|png| base64::engine::general_purpose::STANDARD.decode(png)) {
+            Some(Ok(png)) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], png).into_response(),
+            _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+        Err(failed) => failed.into_response(),
+    }
 }
 
 async fn commits(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {

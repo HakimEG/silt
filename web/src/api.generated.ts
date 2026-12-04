@@ -1511,6 +1511,18 @@ rules: Array<RulesFileView>,
  */
 copilot: CopilotMemoryView | null, };
 
+export type ComputerView = { 
+/**
+ * Whether it runs: it starts on the agent's first computer call.
+ */
+running: boolean, 
+/**
+ * Whether the person has control, so the agent's input is refused.
+ */
+taken_over: boolean, width: number, height: number, };
+
+export type ComputerControl = "take_over" | "return_control" | "stop";
+
 export type MemoryStoreView = { agent: string, 
 /**
  * `memory`, a folder of memories; `rules`, a rules file; or `summary`,
