@@ -110,9 +110,10 @@ impl ComputerProfile {
         }
     }
 
-    /// The profile for an agent whose model Silt doesn't know.
+    /// The profile for an agent whose model Silt doesn't know, by its rule
+    /// key or by its CLI adapter's or ACP registry id (`claude-acp`).
     pub fn of_agent(agent: &AgentKey) -> Self {
-        match agent.as_str() {
+        match crate::agent_key(agent.as_str()).as_str() {
             "claude" => Self::Claude,
             "codex" => Self::OpenAi,
             "gemini" | "agy" => Self::Gemini,
@@ -312,6 +313,19 @@ mod tests {
             ("opencode", Some("ollama/llava"), ComputerProfile::Agnostic),
             ("claude", Some("some-new-model"), ComputerProfile::Claude),
         ];
+        let registry = [
+            ("claude-acp", ComputerProfile::Claude),
+            ("codex-acp", ComputerProfile::OpenAi),
+            ("gemini", ComputerProfile::Gemini),
+            ("antigravity-acp", ComputerProfile::Gemini),
+            ("github-copilot-cli", ComputerProfile::Agnostic),
+            ("qudiks-acp", ComputerProfile::Agnostic),
+            ("local", ComputerProfile::Agnostic),
+            ("goose", ComputerProfile::Agnostic),
+        ];
+        for (id, profile) in registry {
+            assert_eq!(ComputerProfile::of_agent(&agent(id)), profile, "{id}");
+        }
         for (key, model, profile) in cases {
             assert_eq!(ComputerProfile::auto(&agent(key), model), profile, "{key} on {model:?}");
         }
