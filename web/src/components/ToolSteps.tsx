@@ -181,11 +181,12 @@ function Said({ call, running = false }: { call: HistoryEntry; running?: boolean
   if (call.plan) return <span className="text-fg-2">Updated the plan · {call.plan.length} steps</span>
   if (proposedPlan(call)) return <span className="text-fg-2">Proposed a plan</span>
   if (!tool || tool.kind === 'other' || !tool.subject) {
-    const { name, file } = toolOf(call.text)
+    const { name, file, input } = toolOf(call)
+    const given = file ?? input.slice(0, 160)
     return (
       <span className="min-w-0 font-mono break-all text-fg-1" title={call.text}>
-        <span className="font-medium">{tool?.name ?? name}</span>
-        <span className="text-fg-2"> {file ?? call.text.slice(name.length + 1, 160)}</span>
+        <span className="font-medium">{name}</span>
+        {given && <span className="text-fg-2"> {given}</span>}
       </span>
     )
   }
@@ -340,7 +341,7 @@ export function CommandCard({ step, card = false, running = false }: { step: Too
   const shortened = useMemo(() => tailOf(output), [output])
   // What its page left out counts among the lines a click shows.
   const tail = result?.cut ? { ...shortened, hidden: result.cut.lines - shortened.lines.length } : shortened
-  const command = call.tool?.subject ?? toolOf(call.text).name
+  const command = call.tool?.subject ?? toolOf(call).name
   const action = call.tool?.detail?.trim()
   const asked = useContext(LiveQuestions)
   const waiting = asked?.awaiting.includes(call.tool?.id ?? '') ?? false

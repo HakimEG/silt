@@ -29,7 +29,7 @@ function Entries({ entries, numbered }: { entries: HistoryEntry[]; numbered: 'in
             {entry.kind === 'user'
               ? `› ${entry.text}`
               : entry.kind === 'tool_call'
-                ? [toolOf(entry.text).name, toolOf(entry.text).file].filter(Boolean).join(' ')
+                ? [toolOf(entry).name, toolOf(entry).file].filter(Boolean).join(' ')
                 : entry.text}
           </span>
         </li>

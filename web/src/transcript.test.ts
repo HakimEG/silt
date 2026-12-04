@@ -10,6 +10,7 @@ import {
   shortCommand,
   stepsOf,
   tailOf,
+  toolOf,
   testsOf,
   thoughtTotal,
   toolSummary,
@@ -221,4 +222,24 @@ test('a run keeps its thoughts between its steps, each timed to what came after 
   expect(runItems([thinking(0, 'Hm.', 5000), at(call(1, 'a', 'read', 'x'), 5000)], null)[0]).toMatchObject({ took: null })
   expect(headline('**Empty store** The image has no certificates.')).toBe('Empty store')
   expect(headline('The directory is empty. So add the package.')).toBe('The directory is empty.')
+})
+
+test("a call's name is its title, spaces and all, and an input that says nothing is none", () => {
+  const titled = (text: string, name: string) => ({ text, tool: { name } })
+  // Codex's read over ACP, and Gemini's command: a title and no input.
+  expect(toolOf(titled("Read file 'src/main.rs' null", "Read file 'src/main.rs'"))).toEqual({
+    name: "Read file 'src/main.rs'",
+    file: null,
+    input: '',
+  })
+  expect(toolOf(titled('cargo test -p silt-acp null', 'cargo test -p silt-acp')).name).toBe('cargo test -p silt-acp')
+  // Claude's call announced before its input.
+  expect(toolOf(titled('Read File {}', 'Read File'))).toEqual({ name: 'Read File', file: null, input: '' })
+  expect(toolOf(titled('Load skill: review {"skill":"review"}', 'Load skill: review')).input).toBe('{"skill":"review"}')
+  // A call captured from an agent's own transcript names its tool and its input.
+  expect(toolOf({ text: 'Read {"file_path":"src/a.rs"}' })).toEqual({
+    name: 'Read',
+    file: 'src/a.rs',
+    input: '{"file_path":"src/a.rs"}',
+  })
 })

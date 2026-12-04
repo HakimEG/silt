@@ -439,15 +439,12 @@ function EntryText({ entry }: { entry: HistoryEntry }) {
   }
   if (entry.kind === 'thinking') return <p className="text-xs text-fg-2 italic whitespace-pre-wrap">{entry.text}</p>
   if (entry.kind === 'tool_call') {
-    const call = toolOf(entry.text)
+    const call = toolOf(entry)
+    const given = call.file ?? call.input.slice(0, 160)
     return (
       <p className="font-mono text-xs break-all text-fg-1" title={entry.text}>
         <span className="font-medium">{call.name}</span>
-        {call.file ? (
-          <span className="text-fg-2"> {call.file}</span>
-        ) : (
-          <span className="text-fg-2"> {entry.text.slice(call.name.length + 1, 160)}</span>
-        )}
+        {given && <span className="text-fg-2"> {given}</span>}
       </p>
     )
   }
@@ -742,7 +739,7 @@ function ActivityCard({ entries, wrote, ...props }: EntryProps & { entries: Hist
 function stepLabel(step: ToolStep): string {
   const call = step.call
   if (!call) return "A tool's output"
-  if (kindOf(call) === 'execute') return call.tool?.detail?.trim() || shortCommand(call.tool?.subject ?? toolOf(call.text).name)
+  if (kindOf(call) === 'execute') return call.tool?.detail?.trim() || shortCommand(call.tool?.subject ?? toolOf(call).name)
   return toolSummary(entriesOfStep(step))
 }
 

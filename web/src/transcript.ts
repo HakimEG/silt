@@ -275,19 +275,34 @@ export function headline(text: string): string {
   return sentence.length > 160 ? `${sentence.slice(0, 157).trimEnd()}…` : sentence
 }
 
-/** A tool call's name and the file it names, from its entry's `Name {json}` text. */
-export function toolOf(text: string): { name: string; file: string | null } {
+/**
+ * A tool call's name, the file it names and what it was given, from its entry's `Name {json}` text. An ACP agent
+ * names its calls by titles, which may hold spaces, so the name the history read of the call goes before the text's
+ * first word. An input that says nothing, as a call announced before its input or one given none, is no input.
+ */
+export function toolOf(call: { text: string; tool?: { name: string } | null }): {
+  name: string
+  file: string | null
+  input: string
+} {
+  const { text } = call
+  const named = call.tool?.name
   const space = text.indexOf(' ')
-  const name = space < 0 ? text : text.slice(0, space)
+  const name =
+    named !== undefined && (text === named || text.startsWith(`${named} `)) ? named : space < 0 ? text : text.slice(0, space)
+  const given = text.slice(name.length + 1)
   let file: string | null = null
   try {
-    const input = JSON.parse(text.slice(space + 1)) as Record<string, unknown>
-    const path = input.file_path ?? input.path ?? input.notebook_path
-    if (typeof path === 'string') file = path
+    const input: unknown = JSON.parse(given)
+    if (input && typeof input === 'object') {
+      const { file_path, path, notebook_path } = input as Record<string, unknown>
+      const named = file_path ?? path ?? notebook_path
+      if (typeof named === 'string') file = named
+    }
   } catch {
     // Not every tool takes JSON; then it names no file.
   }
-  return { name, file }
+  return { name, file, input: given === '{}' || given === 'null' ? '' : given }
 }
 
 const EDITS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'edit', 'write'])
@@ -295,7 +310,7 @@ const EDITS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'edit', 'wr
 /** What a tool call does, from what the history read of it, else from its name. */
 export function kindOf(call: HistoryEntry): string {
   if (call.tool) return call.tool.kind
-  const { name, file } = toolOf(call.text)
+  const { name, file } = toolOf(call)
   return EDITS.has(name) ? 'edit' : file ? 'read' : 'other'
 }
 

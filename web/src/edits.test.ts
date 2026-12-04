@@ -34,3 +34,9 @@ test('what changes nothing, or says too little, is no edit', () => {
   expect(changeOf(call('Edit {"file_path":"a.rs"}', 'tool_result'))).toBeNull()
   expect(changeOf(call('Edit {"file_path":"a.rs"}')), 'an input without its strings').toBeNull()
 })
+
+test('a call given no input is no edit, and reading it fails nothing', () => {
+  // As Gemini's calls over ACP are recorded: a title, then `null`.
+  expect(changeOf(call('src/main.rs null'))).toBeNull()
+  expect(changeOf(call('Edit 3'))).toBeNull()
+})

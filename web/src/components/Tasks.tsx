@@ -27,7 +27,7 @@ const STATUS: Record<string, { label: string; tone: 'ok' | 'danger' | 'neutral' 
 function titleOf(step: ToolStep, subagent: boolean): string {
   const call = step.call!
   if (subagent) return call.tool?.subject?.split('\n')[0] ?? 'A subagent'
-  return call.tool?.detail?.trim() || shortCommand((call.tool?.subject ?? toolOf(call.text).name).split('\n')[0]!)
+  return call.tool?.detail?.trim() || shortCommand((call.tool?.subject ?? toolOf(call).name).split('\n')[0]!)
 }
 
 /**

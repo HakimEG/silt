@@ -23,12 +23,15 @@ function readChange(entry: HistoryEntry): Change | null {
   const space = entry.text.indexOf(' ')
   if (space < 0) return null
   const name = entry.text.slice(0, space)
-  let input: Record<string, unknown>
+  let parsed: unknown
   try {
-    input = JSON.parse(entry.text.slice(space + 1)) as Record<string, unknown>
+    parsed = JSON.parse(entry.text.slice(space + 1))
   } catch {
     return null
   }
+  // A call given no input, as Gemini's over ACP, is recorded as `null`.
+  if (!parsed || typeof parsed !== 'object') return null
+  const input = parsed as Record<string, unknown>
   const file = input.file_path ?? input.path
   if (typeof file !== 'string') return null
   if (name === 'Edit') return { verb: 'Edited', file, removed: lines(input.old_string), added: lines(input.new_string) }
