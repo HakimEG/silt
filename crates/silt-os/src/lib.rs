@@ -21,6 +21,8 @@ pub mod seatbelt;
 #[cfg(unix)]
 pub mod serial;
 #[cfg(target_os = "linux")]
+pub mod wayland;
+#[cfg(target_os = "linux")]
 pub mod x11;
 
 #[cfg(unix)]

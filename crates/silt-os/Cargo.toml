@@ -27,7 +27,7 @@ rustix = { version = "1.1.5", features = ["fs", "process", "pty", "termios"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.191"
-rustix = { version = "1.1.5", features = ["fs", "process", "net", "pty", "termios"] }
+rustix = { version = "1.1.5", features = ["event", "fs", "process", "net", "pty", "termios", "time"] }
 seccompiler = "0.5.0"
 silt-computer = { path = "../silt-computer" }
 # The desktops' screens, input and windows (ADR 0161); XInput2 tells the
@@ -36,6 +36,14 @@ x11rb = { version = "0.14.0", features = ["xtest", "xinput"] }
 # The virtual desktop's accessibility tree, over AT-SPI2 (ADR 0161).
 atspi = { version = "0.30.0", default-features = false, features = ["proxies"] }
 zbus = "5.19.0"
+# The person's own desktop on Wayland (ADR 0161): xdg-desktop-portal's
+# RemoteDesktop and ScreenCast, input over EIS, and the keymap it sends.
+# libpipewire is loaded when it's needed, not linked, so `silt` runs where
+# it's missing.
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
+reis = "0.7.1"
+kbvm = { version = "0.2.0", default-features = false }
+futures-util = { version = "0.3.34", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 junction = "2.1.0"
@@ -51,6 +59,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
+serde = "1.0.229"
 tempfile = "3.27.0"
 tokio = { version = "1.54.0", features = ["macros", "rt-multi-thread", "io-util"] }
 
