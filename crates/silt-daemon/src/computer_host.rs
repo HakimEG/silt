@@ -16,6 +16,9 @@ use tokio::sync::{broadcast, watch};
 use crate::CoreError;
 use crate::protocol::{BusEvent, HostAppChoice, HostAskView, HostDesktopView, HostDrivingView, HostGrant};
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 /// The tool Silt adds for runs that may reach the person's desktop.
 pub const DESKTOP_TOOL: &str = "desktop";
 /// How long a call waits for the person's answer: below MCP clients' own
@@ -346,7 +349,7 @@ impl HostDesktop {
     }
 
     /// Escape was held: whoever drives stops.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn held_escape(&self) {
         let host = self.clone();
         tokio::spawn(async move {
@@ -423,7 +426,12 @@ async fn open_apps() -> Result<Vec<(String, Vec<String>)>, String> {
     .map_err(|error| error.to_string())?
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+async fn open_apps() -> Result<Vec<(String, Vec<String>)>, String> {
+    macos::open_apps().await
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 async fn open_apps() -> Result<Vec<(String, Vec<String>)>, String> {
     Err("only Linux's X11 desktop can be driven so far".into())
 }
@@ -446,12 +454,16 @@ pub(crate) struct Driver {
     last_call: std::sync::Mutex<std::time::Instant>,
     #[cfg(target_os = "linux")]
     display: std::sync::Mutex<silt_os::x11::Display>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     sessions: std::sync::Mutex<HashMap<silt_computer::Profile, silt_computer::Session>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     _lock: std::fs::File,
     #[cfg(target_os = "linux")]
     _watch: silt_os::x11::EscapeWatch,
+    #[cfg(target_os = "macos")]
+    poster: std::sync::Mutex<silt_os::quartz::Poster>,
+    #[cfg(target_os = "macos")]
+    _watch: silt_os::quartz::EscapeWatch,
 }
 
 impl Driver {
@@ -463,7 +475,7 @@ impl Driver {
         self.last_call.lock().map_or(Duration::ZERO, |last| last.elapsed())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn called(&self) {
         if let Ok(mut last) = self.last_call.lock() {
             *last = std::time::Instant::now();
@@ -498,7 +510,12 @@ impl Driver {
         .map_err(|error| error.to_string())?
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    async fn start(run: RunRef, host: HostDesktop) -> Result<Self, String> {
+        macos::start(run, host).await
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     async fn start(_: RunRef, _: HostDesktop) -> Result<Self, String> {
         Err("only Linux's X11 desktop can be driven so far".into())
     }
@@ -506,7 +523,7 @@ impl Driver {
 
 /// One run at a time on this machine, across every Silt on it: a lock on a
 /// file named for the display, held while the run drives it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn machine_lock() -> Result<std::fs::File, String> {
     let display = std::env::var("DISPLAY").unwrap_or_default();
     let name: String = display.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
@@ -575,7 +592,10 @@ pub(crate) async fn call(
     .map_err(|error| CoreError::Invalid(error.to_string()))?
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub(crate) use macos::call;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) async fn call(_: Arc<Driver>, _: Vec<App>, _: &str, _: &str, _: Value) -> Result<Value, CoreError> {
     Err(CoreError::Invalid("only Linux's X11 desktop can be driven so far".into()))
 }

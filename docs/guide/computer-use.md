@@ -55,7 +55,7 @@ An agent can also use apps on your own screen, when the virtual desktop isn't en
 silt workspace policy Work --computer host
 ```
 
-This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux with X11; Silt's daemon reaches the display `DISPLAY` names, so start it from your desktop session.
+This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux with X11, where Silt's daemon reaches the display `DISPLAY` names, so start it from your desktop session, and on macOS ([below](#on-a-mac)).
 
 - **You choose the apps.** The agent asks for the apps it needs, and a card in the thread lists the apps open on your screen, with those it asked for ticked. You allow them for that run only. Terminals and Silt itself are never offered.
 - **Nothing else.** Windows of apps you didn't allow are black in its screenshots, as is any part of an allowed window that another covers, and they refuse its input. It types only into an allowed app's window that has the focus.
@@ -63,6 +63,15 @@ This reaches only agents that run outside Silt's sandbox. A run in the sandbox n
 - **You can take it back.** Press Stop in the thread's Computer tab, which shows the apps it may use, or hold Esc for a second on your keyboard. Silt's own key presses can't set it off or hold it back. Its next call is refused, and it has to ask you again.
 
 The agent can't start programs on your desktop: ask it to tell you what to open.
+
+### On a Mac
+On macOS 14 or later, your own desktop is the only one: there's no virtual desktop on a Mac yet, so agents there get the computer tools only when a workspace allows `host`.
+
+- **Two permissions.** macOS asks, the first time an agent asks for your desktop, for **Screen & System Audio Recording** (to see the screen) and **Accessibility** (to click and type, read apps' accessibility trees, and see Esc held). Until both are on, the agent is told which are missing. Allow them in System Settings → Privacy & Security, for the app that started Silt's daemon: Silt, or your terminal if you started `silt` in one. macOS applies Screen & System Audio Recording only after that app is quit and opened again.
+- **Apps by name or bundle id.** The card lists apps by name, such as Safari; an agent may also ask by bundle id, such as `com.apple.Safari`. Terminals, Script Editor, Automator, System Settings and Silt are never offered.
+- **Only allowed apps are captured.** The screen is captured with only the allowed apps' windows in it, so other windows never leave macOS, and the parts of them another window covers are black as on Linux.
+- **Accessibility, app by app.** On a Mac the agent can also read the accessibility tree of the allowed app that has the focus, and act on it.
+- **The main display.** Only the display with the menu bar is captured and driven.
 
 ## Each model's own format
 Models are trained on their makers' computer-use tools, so Silt offers each family's format under a server of its own, `computer`:

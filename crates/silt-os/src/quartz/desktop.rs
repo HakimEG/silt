@@ -45,6 +45,10 @@ static ASKED: AtomicBool = AtomicBool::new(false);
 /// Checks the permissions driving the desktop needs, asking for what's
 /// missing the first time; the error says what to grant and where.
 pub fn access() -> Result<(), QuartzError> {
+    // SCScreenshotManager, which captures, came with macOS 14.
+    if !objc2::available!(macos = 14.0) {
+        return Err(QuartzError::TooOld);
+    }
     // ScreenCaptureKit aborts in a process that hasn't reached the window
     // server yet; this reaches it.
     let _ = CGMainDisplayID();

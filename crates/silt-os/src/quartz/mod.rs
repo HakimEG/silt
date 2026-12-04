@@ -48,6 +48,8 @@ pub enum QuartzError {
     BadHandle(#[from] tree::BadHandle),
     #[error("no element is at {0} any more; take a new snapshot")]
     Gone(String),
+    #[error("driving a Mac's desktop needs macOS 14 or later")]
+    TooOld,
     #[error("a Mac keyboard has no {0} key")]
     NoKey(String),
     #[error("can't start the Escape watch: {0}")]

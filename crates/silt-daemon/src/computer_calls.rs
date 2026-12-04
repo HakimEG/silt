@@ -132,8 +132,8 @@ impl Core {
     /// arguments the run's tools were started with.
     fn host_run(&self, token: &str, found: &silt_store::RunToken) -> crate::computer_host::HostRun {
         let policy = self.workspace_policy(&found.workspace).unwrap_or_default();
-        let allowed = if !cfg!(target_os = "linux") {
-            Err("Only Linux's X11 desktop can be driven so far; use your virtual desktop.".to_owned())
+        let allowed = if !cfg!(any(target_os = "linux", target_os = "macos")) {
+            Err("Only Linux's X11 desktop and macOS's can be driven so far; use your virtual desktop.".to_owned())
         } else if found.sandboxed {
             Err("This run is in Silt's sandbox, which never reaches the person's own desktop; use your virtual desktop."
                 .to_owned())
@@ -473,7 +473,10 @@ async fn start(
 
 #[cfg(not(target_os = "linux"))]
 async fn start(_: &std::path::Path, _: &str, _: &std::path::Path, _: &silt_workspace::Reach) -> Result<Driven, CoreError> {
-    Err(CoreError::Invalid("only Linux has a virtual desktop so far".into()))
+    Err(CoreError::Invalid(format!(
+        "only Linux has a virtual desktop so far; call `{}` with `host` to ask for the person's own",
+        crate::computer_host::DESKTOP_TOOL
+    )))
 }
 
 #[cfg(target_os = "linux")]
