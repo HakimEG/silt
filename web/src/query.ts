@@ -91,6 +91,7 @@ export const keys = {
   notificationSettings: ['notification-settings'] as const,
   status: ['status'] as const,
   update: ['update'] as const,
+  daemon: ['daemon'] as const,
   chatSettings: ['chat-settings'] as const,
   // Under `threads`, which the bus refreshes when workspaces or org policies change.
   workspaces: ['threads', 'workspaces'] as const,

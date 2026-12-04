@@ -1032,6 +1032,7 @@ Stop the daemon
 Restart the daemon on this build: at once when no agent works in it, else once none does
 
 - `--if-replaced`: Only when an install replaced its program since it started, as `just install` and closing the desktop app ask
+- `--now`: At once, ending the turns of the agents working in it; their threads keep what they recorded
 
 ### `silt daemon status`
 

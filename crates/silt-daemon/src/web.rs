@@ -58,6 +58,35 @@ const PAGE_FILE_BODY_BYTES: usize = 28 << 20;
 /// How long a one-time code may wait for its browser.
 const CODE_TTL: Duration = Duration::from_secs(60);
 
+/// The web UI's address and token as a stopping daemon left them, for the
+/// next to serve on, so pages open on it follow a restart. Kept in a file
+/// of the data dir, never in the environment, which agents would inherit.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub(crate) struct KeptWeb {
+    port: u16,
+    token: String,
+}
+
+const KEPT_WEB_FILE: &str = "web-kept.json";
+
+/// A daemon that starts long after one stopped has no pages to follow it.
+const KEPT_WEB_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// Leaves `web`'s address for the next daemon.
+pub(crate) fn keep(data_dir: &std::path::Path, web: &WebInfo) -> std::io::Result<()> {
+    let kept = KeptWeb { port: web.port, token: web.token.clone() };
+    silt_os::write_private(&data_dir.join(KEPT_WEB_FILE), &serde_json::to_vec(&kept).map_err(std::io::Error::other)?)
+}
+
+/// What the daemon before this one left, once: the file goes either way.
+pub(crate) fn take_kept(data_dir: &std::path::Path) -> Option<KeptWeb> {
+    let path = data_dir.join(KEPT_WEB_FILE);
+    let age = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+    let bytes = std::fs::read(&path).ok();
+    let _ = std::fs::remove_file(&path);
+    bytes.filter(|_| age < KEPT_WEB_FOR).and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
 /// A running web UI.
 #[derive(Clone)]
 pub(crate) struct WebInfo {
@@ -105,16 +134,24 @@ fn project_query(project: Option<&std::path::Path>) -> String {
     format!("?project={encoded}")
 }
 
-/// Starts the web server on 127.0.0.1 (`SILT_WEB_PORT`, or any free port).
+/// Starts the web server on 127.0.0.1: where the daemon before this one
+/// served when it `kept` that, else on `SILT_WEB_PORT` or any free port.
 pub(crate) async fn start(
     events: mpsc::UnboundedSender<Event>,
     views: mpsc::UnboundedSender<Event>,
     bus: broadcast::Sender<BusEvent>,
+    kept: Option<KeptWeb>,
 ) -> std::io::Result<WebInfo> {
     let port = std::env::var("SILT_WEB_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(0);
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
+    let listener = match &kept {
+        Some(kept) => match tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], kept.port))).await {
+            Ok(listener) => listener,
+            Err(_) => tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?,
+        },
+        None => tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?,
+    };
     let port = listener.local_addr()?.port();
-    let token = uuid::Uuid::new_v4().simple().to_string();
+    let token = kept.map_or_else(|| uuid::Uuid::new_v4().simple().to_string(), |kept| kept.token);
     let codes = OneTimeCodes::default();
     let web = Web {
         events,
@@ -283,6 +320,8 @@ fn api_routes() -> Router<Web> {
         .route("/api/update/check", post(update_check))
         .route("/api/update/start", post(update_start))
         .route("/api/update/restart", post(update_restart))
+        .route("/api/daemon", get(daemon_view))
+        .route("/api/daemon/restart", post(daemon_restart).delete(daemon_restart_cancel))
         .route("/api/models/{id}", delete(model_remove))
         .route("/api/threads/{id}/erase", post(thread_erase))
         .route("/api/workspaces", get(workspaces).put(set_workspaces))
@@ -1986,6 +2025,25 @@ async fn update_restart(State(web): State<Web>) -> HttpResponse {
     }
 }
 
+async fn daemon_view(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::DaemonView).await
+}
+
+#[derive(Deserialize)]
+struct DaemonRestartBody {
+    /// Ends the turns of agents working in it rather than waiting for them.
+    #[serde(default)]
+    now: bool,
+}
+
+async fn daemon_restart(State(web): State<Web>, Json(body): Json<DaemonRestartBody>) -> HttpResponse {
+    ask(&web, Request::DaemonRestart { now: body.now }).await
+}
+
+async fn daemon_restart_cancel(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::DaemonRestartCancel).await
+}
+
 async fn model_remove(State(web): State<Web>, Path(id): Path<String>) -> HttpResponse {
     ask(&web, Request::ModelRemove { model: id }).await
 }
@@ -2961,6 +3019,16 @@ mod tests {
         assert_eq!(project_query(None), "");
         assert_eq!(project_query(Some(std::path::Path::new("/home/me/my code/app"))), "?project=/home/me/my%20code/app");
         assert_eq!(project_query(Some(std::path::Path::new("/a&b=c#d"))), "?project=/a%26b%3Dc%23d");
+    }
+
+    #[test]
+    fn the_next_daemon_serves_where_the_last_left_it_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(take_kept(dir.path()), None);
+        let kept = KeptWeb { port: 41_843, token: "71c0a86dc2864e0d".to_owned() };
+        silt_os::write_private(&dir.path().join(KEPT_WEB_FILE), &serde_json::to_vec(&kept).expect("encodes")).expect("writes");
+        assert_eq!(take_kept(dir.path()), Some(kept));
+        assert_eq!(take_kept(dir.path()), None);
     }
 
     #[test]

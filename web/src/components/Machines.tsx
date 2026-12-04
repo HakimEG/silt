@@ -28,7 +28,7 @@ import {
 import { colourOf, machineName } from '../elsewhere'
 import { useNow } from '../now'
 import { keys } from '../query'
-import { fieldsOf, machineProblem, withCode } from '../machines'
+import { fieldsOf, joined, machineProblem, withCode } from '../machines'
 import { SETTINGS_HEADING } from '../settingsContext'
 import { agoWithSuffix } from '../time'
 import { Banner, Button, Chip, Dot, Icon, type IconName, Input, Menu, Popover, Spinner, cx, toast } from '../ui'
@@ -40,7 +40,7 @@ export function SwitchFailures() {
   return null
 }
 
-function Status({ backend, shown, installing }: { backend: Backend; shown: boolean; installing?: string }) {
+export function Status({ backend, shown, installing }: { backend: Backend; shown: boolean; installing?: string }) {
   if (installing) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-fg-2">
@@ -126,11 +126,12 @@ function WslStatus({ backend }: { backend: Backend }) {
   }
 }
 
-function Row({
+export function Row({
   name,
   icon,
   destination,
   port,
+  tag,
   status,
   meta,
   actions,
@@ -141,6 +142,8 @@ function Row({
   icon: IconName
   destination?: string
   port?: number | null
+  /** What kind of machine it is, such as WSL. */
+  tag?: string
   status: ReactNode
   meta: ReactNode
   actions?: ReactNode
@@ -163,6 +166,9 @@ function Row({
               port {port}
             </span>
           )}
+          {tag && (
+            <span className="inline-flex items-center rounded-sm bg-surface-2 px-1.5 font-mono text-label text-fg-2">{tag}</span>
+          )}
           <span className="ml-auto inline-flex items-center gap-2">
             {colour}
             {status}
@@ -174,10 +180,6 @@ function Row({
       </div>
     </section>
   )
-}
-
-function joined(parts: ReactNode[]): ReactNode {
-  return parts.filter(Boolean).flatMap((part, at) => (at === 0 ? [part] : [' · ', part]))
 }
 
 const restarts = (agents: number) =>

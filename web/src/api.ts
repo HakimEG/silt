@@ -113,6 +113,7 @@ import type {
   LargeScans,
   LargeScanIgnored,
   IgnorePlace,
+  DaemonView,
 } from './api.generated'
 
 /** Who views a thread's pages: their id in page data, their level, and the names of the people the thread knows. */
@@ -378,6 +379,12 @@ export const api = {
   startUpdate: () => request<string>('POST', '/api/update/start'),
   /** Restarts the daemon on the installed update now, ending agents' turns. */
   restartForUpdate: () => request<string>('POST', '/api/update/restart'),
+  /** This daemon, for Settings › Daemons; a daemon's only. */
+  daemon: () => request<DaemonView>('GET', '/api/daemon'),
+  /** Restarts this daemon: at once when `now` or no agent works in it, else once none does. */
+  restartDaemon: (now: boolean) => request<null>('POST', '/api/daemon/restart', { now }),
+  /** Drops a restart that waits for agents to finish. */
+  cancelDaemonRestart: () => request<null>('DELETE', '/api/daemon/restart'),
   /** Erases a Local only thread and its forks (ADR 0092); unconfirmed, says what would go. */
   eraseThread: (id: string, confirm: boolean) => request<string>('POST', `${thread(id)}/erase`, { confirm }),
   threads: () => request<ThreadSummary[]>('GET', '/api/threads'),

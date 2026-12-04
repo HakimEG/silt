@@ -501,6 +501,10 @@ enum DaemonCommand {
         /// `just install` and closing the desktop app ask
         #[arg(long)]
         if_replaced: bool,
+        /// At once, ending the turns of the agents working in it; their
+        /// threads keep what they recorded
+        #[arg(long, conflicts_with = "if_replaced")]
+        now: bool,
     },
     /// Show whether the daemon is running
     Status,
@@ -1243,7 +1247,7 @@ fn run() -> Result<(), Exn<CliError>> {
             DaemonCommand::Run => commands::daemon_run(),
             DaemonCommand::Start => commands::ensure_daemon().map(|_| ()),
             DaemonCommand::Stop => commands::daemon_stop(),
-            DaemonCommand::Restart { if_replaced } => commands::daemon_restart(if_replaced),
+            DaemonCommand::Restart { if_replaced, now } => commands::daemon_restart(if_replaced, now),
             DaemonCommand::Status => commands::daemon_status(),
             DaemonCommand::Compact => commands::daemon_compact(),
             DaemonCommand::Evict => commands::daemon_evict(),

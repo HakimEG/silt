@@ -65,6 +65,15 @@ pub enum Request {
     RestartWhenIdle {
         exe: PathBuf,
     },
+    /// What Settings › Daemons shows of this daemon.
+    DaemonView,
+    /// Restarts this daemon on its program as installed now: at once when
+    /// `now` says to or no agent works in it, else once none does.
+    DaemonRestart {
+        now: bool,
+    },
+    /// Drops a restart that waits for agents to finish.
+    DaemonRestartCancel,
     /// Starts recording a new agent session in a new thread. Without a
     /// `session_id` the daemon finds the session once the agent writes it.
     StartSession {
@@ -2168,6 +2177,28 @@ pub struct DaemonBuild {
     pub working: usize,
 }
 
+/// Settings › Daemons: this daemon, and whether restarting it now would end
+/// agents' turns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DaemonView {
+    /// Its build, as `silt --version` says it.
+    pub version: String,
+    pub exe: Option<String>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub started_ms: i64,
+    /// An install replaced its program since it started.
+    pub replaced: bool,
+    /// The build installed over it, as that program's `silt --version`
+    /// says, when it answers.
+    pub installed: Option<String>,
+    pub working: usize,
+    /// It restarts once no agent works in it.
+    pub restart_waiting: bool,
+    /// Where it writes its log, which says why one didn't start.
+    pub log: String,
+}
+
 /// What compacting the store gave back: the database file's size before and
 /// after, and how many chunks it compressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3579,6 +3610,7 @@ mod tests {
             HeldThread::decl(&config),
             StorageKept::decl(&config),
             Eviction::decl(&config),
+            DaemonView::decl(&config),
             WorkspacesView::decl(&config),
             WorkspaceView::decl(&config),
             BackendView::decl(&config),

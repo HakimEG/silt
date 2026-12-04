@@ -1,0 +1,1 @@
+- Settings › Daemons restarts the daemon from the web UI: at once when no agent works in it, else once they finish, or at once with **Restart now**. It says when the daemon still runs a build an install replaced, and in the desktop app lists the other machines' daemons. `silt daemon restart --now` restarts it at once from a terminal.

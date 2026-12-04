@@ -374,6 +374,7 @@ pub struct Core {
     /// The program this daemon started from, and that file as it was then,
     /// to tell when an install replaced it.
     pub(crate) exe: Option<(PathBuf, ExeStamp)>,
+    pub(crate) started_ms: i64,
     /// The program to restart this daemon on once no agent works in it.
     pub(crate) restart_when_idle: Option<PathBuf>,
     /// When this daemon last asked each agent what it offers, by registry
@@ -870,6 +871,7 @@ impl Core {
             probes: tokio::task::JoinSet::new(),
             ending: tokio::sync::watch::Sender::new(false),
             exe: std::env::current_exe().ok().and_then(|exe| ExeStamp::of(&exe).map(|stamp| (exe, stamp))),
+            started_ms: now_ms(),
             restart_when_idle: None,
             resident,
             adopted: HashSet::new(),
@@ -1511,6 +1513,15 @@ impl Core {
             Request::DaemonBuild => Response::ok(self.daemon_build()),
             Request::RestartWhenIdle { exe } => {
                 self.restart_when_idle = Some(exe);
+                Response::ok(())
+            }
+            Request::DaemonView => {
+                let view = self.daemon_view();
+                return answer_later(reply, Ok(async move { Ok::<_, CoreError>(with_installed(view).await) }));
+            }
+            Request::DaemonRestart { now } => to_response(self.daemon_restart(now)),
+            Request::DaemonRestartCancel => {
+                self.restart_when_idle = None;
                 Response::ok(())
             }
             Request::AgentHomes => {
@@ -3570,12 +3581,37 @@ impl Core {
     /// The web UI, started if it isn't yet.
     async fn web(&mut self) -> Result<&crate::web::WebInfo, CoreError> {
         if self.web.is_none() {
-            crate::media::drop_stale_uploads(&self.data_dir);
-            self.drop_unqueued_files().await;
-            crate::media::prune_previews(&self.data_dir, self.store.blobs());
-            self.web = Some(crate::web::start(self.events.clone(), self.views.sender.clone(), self.bus.clone()).await?);
+            self.start_web(None).await?;
         }
         Ok(self.web.as_ref().expect("started above"))
+    }
+
+    async fn start_web(&mut self, kept: Option<crate::web::KeptWeb>) -> Result<(), CoreError> {
+        crate::media::drop_stale_uploads(&self.data_dir);
+        self.drop_unqueued_files().await;
+        crate::media::prune_previews(&self.data_dir, self.store.blobs());
+        self.web = Some(crate::web::start(self.events.clone(), self.views.sender.clone(), self.bus.clone(), kept).await?);
+        Ok(())
+    }
+
+    /// Serves the web UI where the daemon before this one did, when it left
+    /// that, so its open pages carry on.
+    pub(crate) async fn resume_web(&mut self) {
+        let Some(kept) = crate::web::take_kept(&self.data_dir) else {
+            return;
+        };
+        if let Err(error) = self.start_web(Some(kept)).await {
+            warn!(%error, "could not serve the web UI where the daemon before did");
+        }
+    }
+
+    /// Leaves the web UI's address for the next daemon, as this one stops.
+    pub(crate) fn keep_web(&self) {
+        if let Some(web) = &self.web
+            && let Err(error) = crate::web::keep(&self.data_dir, web)
+        {
+            warn!(%error, "could not leave the web UI's address for the next daemon");
+        }
     }
 
     /// Lets phones on the local network reach this machine, or stops (ADR 0112).
@@ -4326,6 +4362,42 @@ impl Core {
         crate::protocol::DaemonBuild { exe: self.exe.as_ref().map(|(exe, _)| exe.clone()), replaced, working }
     }
 
+    fn daemon_view(&self) -> crate::protocol::DaemonView {
+        let build = self.daemon_build();
+        crate::protocol::DaemonView {
+            version: silt_update::VERSION.to_owned(),
+            exe: build.exe.map(|exe| exe.display().to_string()),
+            started_ms: self.started_ms,
+            replaced: build.replaced,
+            installed: None,
+            working: build.working,
+            restart_waiting: self.restart_when_idle.is_some(),
+            log: crate::paths::log_path().display().to_string(),
+        }
+    }
+
+    /// Restarts this daemon from Settings › Daemons, on the program it
+    /// started from as installed now.
+    fn daemon_restart(&mut self, now: bool) -> Result<(), CoreError> {
+        let Some((exe, _)) = &self.exe else {
+            return Err(CoreError::Invalid(
+                "this daemon doesn't know where its program is; `silt daemon restart` restarts it".into(),
+            ));
+        };
+        let exe = exe.clone();
+        match restart_plan(now, self.daemon_build().working) {
+            RestartPlan::WhenIdle => self.restart_when_idle = Some(exe),
+            RestartPlan::Now => {
+                self.restart_when_idle = None;
+                let mut command = std::process::Command::new(&exe);
+                command.args(["daemon", "restart", "--now"]).current_dir("/").stdin(std::process::Stdio::null());
+                silt_os::spawn_detached(&mut command)?;
+                tracing::info!(exe = %exe.display(), "restarting, as Settings › Daemons asked");
+            }
+        }
+        Ok(())
+    }
+
     /// Hands a restart asked for while agents worked to `silt daemon
     /// restart` once none does. That stops this daemon and starts the new
     /// one, or asks again if an agent started meanwhile.
@@ -4345,6 +4417,43 @@ impl Core {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RestartPlan {
+    Now,
+    WhenIdle,
+}
+
+/// Restarting while agents work ends their turns, so it waits for them
+/// unless asked not to.
+fn restart_plan(now: bool, working: usize) -> RestartPlan {
+    if now || working == 0 { RestartPlan::Now } else { RestartPlan::WhenIdle }
+}
+
+/// How long the program installed over this daemon's has to say its
+/// version before the page goes without it.
+const INSTALLED_VERSION_WAIT: Duration = Duration::from_secs(5);
+
+/// `view` with the build installed over this daemon's program, which only
+/// that program can say.
+async fn with_installed(mut view: crate::protocol::DaemonView) -> crate::protocol::DaemonView {
+    let Some(exe) = view.exe.as_ref().filter(|_| view.replaced) else {
+        return view;
+    };
+    let asked = tokio::process::Command::new(exe).arg("--version").stdin(std::process::Stdio::null()).output();
+    view.installed = match tokio::time::timeout(INSTALLED_VERSION_WAIT, asked).await {
+        Ok(Ok(output)) if output.status.success() => version_said(&String::from_utf8_lossy(&output.stdout)),
+        _ => None,
+    };
+    view
+}
+
+/// The version in `silt --version`'s answer, `silt 0.1.0 (a1b2c3d)`.
+fn version_said(answer: &str) -> Option<String> {
+    let version = answer.trim();
+    let version = version.strip_prefix("silt ").unwrap_or(version);
+    (!version.is_empty()).then(|| version.to_owned())
+}
+
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
 }
@@ -4354,6 +4463,19 @@ mod tests {
     use silt_types::{DeltaSpan, Lamport};
 
     use super::*;
+
+    #[test]
+    fn a_restart_waits_for_working_agents_unless_asked_not_to() {
+        assert_eq!(restart_plan(false, 0), RestartPlan::Now);
+        assert_eq!(restart_plan(false, 2), RestartPlan::WhenIdle);
+        assert_eq!(restart_plan(true, 2), RestartPlan::Now);
+    }
+
+    #[test]
+    fn the_installed_build_is_what_its_version_says() {
+        assert_eq!(version_said("silt 0.0.1 (95b750e)\n").as_deref(), Some("0.0.1 (95b750e)"));
+        assert_eq!(version_said("  \n"), None);
+    }
 
     #[test]
     fn a_rescan_looks_at_what_changed_and_what_may_be_gone() {

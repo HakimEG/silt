@@ -110,6 +110,8 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     // unwritten, then a store from an older Silt compacted.
     core.views = views;
     core.queue_index_pending();
+    // Before the network listener, which would start the web UI anywhere.
+    core.resume_web().await;
     core.start_lan_if_wanted().await;
     let _ = events.send(Event::Compact);
     let tick_events = events.clone();
@@ -159,6 +161,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
                 if let Err(error) = core.store.checkpoint().await {
                     warn!(%error, "could not copy the WAL into the database");
                 }
+                core.keep_web();
                 remove_sockets(socket, data_dir);
                 let _ = reply.send(Response::ok("shutting down"));
                 let _ = tokio::time::timeout(SHUTDOWN_REPLY_WAIT, answered_rx.recv()).await;

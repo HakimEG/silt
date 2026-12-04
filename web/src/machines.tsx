@@ -16,6 +16,11 @@ export function withCode(text: string): ReactNode {
   )
 }
 
+/** A machine's facts on one line, the empty ones left out. */
+export function joined(parts: ReactNode[]): ReactNode {
+  return parts.filter(Boolean).flatMap((part, at) => (at === 0 ? [part] : [' · ', part]))
+}
+
 /** The same checks the desktop app makes, so the form says what it would refuse. */
 export function machineProblem(fields: { name: string; destination: string; port: string }, taken: string[]): string | undefined {
   const name = fields.name

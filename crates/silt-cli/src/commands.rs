@@ -161,10 +161,10 @@ pub(crate) fn restart_when_idle() -> Result<(), Exn<CliError>> {
     call::<()>(&Request::RestartWhenIdle { exe })
 }
 
-/// Restarts the daemon on this program: at once when no agent works in it,
-/// else once none does. With `if_replaced`, only when an install replaced
-/// its program since it started.
-pub fn daemon_restart(if_replaced: bool) -> Result<(), Exn<CliError>> {
+/// Restarts the daemon on this program: at once when no agent works in it
+/// or `now` says to, else once none does. With `if_replaced`, only when an
+/// install replaced its program since it started.
+pub fn daemon_restart(if_replaced: bool, now: bool) -> Result<(), Exn<CliError>> {
     if !is_running() && silt_daemon::holds_lock(&paths::data_dir()) {
         wait_for_busy_daemon()?;
     }
@@ -181,7 +181,7 @@ pub fn daemon_restart(if_replaced: bool) -> Result<(), Exn<CliError>> {
         println!("the daemon runs another program; `silt daemon restart` restarts it on this one");
         return Ok(());
     }
-    if build.working > 0 {
+    if build.working > 0 && !now {
         restart_when_idle()?;
         println!("restarts once no agent works in it: {} now", working(build.working));
         return Ok(());
