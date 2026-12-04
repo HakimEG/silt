@@ -3598,6 +3598,8 @@ mod tests {
             silt_workspace::AgentDefaults::decl(&config),
             silt_workspace::Policy::decl(&config),
             silt_workspace::Network::decl(&config),
+            silt_workspace::Computer::decl(&config),
+            silt_workspace::ComputerProfile::decl(&config),
             silt_workspace::Backend::decl(&config),
             silt_workspace::Devices::decl(&config),
             silt_workspace::Extra::decl(&config),
