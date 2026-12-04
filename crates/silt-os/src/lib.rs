@@ -23,10 +23,10 @@ pub mod sandbox;
 pub mod seatbelt;
 #[cfg(unix)]
 pub mod serial;
-#[cfg(any(windows, test))]
-pub mod win32;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(any(windows, test))]
+pub mod win32;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
