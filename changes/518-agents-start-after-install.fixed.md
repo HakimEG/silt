@@ -1,0 +1,1 @@
+- On Linux, agents start again in a daemon whose `silt` was installed over since it started, rather than failing with `could not start …/silt (deleted)`.

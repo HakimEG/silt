@@ -674,7 +674,7 @@ fn silt_program(data_dir: &Path) -> std::io::Result<PathBuf> {
     let named = crate::plugins::capabilities::redirects(data_dir).into_iter().find(|(from, _)| from == "silt");
     match named {
         Some((_, path)) => Ok(PathBuf::from(path)),
-        None => std::env::current_exe(),
+        None => silt_os::current_exe(),
     }
 }
 

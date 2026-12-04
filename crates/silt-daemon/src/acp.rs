@@ -472,7 +472,7 @@ fn own_answer(question: &Question, text: &str) -> String {
 }
 
 pub(crate) fn silt_exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("silt"))
+    silt_os::current_exe().unwrap_or_else(|_| PathBuf::from("silt"))
 }
 
 impl AcpRun {

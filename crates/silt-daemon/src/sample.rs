@@ -155,7 +155,7 @@ impl Core {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::write(&file, serde_json::json!({ "ask": ask, "tools": tools }).to_string())?;
-        let silt = std::env::current_exe()?;
+        let silt = silt_os::current_exe()?;
         let config = serde_json::json!({"mcpServers": {"page": {
             "command": silt,
             "args": ["sample-tools", file],
