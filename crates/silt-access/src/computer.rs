@@ -45,11 +45,35 @@ impl App {
     }
 }
 
-/// Window classes, and on Windows executables, lower-cased, of terminals,
-/// shells and Silt itself.
+/// Window classes, and app names or executables, lower-cased, of
+/// terminals, shells and Silt itself, and on macOS what grants an agent
+/// more reach.
 const NEVER: &[&str] = &[
     "silt",
     "dev.silt.desktop",
+    // macOS, by app name and by bundle id. Script Editor and Automator run
+    // anything as a terminal does, and System Settings grants the privacy
+    // permissions an agent's reach rests on.
+    "terminal",
+    "com.apple.terminal",
+    "iterm2",
+    "com.googlecode.iterm2",
+    "warp",
+    "dev.warp.warp-stable",
+    "net.kovidgoyal.kitty",
+    "io.alacritty",
+    "com.github.wez.wezterm",
+    "hyper",
+    "co.zeit.hyper",
+    "tabby",
+    "org.tabby",
+    "script editor",
+    "com.apple.scripteditor2",
+    "automator",
+    "com.apple.automator",
+    "system settings",
+    "system preferences",
+    "com.apple.systempreferences",
     "gnome-terminal",
     "gnome-terminal-server",
     "org.gnome.terminal",
@@ -425,9 +449,20 @@ mod tests {
     #[test]
     fn terminals_and_silt_are_never_granted() {
         let one = run("t1", "r1");
-        for class in
-            ["Alacritty", "gnome-terminal-server", "Silt", "dev.silt.desktop", "XTerm", "WindowsTerminal", "pwsh", "explorer"]
-        {
+        for class in [
+            "Alacritty",
+            "gnome-terminal-server",
+            "Silt",
+            "dev.silt.desktop",
+            "XTerm",
+            "Terminal",
+            "com.apple.Terminal",
+            "iTerm2",
+            "System Settings",
+            "WindowsTerminal",
+            "pwsh",
+            "explorer",
+        ] {
             let app = App::new(class);
             assert!(app.never(), "{class}");
             assert_eq!(Request::new(Granted::HostApp { app: app.clone() }, for_run(&one)), Err(NotGrantable::Never(app.clone())));
@@ -438,6 +473,7 @@ mod tests {
             assert!(grants.apps(&one).is_empty(), "{class} kept from before holds nothing");
         }
         assert!(!App::new("firefox").never());
+        assert!(!App::new("Safari").never() && !App::new("com.apple.Safari").never());
     }
 
     #[test]
@@ -458,9 +494,9 @@ mod tests {
         let one = run("t1", "r1");
         let mut grants = Grants::default();
         let mut changed = grant(Granted::HostApp { app: App::new("firefox") }, for_run(&one));
-        changed.request.granted = Granted::HostApp { app: App::new("terminal") };
+        changed.request.granted = Granted::HostApp { app: App::new("thunderbird") };
         grants.add(changed);
-        assert!(matches!(grants.decide(&one, &Target::HostApp(App::new("terminal")), Act::Input), Decision::Ask(_)));
+        assert!(matches!(grants.decide(&one, &Target::HostApp(App::new("thunderbird")), Act::Input), Decision::Ask(_)));
         assert!(grants.apps(&one).is_empty());
     }
 

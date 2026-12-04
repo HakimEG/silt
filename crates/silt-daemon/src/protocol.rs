@@ -1412,6 +1412,12 @@ pub enum Request {
         thread: String,
         sandbox: Option<silt_workspace::SandboxChoice>,
     },
+    /// Adds computer use to the thread, or removes it, from its agent's
+    /// next start, when its workspace's rules allow it (ADR 0161).
+    AgentComputer {
+        thread: String,
+        added: bool,
+    },
     /// Interrupts the agent's turn to tell it `text`, with files.
     AcpSteer {
         thread: String,
@@ -1822,7 +1828,8 @@ pub struct MemoryProject {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ComputerView {
-    /// Whether the thread's workspace allows computer use.
+    /// Whether the thread has computer use: it added it, and its
+    /// workspace allows it (ADR 0161).
     pub allowed: bool,
     pub state: DesktopState,
     /// Why it didn't start, when it [`DesktopState::Failed`].
@@ -2874,6 +2881,9 @@ pub struct LiveState {
     /// workspace's rules when unset (ADR 0140).
     #[serde(default)]
     pub sandbox: Option<silt_workspace::SandboxChoice>,
+    /// Whether the thread added computer use, for its next start (ADR 0161).
+    #[serde(default)]
+    pub computer: bool,
 }
 
 pub use silt_workspace::Preset;
@@ -2925,6 +2935,10 @@ pub struct AgentStatus {
     /// What Silt's sandbox lets it reach, when it runs in one (ADR 0093).
     #[serde(default)]
     pub sandbox: Option<silt_workspace::Reach>,
+    /// Whether its thread had added computer use when it started, which it
+    /// keeps until it starts again (ADR 0161).
+    #[serde(default)]
+    pub computer: bool,
     /// Who checks its commands on Auto, for an agent without an auto mode of
     /// its own (ADR 0132).
     #[serde(default)]
@@ -3029,6 +3043,9 @@ pub struct StartOptions {
     /// what it chose before, else its workspace's rules, when unset
     /// (ADR 0140).
     pub sandbox: Option<silt_workspace::SandboxChoice>,
+    /// Whether the thread has computer use, kept for its later runs; what
+    /// it chose before, else none, when unset (ADR 0161).
+    pub computer: Option<bool>,
 }
 
 /// What an asked agent is to do (ADR 0120).

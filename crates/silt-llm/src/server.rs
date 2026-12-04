@@ -32,6 +32,8 @@ pub fn find_server(chosen: Option<OsString>, path: Option<&OsStr>, is_file: impl
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     pub weights: PathBuf,
+    /// A vision model's projector, so it sees images.
+    pub projector: Option<PathBuf>,
     pub context: u32,
     pub flags: Vec<String>,
     pub port: u16,
@@ -44,6 +46,9 @@ pub struct Launch {
 impl Launch {
     pub fn args(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["-m".into(), self.weights.clone().into()];
+        if let Some(projector) = &self.projector {
+            args.extend(["--mmproj".into(), projector.clone().into()]);
+        }
         for arg in ["--jinja", "-ngl", "999", "--host", "127.0.0.1"] {
             args.push(arg.into());
         }
@@ -173,6 +178,7 @@ mod tests {
     fn a_launch_binds_loopback_with_its_key() {
         let launch = Launch {
             weights: "/m/model.gguf".into(),
+            projector: None,
             context: 32_768,
             flags: vec!["--cache-type-k".into(), "q8_0".into()],
             port: 18431,
@@ -184,5 +190,8 @@ mod tests {
             args.join(" "),
             "-m /m/model.gguf --jinja -ngl 999 --host 127.0.0.1 -c 32768 --port 18431 --api-key-file /run/key --cache-type-k q8_0"
         );
+        let seeing = Launch { projector: Some("/m/mmproj-F16.gguf".into()), ..launch };
+        let args: Vec<String> = seeing.args().into_iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args[..4], ["-m", "/m/model.gguf", "--mmproj", "/m/mmproj-F16.gguf"]);
     }
 }

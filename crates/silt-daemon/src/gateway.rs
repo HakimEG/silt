@@ -94,8 +94,18 @@ fn model_named(name: &str) -> Option<ModelId> {
     ModelId::new(name.strip_prefix("local:").unwrap_or(name)).ok()
 }
 
+/// A model as the gateway lists it, saying whether it sees images and its
+/// architecture, by which `local` chooses its computer tools' format.
 fn described(model: &silt_llm::Installed) -> Value {
-    json!({"id": model.id.as_str(), "object": "model", "name": model.name, "context": model.context, "owned_by": "local"})
+    json!({
+        "id": model.id.as_str(),
+        "object": "model",
+        "name": model.name,
+        "context": model.context,
+        "owned_by": "local",
+        "vision": model.files.iter().skip(1).any(|file| silt_llm::is_projector(&file.path)),
+        "architecture": model.meta.architecture,
+    })
 }
 
 async fn list(State(gateway): State<Arc<Gateway>>, headers: HeaderMap) -> Response {
@@ -259,6 +269,7 @@ impl Gateway {
         let installed = self.models.get(model).await.ok_or_else(|| format!("there's no model {model} here"))?;
         let launch = Launch {
             weights: self.models.weights(&installed),
+            projector: self.models.projector(&installed),
             context: installed.context,
             flags: installed.flags.clone(),
             port: silt_llm::free_port().map_err(|error| error.to_string())?,

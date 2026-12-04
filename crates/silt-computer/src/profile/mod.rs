@@ -3,12 +3,15 @@
 //! [`Action`]s and shapes what ran into their answers. The workspace's rules
 //! choose it by these names (`claude`, `openai`, `gemini`, `agnostic`), once per
 //! run, so the tool list stays byte-identical and the prompt cache holds.
+//! The `local` agent, whose requests Silt builds, also offers Qwen's own
+//! (`qwen`, `qwen-pixels`) as function calls, chosen by its model.
 
 mod agnostic;
 mod ax;
 mod claude;
 mod gemini;
 mod openai;
+mod qwen;
 
 use std::fmt;
 use std::str::FromStr;
@@ -45,6 +48,11 @@ pub enum Profile {
     Gemini,
     /// After microsoft/Hybrid-Computer-Use, for models without a format.
     Agnostic,
+    /// Qwen's `computer_use` on Qwen3-VL's 0–1000 grid.
+    Qwen,
+    /// Qwen's `computer_use` in pixels, as Qwen2.5-VL and UI-TARS-1.5 answer.
+    #[serde(rename = "qwen-pixels")]
+    QwenPixels,
 }
 
 /// What the desktop shows, which decides whether browser-only actions are
@@ -81,7 +89,7 @@ impl CallError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("no profile is named {0:?}: claude, openai, gemini or agnostic")]
+#[error("no profile is named {0:?}: claude, openai, gemini, agnostic, qwen or qwen-pixels")]
 pub struct UnknownProfile(String);
 
 impl FromStr for Profile {
@@ -93,6 +101,8 @@ impl FromStr for Profile {
             "openai" => Profile::OpenAi,
             "gemini" => Profile::Gemini,
             "agnostic" => Profile::Agnostic,
+            "qwen" => Profile::Qwen,
+            "qwen-pixels" => Profile::QwenPixels,
             _ => return Err(UnknownProfile(s.to_owned())),
         })
     }
@@ -105,6 +115,8 @@ impl fmt::Display for Profile {
             Profile::OpenAi => "openai",
             Profile::Gemini => "gemini",
             Profile::Agnostic => "agnostic",
+            Profile::Qwen => "qwen",
+            Profile::QwenPixels => "qwen-pixels",
         })
     }
 }
@@ -112,8 +124,23 @@ impl fmt::Display for Profile {
 impl Profile {
     pub const fn grid(self) -> Grid {
         match self {
-            Profile::Gemini => Grid::Normalized(1000),
-            Profile::Claude | Profile::OpenAi | Profile::Agnostic => Grid::Pixels,
+            Profile::Gemini | Profile::Qwen => Grid::Normalized(1000),
+            Profile::Claude | Profile::OpenAi | Profile::Agnostic | Profile::QwenPixels => Grid::Pixels,
+        }
+    }
+
+    /// The format a local model was trained on, by its GGUF architecture,
+    /// else its name: Qwen's for Qwen-VL models and UI-TARS, which is
+    /// Qwen2.5-VL's, else Agnostic.
+    pub fn of_local_model(architecture: Option<&str>, name: &str) -> Profile {
+        let architecture = architecture.unwrap_or_default().to_ascii_lowercase();
+        let name = name.to_ascii_lowercase().replace(['_', ' ', '.'], "-");
+        if architecture.starts_with("qwen3vl") || name.contains("qwen3-vl") {
+            Profile::Qwen
+        } else if architecture == "qwen2vl" || ["qwen2-5-vl", "qwen2-vl", "ui-tars"].iter().any(|family| name.contains(family)) {
+            Profile::QwenPixels
+        } else {
+            Profile::Agnostic
         }
     }
 
@@ -124,6 +151,7 @@ impl Profile {
             Profile::OpenAi => openai::tools(),
             Profile::Gemini => gemini::tools(target),
             Profile::Agnostic => agnostic::tools(),
+            Profile::Qwen | Profile::QwenPixels => qwen::tools(self.grid()),
         };
         tools.push(ax::tool());
         tools
@@ -139,7 +167,10 @@ impl Profile {
                 Profile::OpenAi if tool == openai::TOOL => (openai::parse(&args, frame)?, None),
                 Profile::Gemini => gemini::parse(tool, &args, frame, target)?,
                 Profile::Agnostic if tool == agnostic::TOOL => (agnostic::parse(&args, frame)?, None),
-                Profile::OpenAi | Profile::Agnostic => return Err(CallError::UnknownTool(tool.to_owned())),
+                Profile::Qwen | Profile::QwenPixels if tool == qwen::TOOL => (qwen::parse(&args, frame)?, None),
+                Profile::OpenAi | Profile::Agnostic | Profile::Qwen | Profile::QwenPixels => {
+                    return Err(CallError::UnknownTool(tool.to_owned()));
+                }
             }
         };
         Ok(Call { tool: tool.to_owned(), actions, intent })
@@ -160,6 +191,7 @@ impl Profile {
             Profile::OpenAi => openai::answer(outcome),
             Profile::Gemini => gemini::answer(outcome),
             Profile::Agnostic => agnostic::answer(outcome),
+            Profile::Qwen | Profile::QwenPixels => qwen::answer(outcome),
         }
     }
 
@@ -327,11 +359,23 @@ mod tests {
 
     #[test]
     fn names() {
-        for p in [Profile::Claude, Profile::OpenAi, Profile::Gemini, Profile::Agnostic] {
+        for p in [Profile::Claude, Profile::OpenAi, Profile::Gemini, Profile::Agnostic, Profile::Qwen, Profile::QwenPixels] {
             assert_eq!(p.to_string().parse::<Profile>().unwrap(), p);
             assert_eq!(serde_json::to_value(p).unwrap(), Value::String(p.to_string()));
         }
         assert!("gpt".parse::<Profile>().is_err());
+    }
+
+    #[test]
+    fn a_local_models_format_is_its_familys() {
+        assert_eq!(Profile::of_local_model(Some("qwen3vl"), "Qwen3 VL 8B Instruct"), Profile::Qwen);
+        assert_eq!(Profile::of_local_model(Some("qwen3vlmoe"), "x"), Profile::Qwen);
+        assert_eq!(Profile::of_local_model(None, "Qwen3-VL-30B-A3B-Instruct-Q4_K_M"), Profile::Qwen);
+        assert_eq!(Profile::of_local_model(Some("qwen2vl"), "Qwen2.5 VL 7B Instruct"), Profile::QwenPixels);
+        assert_eq!(Profile::of_local_model(None, "Qwen2.5-VL-7B-Instruct-Q4_K_M"), Profile::QwenPixels);
+        assert_eq!(Profile::of_local_model(None, "UI-TARS-1.5-7B.Q4_K_M"), Profile::QwenPixels);
+        assert_eq!(Profile::of_local_model(Some("gemma3"), "Gemma 3 27B"), Profile::Agnostic);
+        assert_eq!(Profile::of_local_model(Some("qwen3"), "Qwen3 8B"), Profile::Agnostic, "a Qwen without vision");
     }
 
     #[test]

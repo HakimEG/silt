@@ -313,6 +313,7 @@ async fn a_thread_s_agent_run_is_kept_and_replaced() {
         mode: Some("auto".into()),
         settings: [("model".to_owned(), "gpt-6.2-sol".to_owned())].into(),
         sandbox: None,
+        computer: false,
         updated_ms: 5,
     };
     store.put_agent_run(THREAD, &run).await.expect("saves");
@@ -320,6 +321,7 @@ async fn a_thread_s_agent_run_is_kept_and_replaced() {
     run.settings.insert("effort".into(), "high".into());
     run.error = Some("it crashed".into());
     run.sandbox = Some(r#"{"on":true,"network":"gateway"}"#.into());
+    run.computer = true;
     store.put_agent_run(THREAD, &run).await.expect("replaces");
     drop(store);
     let store = Store::open(dir.path()).await.expect("reopens");

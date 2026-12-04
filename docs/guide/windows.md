@@ -15,7 +15,7 @@ Then everything in [Getting started](index.md) works as it does on Linux: `silt 
 - Claude Code's hooks start `silt.exe` directly, without Git Bash or PowerShell in between.
 - A checkout doesn't write files Windows can't hold under their name, such as `aux.txt` or `a:b`, which a thread from Linux may have. They stay in the thread for the machines that can.
 - Keep repositories on a local NTFS drive. Network drives are polled, which is slower to notice changes.
-- An agent can use apps on your screen, the ones you allow, when a workspace's rules allow it: see [Your own desktop](computer-use.md#your-own-desktop). The virtual desktop is Linux's only for now.
+- An agent can use apps on your screen, the ones you allow, when a workspace's rules allow it: see [Your own desktop](computer-use.md#on-windows). The virtual desktop is Linux's only for now.
 
 ## In WSL
 Inside a WSL 2 distribution, install and use Silt as on Linux, built with Cargo as in [Getting started](index.md). Keep the repository on the distribution's own file system, such as `~/src`, rather than under `/mnt/c`: there file changes can't be watched and are polled instead, and writes are much slower.

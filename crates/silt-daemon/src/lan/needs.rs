@@ -165,9 +165,11 @@ impl Request {
             | Self::SaveEditedVersion { .. } => SendPrompts,
             // What a sandbox hands over, Docker's root included, is this machine's to give.
             Self::AgentSandbox { .. } => Machine,
+            // As is a desktop for the agent, which can reach the person's own.
+            Self::AgentComputer { .. } => Machine,
             // Only the machine's own UI lets an agent drive its screen.
             Self::HostAnswer { .. } => Machine,
-            Self::AcpStart { options, .. } if options.sandbox.is_some() => Machine,
+            Self::AcpStart { options, .. } if options.sandbox.is_some() || options.computer == Some(true) => Machine,
             Self::AcpStart { .. }
             | Self::AcpStop { .. }
             | Self::AcpStopTask { .. }

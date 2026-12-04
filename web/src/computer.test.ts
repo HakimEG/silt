@@ -1,6 +1,16 @@
 import { expect, test } from 'vitest'
-import type { HistoryEntry } from './api'
-import { clock, computerSteps, keyInput, latestRun, profileOf } from './computer'
+import type { ComputerView, HistoryEntry } from './api'
+import {
+  clock,
+  computerGets,
+  computerRule,
+  computerSteps,
+  keyInput,
+  latestRun,
+  mayAddComputer,
+  profileOf,
+  showsComputer,
+} from './computer'
 
 const entry = (index: number, kind: string, text: string, more: Partial<HistoryEntry> = {}): HistoryEntry =>
   ({
@@ -80,4 +90,30 @@ test('keys on the live view are typed as text or pressed as a combination', () =
   expect(key('Tab', { shiftKey: true })).toEqual({ kind: 'keys', keys: 'shift+Tab' })
   expect(key(' ', { ctrlKey: true })).toEqual({ kind: 'keys', keys: 'ctrl+space' })
   expect(key('Shift')).toBeNull()
+})
+
+test('a thread may add computer use where its workspace’s rules allow it, as an org caps them', () => {
+  expect(mayAddComputer({})).toBe(false)
+  expect(mayAddComputer({ computer: 'virtual' })).toBe(true)
+  expect(computerRule({ computer: 'host', max_computer: 'virtual' })).toEqual({ computer: 'virtual', builtin: false })
+  expect(mayAddComputer({ computer: 'virtual', max_computer: 'off' })).toBe(false)
+  expect(mayAddComputer({ computer_builtin: true })).toBe(true)
+  expect(mayAddComputer({ computer_builtin: true, refuse_computer_builtin: true })).toBe(false)
+})
+
+test('the Computer tab shows where the thread has computer use or a desktop up, else where the agent used one', () => {
+  const view = (allowed: boolean, state: ComputerView['state']) => ({ allowed, state }) as ComputerView
+  const used = [entry(0, 'user', 'look'), call(1, 'mcp__computer__screenshot', {})]
+  expect(showsComputer(view(false, 'off'), used)).toBe(false)
+  expect(showsComputer(view(true, 'off'), [])).toBe(true)
+  expect(showsComputer(view(false, 'running'), [])).toBe(true)
+  expect(showsComputer(undefined, used)).toBe(true)
+  expect(showsComputer(undefined, [])).toBe(false)
+})
+
+test('the chip says what the agent gets, in its family’s format', () => {
+  expect(computerGets('Claude Code', 'claude', false)).toBe(
+    "Claude Code gets the computer tools in Claude's own format, on a virtual desktop in a sandbox of its own.",
+  )
+  expect(computerGets('', 'agnostic', true)).toContain("The agent gets the computer tools in Silt's own format")
 })

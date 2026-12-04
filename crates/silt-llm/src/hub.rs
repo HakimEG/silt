@@ -26,7 +26,9 @@ pub struct Found {
     pub updated: Option<String>,
 }
 
-/// One way a model was quantized: a file, or a split model's parts.
+/// One way a model was quantized: a file, or a split model's parts, then
+/// the repository's vision projector when it has one, which `llama-server`
+/// needs to see images (`--mmproj`) and which takes memory beside them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quantization {
     /// What `silt model pull` takes after `owner/repo:`: the first part.
@@ -39,6 +41,11 @@ pub struct Quantization {
 impl Quantization {
     pub fn size(&self) -> u64 {
         self.files.iter().map(|file| file.size).sum()
+    }
+
+    /// The weights' parts, without the projector.
+    pub fn parts(&self) -> usize {
+        self.files.iter().filter(|file| !is_projector(&file.path)).count()
     }
 }
 
@@ -71,10 +78,45 @@ fn is_sha256(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase()
+}
+
 /// Files that ship beside a model and aren't one.
 fn is_weights(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    name.ends_with(".gguf") && !name.starts_with("mmproj") && !name.contains("imatrix")
+    let name = file_name(path);
+    name.ends_with(".gguf") && !is_projector(path) && !name.contains("imatrix")
+}
+
+/// A vision model's projector, such as `mmproj-F16.gguf`.
+pub fn is_projector(path: &str) -> bool {
+    let name = file_name(path);
+    name.ends_with(".gguf") && name.contains("mmproj")
+}
+
+/// The projector to fetch with weights in `dir`: one beside them, else at
+/// the top; at 16 bits if there's one, as llama.cpp's own repositories
+/// ship, then 8, then 32, then the smallest.
+fn projector(siblings: &[Sibling], dir: &str) -> Option<PinnedFile> {
+    let rank = |path: &str| {
+        let name = file_name(path);
+        if name.contains("f16") {
+            0
+        } else if name.contains("q8") {
+            1
+        } else if name.contains("f32") {
+            2
+        } else {
+            3
+        }
+    };
+    let in_dir = |wanted: &str| {
+        let projectors = siblings.iter().filter(|sibling| {
+            is_projector(&sibling.rfilename) && sibling.rfilename.rsplit_once('/').map_or("", |(dir, _)| dir) == wanted
+        });
+        projectors.filter_map(pinned).min_by_key(|file| (rank(&file.path), file.size))
+    };
+    in_dir(dir).or_else(|| in_dir(""))
 }
 
 /// A quantization's kind from its file's stem: from the first part that
@@ -110,6 +152,7 @@ fn quantizations(siblings: &[Sibling]) -> Vec<Quantization> {
         let path = &sibling.rfilename;
         let (dir, name) = path.rsplit_once('/').map_or(("", path.as_str()), |(dir, name)| (dir, name));
         let stem = name.trim_end_matches(".gguf");
+        let projector = projector(siblings, dir);
         match split_part(stem) {
             Some(part) if part.index == 1 => {
                 let files: Option<Vec<PinnedFile>> = (1..=part.count)
@@ -119,14 +162,16 @@ fn quantizations(siblings: &[Sibling]) -> Vec<Quantization> {
                         siblings.iter().find(|other| other.rfilename == wanted).and_then(pinned)
                     })
                     .collect();
-                if let Some(files) = files {
+                if let Some(mut files) = files {
+                    files.extend(projector);
                     found.push(Quantization { file: path.clone(), label: label_of(part.base), files });
                 }
             }
             Some(_) => {}
             None => {
                 if let Some(file) = pinned(sibling) {
-                    found.push(Quantization { file: path.clone(), label: label_of(stem), files: vec![file] });
+                    let files = std::iter::once(file).chain(projector).collect();
+                    found.push(Quantization { file: path.clone(), label: label_of(stem), files });
                 }
             }
         }
@@ -171,7 +216,9 @@ pub fn select(model: &Model, file: &str) -> Result<Vec<PinnedFile>, LlmError> {
     model
         .quantizations
         .iter()
-        .find(|quantization| quantization.file == file || quantization.files.iter().any(|part| part.path == file))
+        .find(|quantization| {
+            quantization.file == file || quantization.files.iter().any(|part| part.path == file && !is_projector(&part.path))
+        })
         .map(|quantization| quantization.files.clone())
         .ok_or_else(|| LlmError::NotOnHub(format!("{}:{file}", model.repo)))
 }
@@ -262,6 +309,7 @@ mod tests {
                 file("Big-UD-Q4_K_XL.gguf", 4000, Some(A)),
                 file("Big-Q8_0.gguf", 8000, Some(A)),
                 file("mmproj-F16.gguf", 900, Some(A)),
+                file("mmproj-F32.gguf", 1800, Some(A)),
                 file("imatrix_unsloth.gguf", 400, Some(A)),
                 file("Q4_K_M/Big-Q4_K_M-00001-of-00003.gguf", 10, Some(B)),
                 file("Q4_K_M/Big-Q4_K_M-00002-of-00003.gguf", 5000, Some(A)),
@@ -285,15 +333,34 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("UD-Q4_K_XL", "Big-UD-Q4_K_XL.gguf", 4000),
-                ("Q4_K_M", "Q4_K_M/Big-Q4_K_M-00001-of-00003.gguf", 7010),
-                ("Q8_0", "Big-Q8_0.gguf", 8000),
+                ("UD-Q4_K_XL", "Big-UD-Q4_K_XL.gguf", 4900),
+                ("Q4_K_M", "Q4_K_M/Big-Q4_K_M-00001-of-00003.gguf", 7910),
+                ("Q8_0", "Big-Q8_0.gguf", 8900),
             ],
-            "the projector, the imatrix, a split model missing a part and an unpinned file aren't offered"
+            "the imatrix, a split model missing a part and an unpinned file aren't offered; the projector comes with each"
         );
         let parts = select(&model, "Q4_K_M/Big-Q4_K_M-00002-of-00003.gguf").expect("found by any part");
-        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.len(), 4);
+        assert_eq!(model.quantizations[1].parts(), 3);
+        assert_eq!(parts[3].path, "mmproj-F16.gguf", "the 16-bit projector, after the weights");
+        assert!(matches!(select(&model, "mmproj-F16.gguf"), Err(LlmError::NotOnHub(_))), "a projector alone isn't a model");
         assert!(matches!(select(&model, "Unpinned-Q2_K.gguf"), Err(LlmError::NotOnHub(_))));
+    }
+
+    #[test]
+    fn a_projector_beside_the_weights_wins() {
+        let answer = json!({"siblings": [
+            file("Q4/Small-Q4_K_M.gguf", 100, Some(A)),
+            file("Q4/mmproj-Small-Q8_0.gguf", 10, Some(A)),
+            file("mmproj-Small-bf16.gguf", 20, Some(A)),
+            file("Plain-Q4_K_M.gguf", 100, Some(A)),
+        ]});
+        let model = parse_model(Repo::new("ggml-org/Small-GGUF").expect("repo"), &answer).expect("parses");
+        let paths = |file: &str| select(&model, file).expect("found").into_iter().map(|file| file.path).collect::<Vec<_>>();
+        assert_eq!(paths("Q4/Small-Q4_K_M.gguf"), ["Q4/Small-Q4_K_M.gguf", "Q4/mmproj-Small-Q8_0.gguf"]);
+        assert_eq!(paths("Plain-Q4_K_M.gguf"), ["Plain-Q4_K_M.gguf", "mmproj-Small-bf16.gguf"]);
+        let text = parse_model(Repo::new("o/Text-GGUF").expect("repo"), &json!({"siblings": [file("T-Q4.gguf", 1, Some(A))]}));
+        assert_eq!(text.expect("parses").quantizations[0].files.len(), 1, "a model without vision has no projector");
     }
 
     #[test]

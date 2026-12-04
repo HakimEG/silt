@@ -14,6 +14,9 @@ mod wsl;
 
 #[cfg(target_os = "linux")]
 pub mod atspi;
+// The Mac's desktop; its pure parts build, and are tested, on Linux too.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod quartz;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 #[cfg(unix)]

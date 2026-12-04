@@ -40,6 +40,7 @@ function thread(id: string, overrides: Partial<ThreadSummary> = {}, mine: Partia
     machine: null,
     terminal: false,
     agent_settings: null,
+    computer: false,
     ...overrides,
   }
 }

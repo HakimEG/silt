@@ -81,6 +81,8 @@ const PATHS = {
     </>
   ),
   laptop: <path d="M3.5 3.5h9v6.5h-9zM1.5 12.5h13" />,
+  /** Computer use (ADR 0161), never a machine: those are `monitor` and `laptop`. */
+  pointer: <path d="M4 2.5v10l2.6-2.3 1.8 3.8 1.6-.7-1.8-3.8h3.6z" />,
   phone: <path d="M5 1.5h6v13H5zM7.5 12.5h1" />,
   cloud: <path d="M4.5 12.5h7.25a2.75 2.75 0 0 0 .4-5.47A4 4 0 0 0 4.4 6.6 3 3 0 0 0 4.5 12.5z" />,
   clock: (

@@ -17,7 +17,9 @@ use std::path::PathBuf;
 pub use budget::{Budget, Device, Fit, context_to_fit, fit, need, parse_devices};
 pub use download::{Check, Wanted, fetch, part_path};
 pub use gguf::{GgufError, Meta, parse as parse_gguf};
-pub use hub::{Found, Hub, MOST_FOUND, Model, PinnedFile, Quantization, label_of, parse_model, parse_search, select};
+pub use hub::{
+    Found, Hub, MOST_FOUND, Model, PinnedFile, Quantization, is_projector, label_of, parse_model, parse_search, select,
+};
 pub use installed::{DEFAULT_CONTEXT, Installed, Models, Plan, Progress, Source};
 pub use names::{ModelId, Remote, Repo, SplitPart, checked_file, local_model, local_model_in_args, split_part};
 pub use runtime::{Asset, RELEASES, Release, Runtimes, choose_asset, parse_release};

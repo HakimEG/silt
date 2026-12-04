@@ -29,7 +29,7 @@ A model does best in the format it was trained on, so each family should get its
 ## Decision
 
 ### Each family's format, mirrored through MCP
-Silt adds a second MCP server, `computer`, beside `silt`, to every agent it starts in a workspace that allows computer use.
+Silt adds a second MCP server, `computer`, beside `silt`, to every agent it starts in a thread that added computer use, in a workspace that allows it.
 - **It is a second server, not more tools on `silt`,** so that:
   - the tools read as the native ones do (`mcp__computer__left_click`);
   - the server is absent when computer use is off;
@@ -77,8 +77,13 @@ Silt adds a second MCP server, `computer`, beside `silt`, to every agent it star
 - **The person can watch and step in.** The thread's Computer panel shows a live view, Take over / Return control (the agent's input is refused meanwhile) and Stop. The live view is the daemon's only: the server never touches agents.
 
 ### Rules and grants
+- **Each thread turns it on** (amended 2026-12-04, before release). Computer use is off in a thread until the person adds it, from the composer's + menu or with `silt thread computer`. The thread keeps the choice with its agent's run, as it keeps its sandbox choice (ADR 0140), and every run in it follows it: a run from the web UI, its restarts, a terminal's `silt claude` and `silt resume`, and Silt's own agent's tools.
+  - The workspace's `computer` rule says what its threads may turn on; it no longer turns the tools on by itself. A thread can't add it where the rule is off, and a thread that added it gets nothing while the rule is off.
+  - The CLI's own computer use (`computer_builtin`) needs the thread's choice too: it drives the person's real desktop, so it is the last that should turn on unasked.
+  - A running agent keeps the tool list it started with; the choice applies at its next start, which resumes its session. Removing it takes effect at once all the same: a call from a run in a thread that removed it is refused, though the run still lists the tools until it restarts.
+  - Why: Claude's and Gemini's formats bring about 19 tools, which sat in every thread's list whether it needed a desktop or not.
 - **Workspace rules** (ADR 0065), which an org can only make stricter:
-  - `computer`: off, virtual or host; off by default;
+  - `computer`: off, virtual or host, what a thread may turn on; off by default;
   - `computer_profile`: auto, or one profile;
   - `computer_builtin`: off by default;
   - `computer_sync_screenshots`: off by default.

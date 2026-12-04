@@ -204,6 +204,7 @@ impl Core {
                         .get(&record.id)
                         .filter(|run| !run.settings.is_empty())
                         .map(|run| silt_proto::view::KeptSettings { agent: run.agent.clone(), settings: run.settings.clone() }),
+                    computer: self.computer_added(record.id),
                 }
             })
             .collect();
