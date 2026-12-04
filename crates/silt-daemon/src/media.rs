@@ -182,7 +182,7 @@ impl Core {
                     self.append_conv(family, thread, Author::User, op).await?;
                 }
             }
-            let stored = StoredMedia { blob: blob.to_string(), size, name: None, width, height, previews };
+            let stored = StoredMedia { blob: blob.to_string(), size, name: None, width, height, previews, kept_on: None };
             kept.push(ImageView { media_type: media_type.to_owned(), data: String::new(), stored: Some(stored) });
         }
         Ok(kept)
