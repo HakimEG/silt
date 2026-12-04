@@ -1,0 +1,4 @@
+- Threads of agents whose tool calls come with no input no longer break or read wrong:
+  - a Gemini file read no longer replaces the thread with "This part of the page failed";
+  - a call's title shows once, without `{}` or `null` after it, as for Claude's calls before their input comes and Codex's and Gemini's;
+  - Codex's and Gemini's reads and edits, and Antigravity's own tools, show the file they act on.

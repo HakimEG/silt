@@ -1,0 +1,1 @@
+- File names and links in an agent's reply no longer shrink and reflow the lines around them as the reply streams: what's still unfinished, such as a path whose closing backtick hasn't come, already draws as it will.
