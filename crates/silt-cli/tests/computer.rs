@@ -91,12 +91,14 @@ fn a_workspace_that_allows_computer_use_gives_its_agents_the_computer_tools() {
 }
 
 /// The PNG's width and height, from its header.
+#[cfg(target_os = "linux")]
 fn png_size(png: &[u8]) -> (u32, u32) {
     let at = |offset: usize| u32::from_be_bytes(png[offset..offset + 4].try_into().expect("four bytes"));
     assert_eq!(&png[1..4], b"PNG", "a PNG");
     (at(16), at(20))
 }
 
+#[cfg(target_os = "linux")]
 fn wait_for(file: &std::path::Path, wanted: &str) -> String {
     let began = std::time::Instant::now();
     loop {
