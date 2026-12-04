@@ -1,0 +1,1 @@
+- Claude Code on a local model no longer misses `llama-server`'s prompt cache on every request: its runs get `CLAUDE_CODE_ATTRIBUTION_HEADER=0`, in the environment and in its settings, so the attribution line that changes with each request is left out.

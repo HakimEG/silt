@@ -1,0 +1,1 @@
+- `local` no longer fails when a long tool loop fills the model's context: it cuts old tool results to their head and tail, then summarizes, inside a turn as well as between turns, checks each request's size before sending it, and makes room and tries again once when the model refuses a request as too long. See [Local models](docs/guide/local-models.md).

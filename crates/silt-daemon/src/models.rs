@@ -319,6 +319,8 @@ pub(crate) fn claude_env(gateway: &str, token: &str, model: &Installed) -> Vec<(
     let mut env = vec![
         // Claude Code otherwise compacts for its own models' context, far past a local one's.
         ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(), model.context.to_string()),
+        // Its attribution line differs between requests, so llama-server's prompt cache would miss every time.
+        ("CLAUDE_CODE_ATTRIBUTION_HEADER".to_owned(), "0".to_owned()),
         ("ANTHROPIC_BASE_URL".to_owned(), gateway.to_owned()),
         ("ANTHROPIC_AUTH_TOKEN".to_owned(), token.to_owned()),
         ("ANTHROPIC_API_KEY".to_owned(), token.to_owned()),

@@ -1,0 +1,1 @@
+- `local` keeps the model's reasoning between tool calls, and sends it back with the model's answers, so models trained to plan across calls (gpt-oss, DeepSeek, GLM, Kimi K2 thinking) keep their plan. It's left out of summaries.
