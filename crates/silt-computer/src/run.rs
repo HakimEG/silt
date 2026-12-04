@@ -4,13 +4,13 @@
 
 use std::time::Duration;
 
-use crate::action::{Action, Button, Wait};
+use crate::action::{Action, AxRef, AxVerb, Button, Wait};
 use crate::ax;
-use crate::computer::{Computer, Input, Window};
+use crate::computer::{AxNode, Computer, Input, Window};
 use crate::frame::{Display, Frame, Grid, Point, Size};
 use crate::image::{self, DHash, Shot};
 use crate::key::Combo;
-use crate::rules::{Halt, Hint, Rules, Settle, Settled, Settling};
+use crate::rules::{Halt, Hint, Rules, Settle, Settled, Settling, TOLERANCE};
 
 /// What a backend is asked to do for one action.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +109,8 @@ pub enum Seen {
     Image(Shot),
     /// The pointer, in canvas pixels.
     Cursor(Point),
+    /// A snapshot of the accessibility tree, or what an action changed in
+    /// it.
     Ax(String),
 }
 
@@ -162,8 +164,11 @@ pub struct Session {
     frame: Frame,
     rules: Rules,
     settle: Settle,
-    /// The backend handle of each ref in the last snapshot.
+    /// The backend handle of each ref: those of the last snapshot, then
+    /// those of nodes later diffs showed.
     refs: Vec<String>,
+    /// The tree as the model last saw it, in a snapshot or a diff.
+    tree: Option<AxNode>,
 }
 
 impl Session {
@@ -173,6 +178,7 @@ impl Session {
             rules: Rules::default(),
             settle: Settle::default(),
             refs: Vec::new(),
+            tree: None,
         }
     }
 
@@ -234,28 +240,20 @@ impl Session {
         now: &mut Option<DHash>,
         hint: &mut Option<Hint>,
     ) -> Done {
+        if let Action::AxAct { target, verb, value } = action {
+            return self.ax_act(computer, target, *verb, value.as_deref(), now, hint);
+        }
         let before = *now;
-        let ran = if let Action::AxAct { target, verb, value } = action {
-            let Some(handle) = usize::try_from(target.index()).ok().and_then(|i| i.checked_sub(1)).and_then(|i| self.refs.get(i))
-            else {
-                return Done::Failed(Failure {
-                    code: Code::StaleRef,
-                    message: format!("{target} isn't in the last snapshot: take a new one"),
-                });
-            };
-            computer.ax_act(handle, *verb, value.as_deref()).map_err(|e| e.to_string())
-        } else {
-            inputs(action, &self.frame)
-                .iter()
-                .try_for_each(|step| match step {
-                    Step::Input(input) => computer.inject(input),
-                    Step::Sleep(d) => {
-                        computer.sleep(*d);
-                        Ok(())
-                    }
-                })
-                .map_err(|e| e.to_string())
-        };
+        let ran = inputs(action, &self.frame)
+            .iter()
+            .try_for_each(|step| match step {
+                Step::Input(input) => computer.inject(input),
+                Step::Sleep(d) => {
+                    computer.sleep(*d);
+                    Ok(())
+                }
+            })
+            .map_err(|e| e.to_string());
         if let Err(message) = ran {
             return Done::Failed(backend(message));
         }
@@ -271,6 +269,69 @@ impl Session {
             *hint = Some(h);
         }
         Done::Ran
+    }
+
+    /// Acts on a ref once it's found in the live tree, then waits for the
+    /// screen and the tree to settle and shows what changed: refs from an
+    /// old snapshot are never acted on blind.
+    fn ax_act<C: Computer>(
+        &mut self,
+        computer: &mut C,
+        target: &AxRef,
+        verb: AxVerb,
+        value: Option<&str>,
+        now: &mut Option<DHash>,
+        hint: &mut Option<Hint>,
+    ) -> Done {
+        let stale = |message: String| Done::Failed(Failure { code: Code::StaleRef, message });
+        let Some(handle) =
+            usize::try_from(target.index()).ok().and_then(|i| i.checked_sub(1)).and_then(|i| self.refs.get(i)).cloned()
+        else {
+            return stale(format!("{target} isn't in the last snapshot: take a new one"));
+        };
+        let live = match computer.ax_tree() {
+            Ok(tree) => tree,
+            Err(e) => return Done::Failed(backend(e.to_string())),
+        };
+        if !ax::contains(&live, &handle) {
+            return stale(format!("{target} is gone from the window: take a new snapshot"));
+        }
+        let before = *now;
+        if let Err(e) = computer.ax_act(&handle, verb, value) {
+            return Done::Failed(backend(e.to_string()));
+        }
+        let settled = self.settled(computer, self.settle).and_then(|h| Ok((h, self.ax_settled(computer)?)));
+        let (screen, tree) = match settled {
+            Ok(both) => both,
+            Err(message) => return Done::Failed(backend(message)),
+        };
+        let known = self.tree.take().unwrap_or(live);
+        let changes = ax::diff(&known, &tree, &mut self.refs);
+        self.tree = Some(tree);
+        self.rules.acted(screen);
+        *now = Some(screen);
+        let idle = changes.is_none() && before.is_some_and(|b| b.same(screen, TOLERANCE));
+        if let Some(h) = self.rules.ax_acted(target, idle) {
+            *hint = Some(h);
+        }
+        Done::Seen(Seen::Ax(changes.unwrap_or_else(|| "No change in the accessibility tree.\n".to_owned())))
+    }
+
+    /// Reads the tree until two reads in a row agree or the time runs out:
+    /// a toolkit can update it after the screen has settled.
+    fn ax_settled<C: Computer>(&self, computer: &mut C) -> Result<AxNode, String> {
+        let mut last = computer.ax_tree().map_err(|e| e.to_string())?;
+        let mut waited = Duration::ZERO;
+        while waited < self.settle.timeout {
+            computer.sleep(self.settle.interval);
+            waited += self.settle.interval;
+            let next = computer.ax_tree().map_err(|e| e.to_string())?;
+            if next == last {
+                break;
+            }
+            last = next;
+        }
+        Ok(last)
     }
 
     fn other<C: Computer>(&mut self, computer: &mut C, action: &Action, now: &mut Option<DHash>) -> Done {
@@ -294,6 +355,7 @@ impl Session {
                 let h = hash(computer)?;
                 let snapshot = ax::snapshot(&tree);
                 self.refs = snapshot.handles;
+                self.tree = Some(tree);
                 self.rules.looked(h);
                 *now = Some(h);
                 Ok(Done::Seen(Seen::Ax(snapshot.text)))

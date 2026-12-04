@@ -11,7 +11,7 @@ use crate::mcp::Tool;
 pub(super) fn tool() -> Tool {
     Tool::new(
         AX_TOOL,
-        "Read and act on the accessibility tree, which is often quicker and surer than pixels. mode observe lists the focused window's nodes, each with a ref such as r12; mode act runs up to 64 actions on those refs. Refs last until the next observe. Answers start with a JSON status line {ok, code, hint, completed, windows}.",
+        "Read and act on the accessibility tree, which is often quicker and surer than pixels. mode observe lists the focused window's nodes, each with a ref such as r12; mode act runs up to 64 actions on those refs and answers with what each changed in the tree, new nodes getting new refs. Refs last until the next observe. Answers start with a JSON status line {ok, code, hint, completed, windows}.",
         json!({
             "type": "object",
             "properties": {

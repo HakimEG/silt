@@ -16,6 +16,8 @@ pub struct FakeComputer {
     pub next_screen: Option<Capture>,
     pub cursor: OsPoint,
     pub tree: AxNode,
+    /// The tree the next accessibility action leaves.
+    pub next_tree: Option<AxNode>,
     pub windows: Vec<Window>,
     /// The next input fails with this.
     pub fail: Option<String>,
@@ -42,6 +44,7 @@ impl FakeComputer {
                 states: Vec::new(),
                 children: Vec::new(),
             },
+            next_tree: None,
             windows: Vec::new(),
             fail: None,
             inputs: Vec::new(),
@@ -108,6 +111,9 @@ impl Computer for FakeComputer {
             return Err(FakeError(message));
         }
         self.acted.push((handle.to_owned(), verb, value.map(str::to_owned)));
+        if let Some(next) = self.next_tree.take() {
+            self.tree = next;
+        }
         Ok(())
     }
 
