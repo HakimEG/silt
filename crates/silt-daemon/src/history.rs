@@ -492,9 +492,12 @@ impl Core {
             thread: thread.to_string(),
             total,
             entries: if asked.cut {
-                kept.entries[from..to].iter().map(|(_, entry)| entry.clone()).collect()
+                kept.entries[from..to].iter().map(|(_, entry)| self.shown_here(entry.clone())).collect()
             } else {
                 self.whole_entries(thread, &kept.entries, from..to, read)
+                    .into_iter()
+                    .map(|entry| self.shown_here(entry))
+                    .collect()
             },
             from: Some(from),
             version: Some(kept.version),

@@ -984,3 +984,57 @@ fn full_id(machine: &Machine, short: &str) -> String {
         .expect("the thread")
         .to_owned()
 }
+
+/// The fake Claude's screenshot, as its transcript carries it.
+const SCREENSHOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/// The screenshot in the thread's history as `machine`'s web UI reads it.
+fn screenshot_entry(machine: &Machine, thread: &str) -> Option<serde_json::Value> {
+    let (status, history) = machine.web_answer("GET", &format!("/api/threads/{thread}/history?whole=true"), None);
+    if status != "200" {
+        return None;
+    }
+    let history: serde_json::Value = serde_json::from_str(&history).ok()?;
+    history["entries"].as_array()?.iter().find(|entry| entry["kind"] == "image").map(|entry| entry["image"].clone())
+}
+
+/// What the fake Claude found in its transcript when `machine` resumed it.
+fn resumed_screenshot(machine: &Machine, thread: &str) -> String {
+    machine.silt_with(&["resume", thread], &[("FAKE_SCREENSHOT", "1")]);
+    fs::read_to_string(machine.claude_dir.join("screenshot-restored")).expect("the fake Claude says what it found")
+}
+
+#[test]
+fn a_computer_screenshot_stays_on_its_machine_and_syncs_as_a_stub() {
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    laptop.silt_with(&["claude"], &[("FAKE_SCREENSHOT", "1")]);
+    let thread = thread_of(laptop);
+
+    let here = screenshot_entry(laptop, &thread).expect("the laptop shows the screenshot");
+    assert_eq!(here["stored"]["kept_on"], serde_json::Value::Null, "the laptop has it: {here}");
+    assert_eq!(here["stored"]["width"], 1, "{here}");
+    assert!(
+        eventually(|| screenshot_entry(home, &thread).is_some_and(|image| image["stored"]["kept_on"] == "laptop")),
+        "the home machine shows where it is: {:?}",
+        screenshot_entry(home, &thread)
+    );
+    assert!(!dir_contains(&world.server.data, SCREENSHOT.as_bytes()), "the screenshot stays off the server");
+    assert_eq!(resumed_screenshot(home, &thread), "placeholder", "the agent reads words where it was");
+}
+
+#[test]
+fn a_workspace_that_syncs_screenshots_syncs_them_whole() {
+    let world = world();
+    let (laptop, home) = (&world.laptop, &world.home);
+    laptop.silt(&["workspace", "policy", "Default", "--computer-sync-screenshots", "on"]);
+    laptop.silt_with(&["claude"], &[("FAKE_SCREENSHOT", "1")]);
+    let thread = thread_of(laptop);
+
+    assert!(
+        eventually(|| screenshot_entry(home, &thread).is_some_and(|image| image["data"] == SCREENSHOT)),
+        "the home machine has the screenshot itself: {:?}",
+        screenshot_entry(home, &thread)
+    );
+    assert_eq!(resumed_screenshot(home, &thread), "image");
+}

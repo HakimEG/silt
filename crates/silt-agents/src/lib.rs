@@ -22,6 +22,7 @@ pub mod opencode;
 pub mod qudiks;
 mod render;
 mod rewrite;
+pub mod screenshot;
 pub mod sign_in;
 mod tail;
 pub mod time;

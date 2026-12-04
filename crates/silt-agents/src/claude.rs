@@ -793,6 +793,18 @@ fn message_entries(role: &str, content: Option<Value>) -> Vec<Entry> {
 /// An image block's picture, when it carries its bytes rather than a link.
 pub(crate) fn image(block: &serde_json::Map<String, Value>) -> Option<Entry> {
     let source = block.get("source")?;
+    if source.get("type")?.as_str()? == crate::screenshot::SOURCE {
+        let kept: crate::screenshot::Kept = serde_json::from_value(source.clone()).ok()?;
+        let stored = silt_proto::view::StoredMedia {
+            blob: kept.blob,
+            size: kept.size,
+            width: kept.width,
+            height: kept.height,
+            kept_on: Some(kept.machine),
+            ..Default::default()
+        };
+        return Some(Entry::Image { media_type: kept.media_type, data: String::new(), stored: Some(stored) });
+    }
     (source.get("type")?.as_str()? == "base64").then_some(())?;
     Some(Entry::Image {
         media_type: source.get("media_type")?.as_str()?.to_owned(),

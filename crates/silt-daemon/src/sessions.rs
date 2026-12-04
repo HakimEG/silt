@@ -1204,6 +1204,7 @@ impl Core {
         let read_to = |end: usize| SessionFileOffset { file: key.to_owned(), path: path.to_owned(), offset: offset + end as u64 };
         let mut batch = Batch::default();
         for (line, end) in lines {
+            self.ready_for_screenshots(&line).await?;
             let staged = match self.stage_line(session_id, key, line) {
                 Ok(staged) => staged,
                 Err(error) => {
@@ -1248,6 +1249,7 @@ impl Core {
         line: String,
         read: Option<SessionFileOffset>,
     ) -> Result<(), CoreError> {
+        self.ready_for_screenshots(&line).await?;
         let staged = self.stage_line(session_id, key, line)?;
         if let Some(prompt) = &staged.prompt {
             self.noted_prompt(session_id, prompt).await?;
@@ -1266,9 +1268,12 @@ impl Core {
         let session = self
             .session_mut(session_id)
             .ok_or_else(|| CoreError::Invalid(format!("session {session_id} is no longer recorded here")))?;
+        let (family, reference) = (session.family, session.reference());
+        let line = self.keep_screenshots(family, &reference, line)?;
+        let session = self.session_mut(session_id).expect("found above");
         let agent = session.agent;
         let parsed = session.readers.entry(key.to_owned()).or_insert_with(|| agent.reader()).push(&line);
-        let (family, thread, reference) = (session.family, session.record.thread, session.reference());
+        let thread = session.record.thread;
         let op = ConvOp::Native { session: reference.clone(), file: source_of(key), line };
         let texts: Vec<(String, String)> = parsed
             .entries

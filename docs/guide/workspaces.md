@@ -37,7 +37,7 @@ silt workspace policy Work --agents copilot --max-preset ask_before_commands --s
 - `--computer virtual`: agents may see and drive a computer ([ADR 0161](../adr/0161-computer-use.md)). `off` is the default; `virtual` gives each thread a desktop in a sandbox of its own, which you grant a run or the thread before an agent uses it; `host` allows your own desktop too, app by app, and never to a run in Silt's sandbox.
   - `--computer-profile`: the format the computer tools mirror. `auto`, the default, gives each model the one it was trained on: Claude's, OpenAI's or Gemini's, and `agnostic` for the rest. `claude`, `openai`, `gemini` or `agnostic` gives every agent that one.
   - `--computer-builtin on`: Claude Code and Copilot use their own computer use instead of Silt's. It drives your real desktop under the CLI's own rules, so it runs only outside Silt's sandbox.
-  - `--computer-sync-screenshots on`: screenshots sync with the thread like other images. Off, they stay on the machine that took them, since Silt can't redact what's on screen.
+  - `--computer-sync-screenshots on`: screenshots sync with the thread like other images. Off, they stay on the machine that took them, since Silt can't redact what's on screen: other machines and the hosted app show "Only on laptop" in their place, and an agent resumed elsewhere reads a line of text saying where it is. The rule applies to screenshots taken while it's on.
 
 A workspace's defaults only preselect. In Settings › Workspaces, under **New threads start with**, choose the agent and permissions new threads and chats start with, and for each agent its model, effort and mode. Silt offers the choices an agent listed when it last ran on this machine, so run an agent once before setting its defaults.
 

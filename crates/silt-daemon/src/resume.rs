@@ -794,6 +794,10 @@ impl Core {
             former.sort();
             former.dedup();
         }
+        recorded.main = self.screenshots_restored(std::mem::take(&mut recorded.main)).await?;
+        for lines in subagents.values_mut() {
+            *lines = self.screenshots_restored(std::mem::take(lines)).await?;
+        }
         recorded.subagents = subagents.into_iter().collect();
         for (name, blob) in attachments {
             recorded.attachments.push((name, self.blob(family, blob).await?));
