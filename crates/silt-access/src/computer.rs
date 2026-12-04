@@ -21,7 +21,8 @@ pub struct RunKey(pub String);
 #[serde(transparent)]
 pub struct ThreadKey(pub String);
 
-/// An app on the person's desktop, by its window class, such as `firefox`.
+/// An app on the person's desktop, by its window class on Linux and its
+/// executable without `.exe` on Windows, such as `firefox`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(transparent)]
@@ -44,7 +45,8 @@ impl App {
     }
 }
 
-/// Window classes, lower-cased, of terminals and of Silt itself.
+/// Window classes, and on Windows executables, lower-cased, of terminals,
+/// shells and Silt itself.
 const NEVER: &[&str] = &[
     "silt",
     "dev.silt.desktop",
@@ -89,6 +91,23 @@ const NEVER: &[&str] = &[
     "blackbox",
     "com.raggesilver.blackbox",
     "x-terminal-emulator",
+    // Windows names apps by executable. Explorer is its shell: the taskbar,
+    // Start and Run reach every program.
+    "silt-desktop",
+    "windowsterminal",
+    "wt",
+    "openconsole",
+    "conhost",
+    "cmd",
+    "powershell",
+    "powershell_ise",
+    "pwsh",
+    "mintty",
+    "wezterm-gui",
+    "explorer",
+    "searchhost",
+    "startmenuexperiencehost",
+    "shellexperiencehost",
 ];
 
 /// Whom a grant is for.
@@ -406,7 +425,9 @@ mod tests {
     #[test]
     fn terminals_and_silt_are_never_granted() {
         let one = run("t1", "r1");
-        for class in ["Alacritty", "gnome-terminal-server", "Silt", "dev.silt.desktop", "XTerm"] {
+        for class in
+            ["Alacritty", "gnome-terminal-server", "Silt", "dev.silt.desktop", "XTerm", "WindowsTerminal", "pwsh", "explorer"]
+        {
             let app = App::new(class);
             assert!(app.never(), "{class}");
             assert_eq!(Request::new(Granted::HostApp { app: app.clone() }, for_run(&one)), Err(NotGrantable::Never(app.clone())));

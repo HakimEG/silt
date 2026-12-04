@@ -16,6 +16,9 @@ use tokio::sync::{broadcast, watch};
 use crate::CoreError;
 use crate::protocol::{BusEvent, HostAppChoice, HostAskView, HostDesktopView, HostDrivingView, HostGrant};
 
+#[cfg(windows)]
+mod win32;
+
 /// The tool Silt adds for runs that may reach the person's desktop.
 pub const DESKTOP_TOOL: &str = "desktop";
 /// How long a call waits for the person's answer: below MCP clients' own
@@ -346,7 +349,7 @@ impl HostDesktop {
     }
 
     /// Escape was held: whoever drives stops.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn held_escape(&self) {
         let host = self.clone();
         tokio::spawn(async move {
@@ -423,7 +426,12 @@ async fn open_apps() -> Result<Vec<(String, Vec<String>)>, String> {
     .map_err(|error| error.to_string())?
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+async fn open_apps() -> Result<Vec<(String, Vec<String>)>, String> {
+    tokio::task::spawn_blocking(win32::open_apps).await.map_err(|error| error.to_string())?
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 async fn open_apps() -> Result<Vec<(String, Vec<String>)>, String> {
     Err("only Linux's X11 desktop can be driven so far".into())
 }
@@ -446,12 +454,16 @@ pub(crate) struct Driver {
     last_call: std::sync::Mutex<std::time::Instant>,
     #[cfg(target_os = "linux")]
     display: std::sync::Mutex<silt_os::x11::Display>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     sessions: std::sync::Mutex<HashMap<silt_computer::Profile, silt_computer::Session>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     _lock: std::fs::File,
     #[cfg(target_os = "linux")]
     _watch: silt_os::x11::EscapeWatch,
+    #[cfg(windows)]
+    desktop: silt_os::win32::Desktop,
+    #[cfg(windows)]
+    _watch: silt_os::win32::EscapeWatch,
 }
 
 impl Driver {
@@ -463,7 +475,7 @@ impl Driver {
         self.last_call.lock().map_or(Duration::ZERO, |last| last.elapsed())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn called(&self) {
         if let Ok(mut last) = self.last_call.lock() {
             *last = std::time::Instant::now();
@@ -498,7 +510,32 @@ impl Driver {
         .map_err(|error| error.to_string())?
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    async fn start(run: RunRef, host: HostDesktop) -> Result<Self, String> {
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let on_escape = stopped.clone();
+        let handle = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let (desktop, lock, watch) = win32::start(move || {
+                on_escape.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _entered = handle.enter();
+                host.held_escape();
+            })?;
+            Ok(Self {
+                run,
+                stopped,
+                last_call: std::sync::Mutex::new(std::time::Instant::now()),
+                sessions: std::sync::Mutex::default(),
+                _lock: lock,
+                desktop,
+                _watch: watch,
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     async fn start(_: RunRef, _: HostDesktop) -> Result<Self, String> {
         Err("only Linux's X11 desktop can be driven so far".into())
     }
@@ -575,7 +612,31 @@ pub(crate) async fn call(
     .map_err(|error| CoreError::Invalid(error.to_string()))?
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub(crate) async fn call(
+    driver: Arc<Driver>,
+    apps: Vec<App>,
+    profile: &str,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, CoreError> {
+    let profile: silt_computer::Profile =
+        profile.parse().map_err(|error: silt_computer::profile::UnknownProfile| CoreError::Invalid(error.to_string()))?;
+    if tool == crate::computer_calls::LAUNCH_TOOL {
+        return Ok(told("Programs aren't started on the person's desktop; ask them to open the app, then take a screenshot."));
+    }
+    let tool = tool.to_owned();
+    driver.called();
+    tokio::task::spawn_blocking(move || {
+        let computer = win32::HostComputer::new(&driver.desktop, &apps, &driver.stopped);
+        let mut sessions = driver.sessions.lock().map_err(|_| CoreError::Invalid("the desktop's session broke".into()))?;
+        win32::call(computer, &mut sessions, profile, &tool, &arguments)
+    })
+    .await
+    .map_err(|error| CoreError::Invalid(error.to_string()))?
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) async fn call(_: Arc<Driver>, _: Vec<App>, _: &str, _: &str, _: Value) -> Result<Value, CoreError> {
     Err(CoreError::Invalid("only Linux's X11 desktop can be driven so far".into()))
 }
