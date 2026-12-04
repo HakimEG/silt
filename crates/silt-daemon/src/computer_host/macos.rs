@@ -43,7 +43,13 @@ pub(super) async fn open_apps() -> Result<Vec<(String, Vec<String>)>, String> {
             }
             let titles: Vec<String> = titles.into_iter().filter(|title| !title.is_empty()).collect();
             match open.iter_mut().find(|(name, _)| App::new(name) == App::new(&app.name)) {
-                Some((_, known)) => known.extend(titles.into_iter().filter(|title| !known.contains(title))),
+                Some((_, known)) => {
+                    for title in titles {
+                        if !known.contains(&title) {
+                            known.push(title);
+                        }
+                    }
+                }
                 None => open.push((app.name, titles)),
             }
         }
