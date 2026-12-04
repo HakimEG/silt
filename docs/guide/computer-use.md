@@ -20,6 +20,14 @@ The agent's own sandbox never gets the desktop's display. It reaches the desktop
 
 To start a program on the desktop, such as a browser or the app it built, the agent uses the `launch` tool, then takes a screenshot to see its window.
 
+## Watching and stepping in
+A thread's **Computer** tab, beside Changes and Details, shows its desktop live while it runs, and the agent's computer steps in its latest turn that used them.
+- **Take over** gives you the desktop: your clicks, scrolling and keys on the live view go to it, and the agent's input is refused until you hand it back with **Return control**.
+- **Stop** ends the desktop and every program on it.
+- **Start it now** starts the desktop before the agent's first computer call. When a desktop couldn't start, the tab says why, and **Try again** starts it again.
+
+The live view is on the machine that runs the agent: the hosted app lists the steps only.
+
 ## Each model's own format
 Models are trained on their makers' computer-use tools, so Silt offers each family's format under a server of its own, `computer`:
 - **Claude** gets Claude's computer toolset: `screenshot`, `left_click`, `type`, `key` and the rest, in screenshot pixels.

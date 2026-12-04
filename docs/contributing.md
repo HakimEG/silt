@@ -95,7 +95,8 @@ The first gate in a fresh clone or worktree builds everything, the `perf` profil
   - `workspaces-fixture.sh`: two servers;
   - `screens-fixture.sh`: the screen references' world, `live-fixture.sh`'s with a fork and a merge request;
   - `busy-fixture.sh`: one machine with one thread with a lot in it;
-  - `local-fixture.sh`: a Local only workspace with a local model, and `fake-hub.py` standing in for Hugging Face.
+  - `local-fixture.sh`: a Local only workspace with a local model, and `fake-hub.py` standing in for Hugging Face;
+  - `computer-fixture.sh`: a thread recorded with `fake-claude-computer.sh` in a workspace that allows computer use, with its virtual desktop running and `silt-fake-window` on it (needs Xvfb and bubblewrap).
 - **CRDT traces.** `scripts/fetch-traces.sh` downloads real editing traces into `target/editing-traces`. Tests that use them skip until they're fetched.
 - **Self-hosting.** `scripts/selfhost-walkthrough.sh` follows [Self-hosting](self-hosting.md) word for word on fresh containers.
 - **Releases** (ADR 0129). `.github/workflows/release.yml` builds `silt` for Linux (static, x86_64 and aarch64), macOS (aarch64 and x86_64) and Windows (x86_64), and the desktop app as an AppImage, deb and rpm, a dmg for each Mac, and an NSIS installer and MSI. Each night `main` moved, and when run by hand from the Actions tab, it publishes them to the rolling `nightly` prerelease with `SHA256SUMS`, moving the `nightly` tag to the commit it built; a macOS or Windows asset that failed is left out, and the notes say so. Pushing a tag `v*` publishes a stable release, which needs every asset. Builds are on the `nightly` or `stable` channel (`SILT_BUILD_CHANNEL`); a build of a clone is `dev`. Each archive carries `LICENSE`, `NOTICE`, the web UI's notices and `THIRD-PARTY-NOTICES-rust.txt`, which `cargo about generate` writes from `about.toml` and `about.hbs`. Nothing is signed yet.

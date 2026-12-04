@@ -89,7 +89,8 @@ Each one fails a test while it's out of date. Never edit them by hand.
   - `live-fixture.sh`: a server and two people;
   - `workspaces-fixture.sh`: two servers;
   - `binary-fixture.sh`: `fixture.sh`'s, and a merge request with a binary both sides changed;
-  - `local-fixture.sh`: a Local only workspace with a local model, and `fake-hub.py` standing in for Hugging Face.
+  - `local-fixture.sh`: a Local only workspace with a local model, and `fake-hub.py` standing in for Hugging Face;
+  - `computer-fixture.sh`: a workspace that allows computer use, and a thread with its virtual desktop running and `silt-fake-window` on it.
   They need `target/debug/silt`.
 - `web/e2e/probe-repo.sh`: the probe plugin as a third party's git repository, with the SDK inside it, and `bump` to tag a newer version; `crates/silt-cli/tests/git_plugins.rs` builds the same.
 - `silt-bench` fixtures are cached in `target/silt-bench`. The CRDT traces come from `scripts/fetch-traces.sh`, and tests skip without them.
