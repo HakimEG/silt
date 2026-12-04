@@ -448,7 +448,7 @@ enum Command {
         #[arg(long)]
         ui: bool,
         /// Serve the computer tools instead, in this format: claude, openai,
-        /// gemini or agnostic
+        /// gemini, agnostic, qwen or qwen-pixels
         #[arg(long, value_name = "PROFILE")]
         computer: Option<silt_computer::Profile>,
         /// With --computer: the run may ask for the person's own desktop too
