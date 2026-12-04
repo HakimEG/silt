@@ -509,14 +509,16 @@ impl Core {
     }
 
     /// Makes a token for an agent's run in `thread`, kept by its hash, for
-    /// its history tools to read its workspace only.
+    /// its history tools to read its workspace only, and its plugins when
+    /// it's `sandboxed`.
     pub(crate) async fn mint_run_token(
         &self,
         thread: silt_types::ThreadId,
         workspace: &WorkspaceId,
         project: Option<&str>,
+        sandboxed: bool,
     ) -> Result<String, CoreError> {
-        mint_run_token(&self.store, thread, workspace, project).await
+        mint_run_token(&self.store, thread, workspace, project, sandboxed).await
     }
 
     /// What a scoped request's token may read, if it asks only what history
@@ -819,10 +821,11 @@ async fn mint_run_token(
     thread: silt_types::ThreadId,
     workspace: &WorkspaceId,
     project: Option<&str>,
+    sandboxed: bool,
 ) -> Result<String, CoreError> {
     let token = format!("{:032x}{:032x}", uuid::Uuid::new_v4().as_u128(), uuid::Uuid::new_v4().as_u128());
     let hash = blake3::hash(token.as_bytes());
-    store.add_run_token(hash.as_bytes(), thread, workspace.as_str(), project, crate::core::now_ms()).await?;
+    store.add_run_token(hash.as_bytes(), thread, workspace.as_str(), project, sandboxed, crate::core::now_ms()).await?;
     Ok(token)
 }
 
@@ -912,7 +915,7 @@ pub async fn run_rules(
     let thread = record.as_ref().map_or(silt_types::ThreadId(0), |record| record.id);
     let project =
         record.as_ref().map(|record| record.repo.clone()).or_else(|| here.as_ref().and_then(|repo| repo.project().ok()));
-    let token = mint_run_token(&store, thread, &workspace.id, project.as_deref()).await?;
+    let token = mint_run_token(&store, thread, &workspace.id, project.as_deref(), reach.is_some()).await?;
     Ok(RunRules { workspace, locks, env, token, reach, args: None, policy })
 }
 
@@ -991,7 +994,7 @@ impl Core {
                 Some((model, rest)) => Some((self.models.installed(&model).await?, rest)),
                 None => None,
             };
-        let token = self.mint_run_token(thread, &workspace.id, Some(&project)).await?;
+        let token = self.mint_run_token(thread, &workspace.id, Some(&project), reach.is_some()).await?;
         let args = match local {
             Some((model, rest)) => {
                 env.extend(crate::models::claude_env(&self.models.gateway().await?, &token, &model));

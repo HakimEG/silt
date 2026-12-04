@@ -824,7 +824,7 @@ impl Core {
             None => None,
         };
         let project = self.threads.get(&thread).map(|record| record.repo.clone());
-        let token = self.mint_run_token(thread, &workspace.id, project.as_deref()).await?;
+        let token = self.mint_run_token(thread, &workspace.id, project.as_deref(), reach.is_some()).await?;
         let run_token = token.clone();
         let started_as = RunStart { agent: &info.id, token: &token, workspace: &workspace, local_model: local_model.as_ref() };
         let start = self.agent_start(thread, &checkout, load.as_ref().map(|(_, native)| native.clone()), started_as).await?;

@@ -554,12 +554,12 @@ impl Run<'_> {
         attempt: u32,
     ) -> Result<Launched, Exn<CliError>> {
         let held = self.held;
-        // Only a run whose workspace has plugins calls them, which are kept
-        // with its thread.
+        // Only a sandboxed run whose workspace has plugins calls them, which
+        // are kept with its thread.
         let any_on = silt_daemon::plugins::installed::load(&paths::data_dir())
             .iter()
             .any(|installed| installed.on_in(held.workspace.id.as_str()));
-        if !held.token.is_empty() && any_on {
+        if !held.token.is_empty() && reach.is_some() && any_on {
             bind_run_token(&held.token, self.thread)?;
         }
         let exe = env::current_exe().or_raise(|| CliError("cannot find the silt executable".into()))?;

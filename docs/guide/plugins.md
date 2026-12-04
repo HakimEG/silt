@@ -12,6 +12,8 @@ A sandboxed agent holds no production keys and reaches nothing beyond its checko
 
 A plugin is on only in the workspaces you turn it on in: `silt plugin enable <id> --workspace <workspace>`, or its row's workspaces in Settings › Plugins.
 
+Only agents in Silt's sandbox get plugins. An agent that runs outside it already reaches what plugins would reach for it, so its run lists no plugin tools and Silt refuses its plugin calls, whatever the workspace turns on.
+
 ## Every plugin is built the same way
 Silt's own plugins are built exactly as anyone else's: the same manifest, the same API, the same host. A plugin's manifest, `silt-plugin.toml`, declares everything it can do:
 - **its capabilities,** such as `http` to the hosts it names, `git`, `ssh` or a local MCP server's command, each with its reason;

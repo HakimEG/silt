@@ -1,0 +1,1 @@
+- Plugins are offered only to agents in Silt's sandbox. An agent running outside it was offered them too, Folders included, which asked you to approve a folder the agent already had and told it to wait for a restart that never came ([Plugins](docs/guide/plugins.md)).

@@ -325,13 +325,26 @@ async fn end(
     let _ = bus.send(BusEvent::Approvals);
 }
 
+/// Why a run outside Silt's sandbox reaches no plugin.
+const NOT_SANDBOXED: &str = "plugins are for agents in Silt's sandbox, and this one runs outside it";
+
 impl Core {
     /// The thread and workspace a run's token was made for, and the token's
-    /// hash.
+    /// hash; refused for a run outside Silt's sandbox.
     async fn run_of(&self, token: &str) -> Result<(ThreadId, String, Vec<u8>), CoreError> {
+        self.sandboxed_run(token).await?.ok_or_else(|| CoreError::Invalid(NOT_SANDBOXED.into()))
+    }
+
+    /// [`Self::run_of`], or none for a run outside Silt's sandbox: plugins
+    /// are how a sandboxed agent reaches what its sandbox keeps out, which
+    /// any other agent reaches by itself (ADR 0093).
+    async fn sandboxed_run(&self, token: &str) -> Result<Option<(ThreadId, String, Vec<u8>)>, CoreError> {
         let hash = blake3::hash(token.as_bytes()).as_bytes().to_vec();
-        let silt_store::RunToken { thread, workspace, .. } =
+        let silt_store::RunToken { thread, workspace, sandboxed, .. } =
             self.store.run_token(&hash).await?.ok_or_else(|| CoreError::Invalid("this run's token isn't known here".into()))?;
+        if !sandboxed {
+            return Ok(None);
+        }
         // Its calls and grants are kept with its thread, so a run that has
         // none can't make any.
         if thread == ThreadId(0) {
@@ -339,14 +352,18 @@ impl Core {
                 "this run started before its workspace had plugins; start the agent again to use them".into(),
             ));
         }
-        Ok((thread, workspace, hash))
+        Ok(Some((thread, workspace, hash)))
     }
 
     /// The tools of the plugins on in the run's workspace, an MCP plugin's
     /// as its server lists them now, which it does outside the core.
     pub(crate) async fn plugin_tools(&self, token: &str, reply: oneshot::Sender<Response>) {
-        let workspace = match self.run_of(token).await {
-            Ok((_, workspace, _)) => workspace,
+        let workspace = match self.sandboxed_run(token).await {
+            Ok(Some((_, workspace, _))) => workspace,
+            Ok(None) => {
+                let _ = reply.send(Response::ok(Vec::<super::PluginTool>::new()));
+                return;
+            }
             Err(error) => {
                 let _ = reply.send(to_response::<()>(Err(error)));
                 return;
@@ -922,9 +939,10 @@ mod tests {
         };
         store.create_thread(&record).await.expect("thread");
         store.create_thread(&ThreadRecord { id: ThreadId(8), family: FamilyId(10), ..record }).await.expect("thread");
-        store.add_run_token(blake3::hash(b"work-run").as_bytes(), ThreadId(7), "work", None, 1).await.expect("token");
-        store.add_run_token(blake3::hash(b"work-again").as_bytes(), ThreadId(7), "work", None, 1).await.expect("token");
-        store.add_run_token(blake3::hash(b"other-thread").as_bytes(), ThreadId(8), "personal", None, 1).await.expect("token");
+        store.add_run_token(blake3::hash(b"work-run").as_bytes(), ThreadId(7), "work", None, true, 1).await.expect("token");
+        store.add_run_token(blake3::hash(b"work-again").as_bytes(), ThreadId(7), "work", None, true, 1).await.expect("token");
+        store.add_run_token(blake3::hash(b"other-thread").as_bytes(), ThreadId(8), "personal", None, true, 1).await.expect("token");
+        store.add_run_token(blake3::hash(b"unsandboxed").as_bytes(), ThreadId(7), "work", None, false, 1).await.expect("token");
         let (events, _inbox) = tokio::sync::mpsc::unbounded_channel();
         Core::load(store, ActorId(1), data, events).await.expect("loads")
     }
@@ -1008,6 +1026,26 @@ mod tests {
         assert!(activity.calls[0].call.id > activity.calls[2].call.id);
         assert!(activity.broken.is_none() && activity.tools.contains(&"files".to_owned()), "{activity:?}");
         assert!(core.plugin_activity("test.nothing").await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_outside_silts_sandbox_gets_no_plugins() {
+        let data = tempfile::tempdir().expect("temp dir");
+        probe_installed(data.path());
+        let mut core = core(data.path()).await;
+        let (reply, tools) = oneshot::channel();
+        core.plugin_tools("unsandboxed", reply).await;
+        let Response::Ok { data: offered } = tools.await.expect("tools") else { panic!("listing fails") };
+        assert_eq!(offered, json!([]), "the probe is on in work, but the run isn't sandboxed");
+
+        let refused = call_tool(&mut core, "unsandboxed", "probe_files").await;
+        let Response::Error { message } = refused.await.expect("answers") else { panic!("the call ran") };
+        assert!(message.contains("Silt's sandbox"), "{message}");
+        assert!(core.approvals_view(None, false).await.expect("approvals").is_empty(), "nothing is asked");
+
+        let (reply, waited) = oneshot::channel();
+        core.plugin_wait("unsandboxed", 1, reply).await;
+        assert!(matches!(waited.await.expect("answers"), Response::Error { .. }));
     }
 
     async fn ask_for(core: &mut Core, token: &str, path: &std::path::Path, writable: bool) -> oneshot::Receiver<Response> {
