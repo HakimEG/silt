@@ -439,6 +439,16 @@ impl Agent for ClaudeCode {
         )
     }
 
+    /// A research preview: macOS only, and not with `-p`
+    /// (code.claude.com/docs/en/computer-use).
+    fn own_computer(&self, args: &[String]) -> Option<crate::OwnComputer> {
+        crate::flag_in(args, &["-p", "--print"], &[]).is_none().then_some(crate::OwnComputer {
+            name: "the computer-use MCP server",
+            systems: &["macos"],
+            turn_on: "run /mcp, select computer-use and choose Enable",
+        })
+    }
+
     fn sandbox_support(&self) -> crate::SandboxSupport {
         crate::SandboxSupport::Isolate
     }
@@ -467,7 +477,9 @@ impl Agent for ClaudeCode {
         });
         launch.arg("--mcp-config").arg(mcp.to_string());
         let hooks = hook_settings(&plan.hook_command, cfg!(windows).then_some(plan.hook_program.as_path()));
-        launch.arg("--settings").arg(with_memory(&locked_settings(&hooks, &plan.locks), plan.memory.as_deref()));
+        let settings = locked_settings(&hooks, &plan.locks);
+        let settings = if plan.own_computer { settings } else { without_own_computer(&settings) };
+        launch.arg("--settings").arg(with_memory(&settings, plan.memory.as_deref()));
         if let Some(instructions) = &plan.instructions {
             launch.arg("--append-system-prompt").arg(instructions);
         }
@@ -881,6 +893,19 @@ pub fn locked_settings(settings: &str, locks: &crate::Locks) -> String {
             })
             .collect();
         settings["permissions"]["deny"] = json!(rules);
+    }
+    settings.to_string()
+}
+
+/// `settings` denying the built-in `computer-use` server's tools, which a
+/// bare server name matches (code.claude.com/docs/en/permissions), so a run
+/// not given it can't use it though the person enabled it in `/mcp`.
+pub fn without_own_computer(settings: &str) -> String {
+    let mut settings: Value = serde_json::from_str(settings).unwrap_or_else(|_| json!({}));
+    let deny = &mut settings["permissions"]["deny"];
+    match deny.as_array_mut() {
+        Some(rules) => rules.push(json!("mcp__computer-use")),
+        None => *deny = json!(["mcp__computer-use"]),
     }
     settings.to_string()
 }

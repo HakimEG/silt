@@ -594,6 +594,17 @@ impl Run<'_> {
                 Err(error) => eprintln!("silt: couldn't bring earlier memories into this project's: {error}"),
             }
         }
+        let computer = held.policy.as_ref().map(silt_workspace::ComputerRules::of).unwrap_or_default();
+        let computer = silt_agents::run_computer(&computer, self.agent, args, None, reach.is_some(), std::env::consts::OS);
+        let own_computer = computer == silt_workspace::RunComputer::Builtin;
+        if let Some(own) = self.agent.own_computer(args).filter(|_| own_computer && attempt == 0) {
+            eprintln!(
+                "silt: this workspace lets {} use {}, which only you can turn on: {}",
+                self.agent.display_name(),
+                own.name,
+                own.turn_on
+            );
+        }
         let plan = LaunchPlan {
             start,
             cwd: self.cwd.to_owned(),
@@ -631,6 +642,7 @@ impl Run<'_> {
             locks: held.locks.clone(),
             env: held.env.clone(),
             memory: home.as_deref().and_then(|home| self.agent.memory(home, &lookup, self.cwd)),
+            own_computer,
         };
         let launch = self.agent.launch(&plan).or_raise(|| CliError(format!("cannot prepare {}", self.agent.display_name())))?;
         let mut command = match reach {
