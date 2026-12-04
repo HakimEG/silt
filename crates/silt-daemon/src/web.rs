@@ -192,6 +192,8 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/handoff/stop", post(stop_handoff))
         .route("/api/threads/{id}/computer", get(computer).post(computer_control))
         .route("/api/threads/{id}/computer/frame", get(computer_frame))
+        .route("/api/host-desktop", get(host_desktop))
+        .route("/api/host-desktop/asks/{id}", post(host_answer))
         .route("/api/graph", get(graph))
         .route("/api/threads/{id}/diff", get(diff))
         .route("/api/threads/{id}/diff/stats", get(diff_stats))
@@ -874,6 +876,24 @@ async fn computer_control(
     Json(body): Json<ComputerControlBody>,
 ) -> HttpResponse {
     ask(&web, Request::ComputerControl { thread, control: body.control }).await
+}
+
+#[derive(Deserialize)]
+struct HostDesktopQuery {
+    thread: Option<String>,
+}
+
+async fn host_desktop(State(web): State<Web>, Query(query): Query<HostDesktopQuery>) -> HttpResponse {
+    ask(&web, Request::HostDesktop { thread: query.thread }).await
+}
+
+#[derive(Deserialize)]
+struct HostAnswerBody {
+    grant: Vec<crate::protocol::HostGrant>,
+}
+
+async fn host_answer(State(web): State<Web>, Path(id): Path<u64>, Json(body): Json<HostAnswerBody>) -> HttpResponse {
+    ask(&web, Request::HostAnswer { id, grant: body.grant }).await
 }
 
 /// The desktop's screen now, as the Computer panel's live view polls it.

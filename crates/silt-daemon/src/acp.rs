@@ -824,7 +824,7 @@ impl Core {
             None => None,
         };
         let project = self.threads.get(&thread).map(|record| record.repo.clone());
-        let token = self.mint_run_token(thread, &workspace.id, project.as_deref()).await?;
+        let token = self.mint_run_token(thread, &workspace.id, project.as_deref(), reach.is_some()).await?;
         let run_token = token.clone();
         let computer =
             crate::workspaces::computer_profile(self.workspace_policy(workspace.id.as_str()).as_ref(), &info.id, reach.is_some());
@@ -962,9 +962,9 @@ impl Core {
                 ],
                 env: mcp_env(&self.data_dir),
             }),
-            computer: run.computer.map(|profile| silt_acp::McpStart {
+            computer: run.computer.map(|computer| silt_acp::McpStart {
                 command: silt_exe(),
-                args: crate::workspaces::computer_args(&thread.to_string(), profile, run.token),
+                args: crate::workspaces::computer_args(&thread.to_string(), computer, run.token),
                 env: mcp_env(&self.data_dir),
             }),
             load,
@@ -3300,8 +3300,9 @@ struct RunStart<'a> {
     token: &'a str,
     workspace: &'a silt_workspace::Workspace,
     local_model: Option<&'a silt_llm::Installed>,
-    /// The computer tools' format, when its rules give it them (ADR 0161).
-    computer: Option<silt_workspace::ComputerProfile>,
+    /// The computer tools' format, when its rules give it them, and the
+    /// most it may reach (ADR 0161).
+    computer: Option<(silt_workspace::ComputerProfile, silt_workspace::Desktop)>,
 }
 
 /// Silt's sandbox for an ACP agent's run (ADR 0093).

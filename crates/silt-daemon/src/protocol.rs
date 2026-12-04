@@ -1018,6 +1018,17 @@ pub enum Request {
         thread: String,
         control: ComputerControl,
     },
+    /// The person's own desktop: the cards asking for it, and who drives it,
+    /// the thread's or every thread's.
+    HostDesktop {
+        thread: Option<String>,
+    },
+    /// The person's answer to a card asking for their desktop: the apps
+    /// they grant, or none to refuse.
+    HostAnswer {
+        id: u64,
+        grant: Vec<HostGrant>,
+    },
     /// Calls a plugin's tool for the run; only inside [`Request::Scoped`].
     PluginCall {
         tool: String,
@@ -1811,6 +1822,63 @@ pub struct ComputerView {
     pub taken_over: bool,
     pub width: u32,
     pub height: u32,
+}
+
+/// The person's own desktop (ADR 0161): the agents asking for it, and the
+/// run driving it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HostDesktopView {
+    pub asks: Vec<HostAskView>,
+    pub driving: Option<HostDrivingView>,
+}
+
+/// An agent asks to drive apps on the person's desktop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HostAskView {
+    pub id: u64,
+    pub thread: String,
+    /// The agent's name, such as Claude.
+    pub agent: String,
+    /// What the agent says it will do.
+    pub why: Option<String>,
+    /// The apps open now, and those it asked for: asked first, then the
+    /// rest, then those never allowed.
+    pub apps: Vec<HostAppChoice>,
+    pub created_ms: i64,
+}
+
+/// An app the person may grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HostAppChoice {
+    /// Its window class, such as `Firefox`.
+    pub class: String,
+    /// Its windows' titles now; none when it isn't open.
+    pub windows: Vec<String>,
+    /// The agent asked for it.
+    pub asked: bool,
+    /// A terminal or Silt, which no agent drives.
+    pub never: bool,
+    /// The hash of granting it to this run, which granting sends back.
+    pub hash: Option<String>,
+}
+
+/// One app the person grants, with the hash its card showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HostGrant {
+    pub app: String,
+    pub hash: String,
+}
+
+/// The run driving the person's desktop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HostDrivingView {
+    pub thread: String,
+    pub apps: Vec<String>,
 }
 
 /// What the person does with a thread's desktop.
@@ -3525,6 +3593,11 @@ mod tests {
             MemoryView::decl(&config),
             ComputerView::decl(&config),
             ComputerControl::decl(&config),
+            HostDesktopView::decl(&config),
+            HostAskView::decl(&config),
+            HostAppChoice::decl(&config),
+            HostGrant::decl(&config),
+            HostDrivingView::decl(&config),
             MemoryStoreView::decl(&config),
             MemoryEntryView::decl(&config),
             MemoryThread::decl(&config),

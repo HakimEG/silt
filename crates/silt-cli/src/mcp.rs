@@ -55,23 +55,37 @@ screen in a sandbox, not the person's. Look before you act: take a screenshot, o
 the ax tool, and look again after anything changes the screen. An action on a screen that changed since you last \
 looked is refused until you look again.";
 
+/// Added when the run may ask for the person's own desktop (ADR 0161).
+const HOST_INSTRUCTIONS: &str = "The person may also let you use apps on their own desktop: call the desktop tool \
+with `host` and the apps you need, and they choose which to allow. Use it only when the work needs their screen, \
+such as an app that isn't on your virtual desktop.";
+
 /// `silt mcp --computer`: the computer tools in `profile`'s format, run by
 /// the daemon on the thread's desktop (ADR 0161).
 struct ComputerTools {
     profile: silt_computer::Profile,
     token: String,
     listed: Value,
+    host: bool,
 }
 
-pub fn serve_computer(thread: &str, profile: silt_computer::Profile, token: Option<String>) -> Result<(), Exn<CliError>> {
+pub fn serve_computer(
+    thread: &str,
+    profile: silt_computer::Profile,
+    token: Option<String>,
+    host: bool,
+) -> Result<(), Exn<CliError>> {
     let token = token.or_else(|| env::var("SILT_RUN_TOKEN").ok()).filter(|token| !token.is_empty());
     let token = token.ok_or_else(|| CliError(format!("the computer tools of thread {thread} need its run's token")))?;
     let mut listed = serde_json::to_value(profile.tools(silt_computer::Target::Desktop))
         .or_raise(|| CliError("cannot list the computer tools".into()))?;
     if let Some(listed) = listed.as_array_mut() {
         listed.push(silt_daemon::computer_calls::launch_tool());
+        if host {
+            listed.push(silt_daemon::computer_host::desktop_tool());
+        }
     }
-    let mut tools = ComputerTools { profile, token, listed };
+    let mut tools = ComputerTools { profile, token, listed, host };
     silt_mcp::serve(io::stdin().lock(), io::stdout().lock(), &mut tools).or_raise(|| CliError("the MCP connection failed".into()))
 }
 
@@ -89,7 +103,9 @@ impl silt_mcp::Backend for ComputerTools {
     }
 
     fn own_server(&self) -> Option<(&'static str, String)> {
-        Some((silt_agents::COMPUTER_SERVER, COMPUTER_INSTRUCTIONS.to_owned()))
+        let instructions =
+            if self.host { format!("{COMPUTER_INSTRUCTIONS} {HOST_INSTRUCTIONS}") } else { COMPUTER_INSTRUCTIONS.to_owned() };
+        Some((silt_agents::COMPUTER_SERVER, instructions))
     }
 }
 

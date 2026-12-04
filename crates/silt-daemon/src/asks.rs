@@ -261,7 +261,7 @@ impl Core {
 
     /// The id and name of `thread`'s agent: the one Silt runs, else the one
     /// recording there.
-    fn agent_in(&self, thread: ThreadId) -> (String, String) {
+    pub(crate) fn agent_in(&self, thread: ThreadId) -> (String, String) {
         if let Some(run) = self.acp.get(&thread) {
             return (run.info.id.clone(), run.info.name.clone());
         }

@@ -144,6 +144,7 @@ impl Request {
             | Self::PluginActivity { .. }
             | Self::Computer { .. }
             | Self::ComputerFrame { .. }
+            | Self::HostDesktop { .. }
             | Self::LanPush { .. } => Read,
             Self::AcpAnswer { .. } | Self::AcpReply { .. } | Self::ApprovalAnswer { .. } | Self::EscalationAnswer { .. } => {
                 AnswerPermissions
@@ -164,6 +165,8 @@ impl Request {
             | Self::SaveEditedVersion { .. } => SendPrompts,
             // What a sandbox hands over, Docker's root included, is this machine's to give.
             Self::AgentSandbox { .. } => Machine,
+            // Only the machine's own UI lets an agent drive its screen.
+            Self::HostAnswer { .. } => Machine,
             Self::AcpStart { options, .. } if options.sandbox.is_some() => Machine,
             Self::AcpStart { .. }
             | Self::AcpStop { .. }

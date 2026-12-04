@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR REPLACE INTO run_tokens (hash, thread_id, workspace, project, sandboxed, created_ms)\n             VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "4c6ab413165dd3fdd018d3867acc13d42b4943a9f7dd64d8b6f98f1c0f956c75"
+}

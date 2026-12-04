@@ -515,8 +515,9 @@ impl Core {
         thread: silt_types::ThreadId,
         workspace: &WorkspaceId,
         project: Option<&str>,
+        sandboxed: bool,
     ) -> Result<String, CoreError> {
-        mint_run_token(&self.store, thread, workspace, project).await
+        mint_run_token(&self.store, thread, workspace, project, sandboxed).await
     }
 
     /// What a scoped request's token may read, if it asks only what history
@@ -815,27 +816,37 @@ pub struct RunRules {
 }
 
 /// The format of the computer tools a run of `agent`, by its adapter's or
-/// ACP registry id, gets when its rules give it Silt's (ADR 0161). Only
-/// Linux has a desktop to drive so far.
+/// ACP registry id, gets when its rules give it Silt's, and the most it may
+/// reach (ADR 0161). Only Linux has a desktop to drive so far.
 pub fn computer_profile(
     policy: Option<&silt_workspace::Policy>,
     agent: &str,
     sandboxed: bool,
-) -> Option<silt_workspace::ComputerProfile> {
+) -> Option<(silt_workspace::ComputerProfile, silt_workspace::Desktop)> {
     if !cfg!(target_os = "linux") {
         return None;
     }
     let rules = policy.map(silt_workspace::ComputerRules::of).unwrap_or_default();
     match rules.for_run(&silt_workspace::agent_key(agent), None, sandboxed) {
-        silt_workspace::RunComputer::Silt { profile, .. } => Some(profile),
+        silt_workspace::RunComputer::Silt { profile, most } => Some((profile, most)),
         silt_workspace::RunComputer::Off | silt_workspace::RunComputer::Builtin => None,
     }
 }
 
 /// `silt mcp`'s arguments for the computer server of the run `token` of
-/// `thread` makes calls for.
-pub fn computer_args(thread: &str, profile: silt_workspace::ComputerProfile, token: &str) -> Vec<String> {
-    ["mcp", "--thread", thread, "--computer", profile.as_str(), "--token", token].map(str::to_owned).to_vec()
+/// `thread` makes calls for; one that may reach the person's desktop is
+/// offered the tool that asks for it, which the daemon checks again.
+pub fn computer_args(
+    thread: &str,
+    (profile, most): (silt_workspace::ComputerProfile, silt_workspace::Desktop),
+    token: &str,
+) -> Vec<String> {
+    let mut args: Vec<String> =
+        ["mcp", "--thread", thread, "--computer", profile.as_str(), "--token", token].map(str::to_owned).to_vec();
+    if most == silt_workspace::Desktop::Host {
+        args.push("--host".into());
+    }
+    args
 }
 
 async fn mint_run_token(
@@ -843,10 +854,11 @@ async fn mint_run_token(
     thread: silt_types::ThreadId,
     workspace: &WorkspaceId,
     project: Option<&str>,
+    sandboxed: bool,
 ) -> Result<String, CoreError> {
     let token = format!("{:032x}{:032x}", uuid::Uuid::new_v4().as_u128(), uuid::Uuid::new_v4().as_u128());
     let hash = blake3::hash(token.as_bytes());
-    store.add_run_token(hash.as_bytes(), thread, workspace.as_str(), project, crate::core::now_ms()).await?;
+    store.add_run_token(hash.as_bytes(), thread, workspace.as_str(), project, sandboxed, crate::core::now_ms()).await?;
     Ok(token)
 }
 
@@ -936,7 +948,7 @@ pub async fn run_rules(
     let thread = record.as_ref().map_or(silt_types::ThreadId(0), |record| record.id);
     let project =
         record.as_ref().map(|record| record.repo.clone()).or_else(|| here.as_ref().and_then(|repo| repo.project().ok()));
-    let token = mint_run_token(&store, thread, &workspace.id, project.as_deref()).await?;
+    let token = mint_run_token(&store, thread, &workspace.id, project.as_deref(), reach.is_some()).await?;
     Ok(RunRules { workspace, locks, env, token, reach, args: None, policy })
 }
 
@@ -1015,7 +1027,7 @@ impl Core {
                 Some((model, rest)) => Some((self.models.installed(&model).await?, rest)),
                 None => None,
             };
-        let token = self.mint_run_token(thread, &workspace.id, Some(&project)).await?;
+        let token = self.mint_run_token(thread, &workspace.id, Some(&project), reach.is_some()).await?;
         let args = match local {
             Some((model, rest)) => {
                 env.extend(crate::models::claude_env(&self.models.gateway().await?, &token, &model));

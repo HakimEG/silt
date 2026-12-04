@@ -239,3 +239,258 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
     laptop.web("POST", &panel, Some(json!({"control": "stop"})));
     assert_eq!(laptop.web("GET", &panel, None)["running"], false);
 }
+
+/// An Xvfb standing in for the person's own display, and the windows on it.
+#[cfg(target_os = "linux")]
+struct PersonsDisplay {
+    xvfb: std::process::Child,
+    windows: Vec<std::process::Child>,
+    name: String,
+}
+
+#[cfg(target_os = "linux")]
+impl PersonsDisplay {
+    fn start() -> Self {
+        use std::io::BufRead as _;
+        // Xvfb says which display it took once it answers on it.
+        let mut xvfb = std::process::Command::new("Xvfb")
+            .args(["-displayfd", "1", "-screen", "0", "1280x800x24", "-nolisten", "tcp"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("Xvfb starts");
+        let mut number = String::new();
+        std::io::BufReader::new(xvfb.stdout.take().expect("its stdout")).read_line(&mut number).expect("its display");
+        Self { xvfb, windows: Vec::new(), name: format!(":{}", number.trim()) }
+    }
+
+    /// A window of `class`, logging what it gets to `log`.
+    fn window(&mut self, class: &str, geometry: &str, color: &str, focus: bool, log: &std::path::Path) {
+        let window = std::process::Command::new(common::fake_agent("window"))
+            .env("DISPLAY", &self.name)
+            .env("FAKE_WINDOW_CLASS", class)
+            .env("FAKE_WINDOW_GEOMETRY", geometry)
+            .env("FAKE_WINDOW_COLOR", color)
+            .env("FAKE_WINDOW_FOCUS", if focus { "1" } else { "0" })
+            .env("FAKE_WINDOW_LOG", log)
+            .spawn()
+            .expect("the window starts");
+        self.windows.push(window);
+        wait_for(log, "ready");
+    }
+
+    /// Escape held on a keyboard of the person's, not Silt's.
+    fn hold_escape(&self) {
+        let held = std::process::Command::new(common::fake_agent("window"))
+            .args(["hold-escape", "1500"])
+            .env("DISPLAY", &self.name)
+            .status()
+            .expect("holds Escape");
+        assert!(held.success(), "Escape held");
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PersonsDisplay {
+    fn drop(&mut self) {
+        for window in &mut self.windows {
+            let _ = window.kill();
+            let _ = window.wait();
+        }
+        let _ = self.xvfb.kill();
+        let _ = self.xvfb.wait();
+    }
+}
+
+/// The PNG's pixel at `x`, `y`, as RGB.
+fn png_pixel(png: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().expect("a PNG");
+    let mut pixels = vec![0; reader.output_buffer_size().expect("its size")];
+    let info = reader.next_frame(&mut pixels).expect("its pixels");
+    let channels = info.color_type.samples();
+    let at = (y as usize * info.width as usize + x as usize) * channels;
+    [pixels[at], pixels[at + 1], pixels[at + 2]]
+}
+
+/// An agent outside Silt's sandbox drives the person's own desktop: only
+/// the apps the person grants it, one run at a time, until they stop it
+/// (ADR 0161).
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_drives_only_the_apps_the_person_grants_on_their_desktop() {
+    use base64::Engine as _;
+
+    if silt_os::find_program("Xvfb", &silt_os::program_path()).is_none() {
+        assert!(std::env::var_os("SILT_REQUIRE_XVFB").is_none(), "CI has Xvfb");
+        eprintln!("skipped: no Xvfb");
+        return;
+    }
+    let root = tempfile::tempdir().expect("temp dir");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    let mut person = PersonsDisplay::start();
+    let (ledger_log, secret_log) = (root.path().join("ledger.log"), root.path().join("secret.log"));
+    // The ledger has the focus; the secret window covers its lower right.
+    person.window("Ledger", "400x300+100+100", "ffffff", true, &ledger_log);
+    person.window("Secret", "300x300+400+300", "ff0000", false, &secret_log);
+
+    // The daemon is started from the person's session, which has their display.
+    assert!(laptop.silt_with(&["daemon", "start"], &[("DISPLAY", &person.name)]).status.success());
+    let policy = ["workspace", "policy", "Default", "--computer", "host", "--silt-sandbox", "off", "--network", "none"];
+    assert!(laptop.silt(&policy).status.success());
+    laptop.silt(&["claude"]);
+    let computer = args(&servers(&laptop)["computer"]);
+    assert!(computer.contains(&"--host".to_owned()), "a run outside the sandbox may ask: {computer:?}");
+    let after = |flag: &str| computer.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
+    let (thread, token) = (after("--thread"), after("--token"));
+    let mcp_args = ["mcp", "--thread", &thread, "--computer", "claude", "--token", &token, "--host"];
+    let mcp = |tool: &str, arguments: Value| -> Value {
+        let replies =
+            exchange(&laptop, &mcp_args, &[json!({"method": "tools/call", "params": {"name": tool, "arguments": arguments}})]);
+        replies[0]["result"].clone()
+    };
+    let text = |result: &Value| result["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+    let listed = exchange(&laptop, &mcp_args, &[json!({"method": "tools/list"})]);
+    assert!(listed[0].to_string().contains("\"desktop\""), "the tool that asks: {}", listed[0]);
+
+    // The agent asks; the person sees the card and grants the ledger only.
+    let ask_and_grant = |check: bool| {
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| mcp("desktop", json!({"desktop": "host", "apps": ["ledger"], "why": "check the export"})));
+            let card = {
+                let began = std::time::Instant::now();
+                loop {
+                    let view = laptop.web("GET", &format!("/api/host-desktop?thread={thread}"), None);
+                    if let Some(card) = view["asks"].as_array().and_then(|asks| asks.first()) {
+                        break card.clone();
+                    }
+                    assert!(!asked.is_finished(), "the call waits for the card: {:?}", asked.join());
+                    assert!(began.elapsed() < std::time::Duration::from_secs(20), "the card shows: {view}");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            };
+            let apps = card["apps"].as_array().expect("apps");
+            let choice = |class: &str| apps.iter().find(|app| app["class"] == class).cloned().expect(class);
+            let answer = format!("/api/host-desktop/asks/{}", card["id"]);
+            if check {
+                assert_eq!(card["why"], "check the export");
+                assert_eq!((choice("Ledger")["asked"].clone(), choice("Secret")["asked"].clone()), (json!(true), json!(false)));
+                let forged = json!({"grant": [{"app": "Secret", "hash": choice("Ledger")["hash"]}]});
+                let (status, _) = laptop.web_answer("POST", &answer, Some(forged));
+                assert_ne!(status, "200", "a hash grants only the app it was made for");
+            }
+            laptop.web("POST", &answer, Some(json!({"grant": [{"app": "Ledger", "hash": choice("Ledger")["hash"]}]})));
+            asked.join().expect("the call answers")
+        })
+    };
+    let asking = ask_and_grant(true);
+    assert_eq!(asking["isError"], false, "{asking}");
+    assert!(text(&asking).contains("ledger"), "{asking}");
+    let view = laptop.web("GET", &format!("/api/host-desktop?thread={thread}"), None);
+    assert_eq!(view["driving"]["apps"], json!(["ledger"]), "{view}");
+
+    // Its screenshots show the ledger, and nothing that isn't granted.
+    let shot = mcp("screenshot", json!({}));
+    assert_eq!(shot["isError"], false, "{shot}");
+    let image = shot["content"].as_array().into_iter().flatten().find(|block| block["type"] == "image").expect("an image");
+    let png = base64::engine::general_purpose::STANDARD.decode(image["data"].as_str().expect("data")).expect("base64");
+    assert_eq!(png_size(&png), (1280, 800), "the person's 1280×800 screen, unscaled");
+    assert_eq!(png_pixel(&png, 150, 150), [255, 255, 255], "the ledger shows");
+    assert_eq!(png_pixel(&png, 650, 550), [0, 0, 0], "the secret window is black");
+    assert_eq!(png_pixel(&png, 450, 350), [0, 0, 0], "so is where it covers the ledger");
+    assert_eq!(png_pixel(&png, 20, 20), [0, 0, 0], "and the desktop behind");
+
+    // Input reaches the ledger, and nothing else.
+    let clicked = mcp("left_click", json!({"coordinate": [200, 150]}));
+    assert_eq!(clicked["isError"], false, "{clicked}");
+    let said = wait_for(&ledger_log, "click ");
+    let line = said.lines().find(|line| line.starts_with("click ")).expect("a click");
+    let parts: Vec<i32> = line.split_whitespace().skip(1).map(|part| part.parse().expect("a number")).collect();
+    assert!(
+        (parts[0] - 100).abs() <= 2 && (parts[1] - 50).abs() <= 2 && parts[2] == 1,
+        "in the ledger's own coordinates: {line}"
+    );
+    let refused = mcp("left_click", json!({"coordinate": [450, 350]}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(text(&refused).contains("isn't a window of an app the person allowed"), "{refused}");
+    assert!(!fs::read_to_string(&secret_log).unwrap_or_default().contains("click"), "the secret window got nothing");
+    assert_eq!(mcp("screenshot", json!({}))["isError"], false);
+    assert_eq!(mcp("type", json!({"text": "hi"}))["isError"], false);
+    wait_for(&ledger_log, "key 0x69");
+    assert!(mcp("launch", json!({"command": "xterm"}))["isError"] == true, "nothing is started on the person's desktop");
+
+    // One run at a time: another run of the workspace is told so.
+    laptop.silt(&["claude"]);
+    let other = args(&servers(&laptop)["computer"]);
+    let other_token = other.iter().skip_while(|arg| *arg != "--token").nth(1).cloned().expect("its token");
+    assert_ne!(other_token, token);
+    let other_args = ["mcp", "--thread", &thread, "--computer", "claude", "--token", &other_token, "--host"];
+    let second = exchange(
+        &laptop,
+        &other_args,
+        &[json!({"method": "tools/call", "params": {"name": "desktop", "arguments": {"desktop": "host", "apps": ["ledger"]}}})],
+    );
+    let said = second[0]["result"].to_string();
+    assert!(said.contains("is driving the person's desktop"), "{said}");
+
+    // Escape held on the person's keyboard stops it at once.
+    person.hold_escape();
+    let began = std::time::Instant::now();
+    let stopped = loop {
+        let looked = mcp("screenshot", json!({}));
+        if looked["isError"] == true {
+            break looked;
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "Escape stops it: {looked}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert!(text(&stopped).contains("held Escape"), "{stopped}");
+    assert!(laptop.web("GET", &format!("/api/host-desktop?thread={thread}"), None)["driving"].is_null());
+
+    // Asked again and granted again, Stop in the UI stops it too.
+    assert_eq!(ask_and_grant(false)["isError"], false);
+    assert_eq!(mcp("screenshot", json!({}))["isError"], false, "driving again");
+    laptop.web("POST", &format!("/api/threads/{thread}/computer"), Some(json!({"control": "stop"})));
+    let stopped = mcp("screenshot", json!({}));
+    assert!(stopped["isError"] == true && text(&stopped).contains("pressed Stop"), "{stopped}");
+
+    // Back on its own desktop; and a run whose rules don't reach the host is refused it.
+    let back = mcp("desktop", json!({"desktop": "virtual"}));
+    assert_eq!(back["isError"], false, "{back}");
+    assert!(laptop.silt(&["workspace", "policy", "Default", "--computer", "virtual"]).status.success());
+    let refused = mcp("desktop", json!({"desktop": "host", "apps": ["ledger"]}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(text(&refused).contains("don't allow the person's own desktop"), "{refused}");
+}
+
+/// A run in Silt's sandbox is never offered the person's desktop, and is
+/// refused it when it asks anyway.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandboxed_run_never_reaches_the_persons_desktop() {
+    if let Some(why) = silt_daemon::sandbox::unavailable(silt_workspace::Backend::Bubblewrap) {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let root = tempfile::tempdir().expect("temp dir");
+    let origin = origin(root.path());
+    let server = Server::start(&root.path().join("server"));
+    let laptop = Machine::new(root.path(), "laptop", &origin, &server);
+    let policy = ["workspace", "policy", "Default", "--computer", "host", "--silt-sandbox", "on", "--network", "none"];
+    assert!(laptop.silt(&policy).status.success());
+    assert!(laptop.silt(&["daemon", "start"]).status.success());
+    laptop.silt(&["claude"]);
+    let computer = args(&servers(&laptop)["computer"]);
+    assert!(!computer.contains(&"--host".to_owned()), "not offered: {computer:?}");
+    let after = |flag: &str| computer.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
+    let (thread, token) = (after("--thread"), after("--token"));
+    // Asked anyway, by a server started with the flag by hand.
+    let replies = exchange(
+        &laptop,
+        &["mcp", "--thread", &thread, "--computer", "claude", "--token", &token, "--host"],
+        &[json!({"method": "tools/call", "params": {"name": "desktop", "arguments": {"desktop": "host", "apps": ["firefox"]}}})],
+    );
+    let said = replies[0]["result"].to_string();
+    assert!(said.contains("in Silt's sandbox, which never reaches the person's own desktop"), "{said}");
+}

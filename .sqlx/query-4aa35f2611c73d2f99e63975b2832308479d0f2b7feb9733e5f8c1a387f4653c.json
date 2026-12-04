@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT thread_id, workspace, project FROM run_tokens WHERE hash = ?",
+  "query": "SELECT thread_id, workspace, project, sandboxed FROM run_tokens WHERE hash = ?",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "project"
           }
         }
+      },
+      {
+        "name": "sandboxed",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "run_tokens",
+            "name": "sandboxed"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +54,9 @@
     "nullable": [
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "0844ab740257882ae54041d5b55f292db5fc3c19d2fa31c31f1245a50ff3f4d9"
+  "hash": "4aa35f2611c73d2f99e63975b2832308479d0f2b7feb9733e5f8c1a387f4653c"
 }

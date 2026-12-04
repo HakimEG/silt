@@ -48,7 +48,8 @@ back, then take a screenshot before acting: the screen may have changed.";
 
 impl Core {
     /// Runs `tool`'s call on the run's desktop, in `profile`'s format,
-    /// answering with an MCP `tools/call` result.
+    /// answering with an MCP `tools/call` result: the person's own when the
+    /// run chose it and they granted it, else the thread's virtual one.
     pub(crate) async fn computer_call(
         &mut self,
         token: &str,
@@ -57,8 +58,37 @@ impl Core {
         arguments: Value,
         reply: oneshot::Sender<Response>,
     ) {
-        let started = self.desktop_for(token).await;
+        let found = match self.computer_run(token).await {
+            Ok(found) => found,
+            Err(error) => {
+                let _ = reply.send(to_response::<()>(Err(error)));
+                return;
+            }
+        };
+        let from = self.host_run(token, &found);
+        let host = self.host_desktop.clone();
+        if tool == crate::computer_host::DESKTOP_TOOL {
+            tokio::spawn(async move {
+                let _ = reply.send(to_response(host.choose(from, &arguments).await));
+            });
+            return;
+        }
         let (profile, tool) = (profile.to_owned(), tool.to_owned());
+        match host.route(&from.run).await {
+            Some(Ok((driver, apps))) => {
+                tokio::spawn(async move {
+                    let answer = crate::computer_host::call(driver, apps, &profile, &tool, arguments).await;
+                    let _ = reply.send(to_response(answer));
+                });
+                return;
+            }
+            Some(Err(why)) => {
+                let _ = reply.send(Response::ok(crate::computer_host::told(&why)));
+                return;
+            }
+            None => {}
+        }
+        let started = self.desktop_for(found);
         tokio::spawn(async move {
             let answer = match started {
                 Ok(start) => match start.await {
@@ -71,20 +101,49 @@ impl Core {
         });
     }
 
-    /// What starts, or finds, the desktop of the run `token`, once its
-    /// workspace's rules allow computer use; it runs outside the core.
-    async fn desktop_for(
-        &self,
-        token: &str,
-    ) -> Result<impl Future<Output = Result<Arc<Driven>, CoreError>> + Send + 'static, CoreError> {
-        let silt_store::RunToken { thread, workspace, .. } = self
+    /// The run `token` is, once it has a thread a desktop is kept for.
+    async fn computer_run(&self, token: &str) -> Result<silt_store::RunToken, CoreError> {
+        let found = self
             .store
             .run_token(blake3::hash(token.as_bytes()).as_bytes())
             .await?
             .ok_or_else(|| CoreError::Invalid("this run's token isn't known here".into()))?;
-        if thread == silt_types::ThreadId(0) {
+        if found.thread == silt_types::ThreadId(0) {
             return Err(CoreError::Invalid("this run has no thread to keep a desktop for; start the agent again".into()));
         }
+        Ok(found)
+    }
+
+    /// The run as the person's desktop sees it: only one outside Silt's
+    /// sandbox, whose workspace's rules reach the host, may ask for it. The
+    /// daemon decides it from what it kept of the run, never from the
+    /// arguments the run's tools were started with.
+    fn host_run(&self, token: &str, found: &silt_store::RunToken) -> crate::computer_host::HostRun {
+        let policy = self.workspace_policy(&found.workspace).unwrap_or_default();
+        let allowed = if !cfg!(target_os = "linux") {
+            Err("Only Linux's X11 desktop can be driven so far; use your virtual desktop.".to_owned())
+        } else if found.sandboxed {
+            Err("This run is in Silt's sandbox, which never reaches the person's own desktop; use your virtual desktop."
+                .to_owned())
+        } else if silt_workspace::ComputerRules::of(&policy).computer != silt_workspace::Computer::Host {
+            Err(format!(
+                "The {} workspace's rules don't allow the person's own desktop; use your virtual desktop.",
+                found.workspace
+            ))
+        } else {
+            Ok(())
+        };
+        let (_, agent) = self.agent_in(found.thread);
+        crate::computer_host::HostRun { run: crate::computer_host::run_ref(found.thread, token), allowed, agent }
+    }
+
+    /// What starts, or finds, the thread's virtual desktop, once its
+    /// workspace's rules allow computer use; it runs outside the core.
+    fn desktop_for(
+        &self,
+        found: silt_store::RunToken,
+    ) -> Result<impl Future<Output = Result<Arc<Driven>, CoreError>> + Send + 'static, CoreError> {
+        let silt_store::RunToken { thread, workspace, .. } = found;
         let policy = self.workspace_policy(&workspace).unwrap_or_default();
         if silt_workspace::ComputerRules::of(&policy).computer == silt_workspace::Computer::Off {
             return Err(CoreError::Invalid(format!("the {workspace} workspace's rules don't allow computer use")));
@@ -104,6 +163,28 @@ impl Core {
             Ok(driven)
         })
     }
+
+    /// The person's own desktop, for the UI: the cards asking for it and
+    /// who drives it, and the person's answers.
+    pub(crate) fn host_desktop_request(
+        &self,
+        request: crate::protocol::Request,
+    ) -> Result<impl Future<Output = Result<Value, CoreError>> + Send + 'static, CoreError> {
+        use crate::protocol::Request;
+        let thread = match &request {
+            Request::HostDesktop { thread: Some(thread) } => Some(self.find_thread(thread)?.to_string()),
+            _ => None,
+        };
+        let host = self.host_desktop.clone();
+        Ok(async move {
+            match request {
+                Request::HostDesktop { .. } => serde_json::to_value(host.view(thread.as_deref()).await)
+                    .map_err(|error| CoreError::Invalid(error.to_string())),
+                Request::HostAnswer { id, grant } => host.answer(id, grant).await.map(Value::from),
+                _ => Err(CoreError::Invalid("not the person's desktop's request".into())),
+            }
+        })
+    }
 }
 
 impl Core {
@@ -121,8 +202,11 @@ impl Core {
         };
         let thread = self.find_thread(thread)?.to_string();
         let frame = matches!(request, Request::ComputerFrame { .. });
-        let desktops = self.desktops.clone();
+        let (desktops, host) = (self.desktops.clone(), self.host_desktop.clone());
         Ok(async move {
+            if control == Some(ComputerControl::Stop) {
+                host.stop_thread(&thread, "they pressed Stop").await;
+            }
             let mut held = desktops.0.lock().await;
             let driven = held.get(&thread).cloned();
             let view = |view: ComputerView| serde_json::to_value(view).map_err(|error| CoreError::Invalid(error.to_string()));

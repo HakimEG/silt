@@ -6351,6 +6351,7 @@ dependencies = [
  "exn",
  "flate2",
  "futures-util",
+ "png",
  "postcard",
  "qrcode",
  "rpassword",

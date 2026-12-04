@@ -1523,6 +1523,49 @@ taken_over: boolean, width: number, height: number, };
 
 export type ComputerControl = "take_over" | "return_control" | "stop";
 
+export type HostDesktopView = { asks: Array<HostAskView>, driving: HostDrivingView | null, };
+
+export type HostAskView = { id: number, thread: string, 
+/**
+ * The agent's name, such as Claude.
+ */
+agent: string, 
+/**
+ * What the agent says it will do.
+ */
+why: string | null, 
+/**
+ * The apps open now, and those it asked for: asked first, then the
+ * rest, then those never allowed.
+ */
+apps: Array<HostAppChoice>, created_ms: number, };
+
+export type HostAppChoice = { 
+/**
+ * Its window class, such as `Firefox`.
+ */
+class: string, 
+/**
+ * Its windows' titles now; none when it isn't open.
+ */
+windows: Array<string>, 
+/**
+ * The agent asked for it.
+ */
+asked: boolean, 
+/**
+ * A terminal or Silt, which no agent drives.
+ */
+never: boolean, 
+/**
+ * The hash of granting it to this run, which granting sends back.
+ */
+hash: string | null, };
+
+export type HostGrant = { app: string, hash: string, };
+
+export type HostDrivingView = { thread: string, apps: Array<string>, };
+
 export type MemoryStoreView = { agent: string, 
 /**
  * `memory`, a folder of memories; `rules`, a rules file; or `summary`,

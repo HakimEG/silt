@@ -486,6 +486,8 @@ pub struct RunToken {
     pub workspace: String,
     /// The project it runs in, where it was known.
     pub project: Option<String>,
+    /// In Silt's sandbox, so never on the person's own desktop (ADR 0161).
+    pub sandboxed: bool,
 }
 
 /// The local database and blob store.
@@ -1047,15 +1049,18 @@ impl Store {
         thread: ThreadId,
         workspace: &str,
         project: Option<&str>,
+        sandboxed: bool,
         now_ms: i64,
     ) -> Result<(), StoreError> {
         let thread = id_bytes(thread.0);
         sqlx::query!(
-            "INSERT OR REPLACE INTO run_tokens (hash, thread_id, workspace, project, created_ms) VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO run_tokens (hash, thread_id, workspace, project, sandboxed, created_ms)
+             VALUES (?, ?, ?, ?, ?, ?)",
             hash,
             thread,
             workspace,
             project,
+            sandboxed,
             now_ms
         )
         .execute(&self.pool)
@@ -1103,11 +1108,16 @@ impl Store {
 
     /// The thread and workspace a run token was made for.
     pub async fn run_token(&self, hash: &[u8]) -> Result<Option<RunToken>, StoreError> {
-        sqlx::query!("SELECT thread_id, workspace, project FROM run_tokens WHERE hash = ?", hash)
+        sqlx::query!("SELECT thread_id, workspace, project, sandboxed FROM run_tokens WHERE hash = ?", hash)
             .fetch_optional(&self.pool)
             .await?
             .map(|row| {
-                Ok(RunToken { thread: ThreadId(id_from(&row.thread_id)?), workspace: row.workspace, project: row.project })
+                Ok(RunToken {
+                    thread: ThreadId(id_from(&row.thread_id)?),
+                    workspace: row.workspace,
+                    project: row.project,
+                    sandboxed: row.sandboxed != 0,
+                })
             })
             .transpose()
     }

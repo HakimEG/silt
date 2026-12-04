@@ -922,9 +922,12 @@ mod tests {
         };
         store.create_thread(&record).await.expect("thread");
         store.create_thread(&ThreadRecord { id: ThreadId(8), family: FamilyId(10), ..record }).await.expect("thread");
-        store.add_run_token(blake3::hash(b"work-run").as_bytes(), ThreadId(7), "work", None, 1).await.expect("token");
-        store.add_run_token(blake3::hash(b"work-again").as_bytes(), ThreadId(7), "work", None, 1).await.expect("token");
-        store.add_run_token(blake3::hash(b"other-thread").as_bytes(), ThreadId(8), "personal", None, 1).await.expect("token");
+        store.add_run_token(blake3::hash(b"work-run").as_bytes(), ThreadId(7), "work", None, true, 1).await.expect("token");
+        store.add_run_token(blake3::hash(b"work-again").as_bytes(), ThreadId(7), "work", None, true, 1).await.expect("token");
+        store
+            .add_run_token(blake3::hash(b"other-thread").as_bytes(), ThreadId(8), "personal", None, true, 1)
+            .await
+            .expect("token");
         let (events, _inbox) = tokio::sync::mpsc::unbounded_channel();
         Core::load(store, ActorId(1), data, events).await.expect("loads")
     }

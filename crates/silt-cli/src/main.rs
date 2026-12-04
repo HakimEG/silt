@@ -451,6 +451,9 @@ enum Command {
         /// gemini or agnostic
         #[arg(long, value_name = "PROFILE")]
         computer: Option<silt_computer::Profile>,
+        /// With --computer: the run may ask for the person's own desktop too
+        #[arg(long, requires = "computer")]
+        host: bool,
     },
     /// Serve the tools a page gave its question to the agent answering it
     #[command(hide = true)]
@@ -1272,8 +1275,8 @@ fn run() -> Result<(), Exn<CliError>> {
             DaemonCommand::Compact => commands::daemon_compact(),
             DaemonCommand::Evict => commands::daemon_evict(),
         },
-        Command::Mcp { thread, computer: Some(profile), token, .. } => mcp::serve_computer(&thread, profile, token),
-        Command::Mcp { thread, checkout, token, ui, computer: None } => mcp::serve(&thread, checkout, token, ui),
+        Command::Mcp { thread, computer: Some(profile), token, host, .. } => mcp::serve_computer(&thread, profile, token, host),
+        Command::Mcp { thread, checkout, token, ui, computer: None, .. } => mcp::serve(&thread, checkout, token, ui),
         Command::SampleTools { file } => mcp::serve_page_tools(&file),
         Command::SandboxRun { plan, in_network, command } => sandbox::run(&plan, in_network, &command),
         Command::SandboxInit { relay, command } => sandbox::init(&relay, &command),
