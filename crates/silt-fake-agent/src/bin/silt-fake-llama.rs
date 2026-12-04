@@ -10,7 +10,13 @@
 //! - `FAKE_MODEL_TOOLS_FILE` names a file that, while it holds a JSON list of
 //!   `{"name", "arguments"}`, makes a chat completion offered tools call
 //!   those after a prompt, then answer `Done: <the last result>` once their
-//!   results come back.
+//!   results come back. A JSON object `{"repeat": n, "calls": [...]}` makes
+//!   those calls in n steps running, whatever the last message is, before
+//!   it answers. Each step that calls a tool thinks first, as
+//!   `reasoning_content`.
+//!
+//! A request's tokens are its bytes over four, and one past the context
+//! (`-c`, else 4096) is refused as llama-server refuses it.
 
 use std::convert::Infallible;
 use std::env;
@@ -19,7 +25,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -37,6 +43,8 @@ struct Served {
     model: String,
     context: u64,
     ready: AtomicBool,
+    /// Steps a repeating script has made.
+    steps: AtomicU64,
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -70,6 +78,7 @@ async fn main() -> ExitCode {
         model: Path::new(&model).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
         context: flag(&args, "-c").and_then(|context| context.parse().ok()).unwrap_or(4096),
         ready: AtomicBool::new(false),
+        steps: AtomicU64::new(0),
     });
     let load = env::var("FAKE_MODEL_LOAD_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(0);
     let loading = served.clone();
@@ -158,23 +167,41 @@ fn reply_to(body: &Value) -> String {
 }
 
 /// The calls the script makes, when the request offers tools and its last
-/// message is a prompt.
-fn scripted_calls(body: &Value) -> Vec<Value> {
-    let last_is_prompt =
-        body["messages"].as_array().and_then(|messages| messages.last()).is_some_and(|message| message["role"] == "user");
-    if !body["tools"].is_array() || !last_is_prompt {
+/// message is a prompt, or a repeating script has steps left.
+fn scripted_calls(served: &Served, body: &Value) -> Vec<Value> {
+    if !body["tools"].is_array() {
         return Vec::new();
     }
     let script = env::var_os("FAKE_MODEL_TOOLS_FILE").and_then(|file| std::fs::read(file).ok());
-    let calls: Vec<Value> = script.and_then(|script| serde_json::from_slice(&script).ok()).unwrap_or_default();
+    let script: Value = script.and_then(|script| serde_json::from_slice(&script).ok()).unwrap_or_default();
+    let calls = if let Some(repeat) = script["repeat"].as_u64() {
+        if served.steps.fetch_add(1, Ordering::SeqCst) >= repeat {
+            return Vec::new();
+        }
+        script["calls"].as_array().cloned().unwrap_or_default()
+    } else {
+        let last_is_prompt =
+            body["messages"].as_array().and_then(|messages| messages.last()).is_some_and(|message| message["role"] == "user");
+        if !last_is_prompt {
+            return Vec::new();
+        }
+        script.as_array().cloned().unwrap_or_default()
+    };
+    let step = served.steps.load(Ordering::SeqCst);
     calls
         .iter()
         .enumerate()
         .map(|(index, call)| {
-            json!({"index": index, "id": format!("call_{index}"), "type": "function",
+            json!({"index": index, "id": format!("call_{step}_{index}"), "type": "function",
             "function": {"name": call["name"], "arguments": call["arguments"].to_string()}})
         })
         .collect()
+}
+
+/// A request's tokens, as this server counts them.
+fn tokens(body: &Value) -> u64 {
+    let sent = json!({"messages": body["messages"], "tools": body["tools"]});
+    serde_json::to_vec(&sent).map_or(0, |bytes| bytes.len() as u64 / 4)
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -198,9 +225,15 @@ async fn chat(State(served): State<Arc<Served>>, request: Request) -> Response {
         Ok(body) => body,
         Err(status) => return status.into_response(),
     };
-    let calls = scripted_calls(&body);
+    let prompt = tokens(&body);
+    if prompt > served.context {
+        let refused = json!({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": prompt,
+            "n_ctx": served.context, "message": "the request exceeds the available context size, try increasing it"}});
+        return (StatusCode::BAD_REQUEST, axum::Json(refused)).into_response();
+    }
+    let calls = scripted_calls(&served, &body);
     let reply = if calls.is_empty() { reply_to(&body) } else { String::new() };
-    let usage = json!({"prompt_tokens": 10, "completion_tokens": words(&reply).len(), "total_tokens": 10 + words(&reply).len()});
+    let usage = json!({"prompt_tokens": prompt, "completion_tokens": words(&reply).len(), "total_tokens": prompt + words(&reply).len() as u64});
     if body["stream"] != true {
         return axum::Json(json!({
             "id": "chatcmpl-fake",
@@ -218,6 +251,10 @@ async fn chat(State(served): State<Arc<Served>>, request: Request) -> Response {
         format!("data: {chunk}\n\n")
     };
     let mut events = vec![chunk(json!({"role": "assistant", "content": ""}), Value::Null)];
+    if !calls.is_empty() {
+        let names: Vec<&str> = calls.iter().filter_map(|call| call["function"]["name"].as_str()).collect();
+        events.push(chunk(json!({"reasoning_content": format!("I'll call {}.", names.join(", "))}), Value::Null));
+    }
     if !reply.is_empty() {
         events.extend(words(&reply).into_iter().map(|word| chunk(json!({"content": word}), Value::Null)));
     }

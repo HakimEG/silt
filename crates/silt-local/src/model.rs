@@ -33,8 +33,38 @@ pub struct Gateway {
 /// How a streamed turn ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
-    Done { text: String, calls: Vec<Call>, usage: Option<Usage> },
-    Cancelled { text: String },
+    Done { text: String, reasoning: String, calls: Vec<Call>, usage: Option<Usage> },
+    Cancelled { text: String, reasoning: String },
+}
+
+/// Why a request failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub why: String,
+    /// The request was longer than the model's context.
+    pub overflow: bool,
+}
+
+impl Failed {
+    fn other(why: impl Into<String>) -> Self {
+        Self { why: why.into(), overflow: false }
+    }
+
+    /// What the server answered a refused request with: llama-server says
+    /// `exceed_context_size_error` when the prompt is past the context.
+    fn answered(status: reqwest::StatusCode, answer: &Value) -> Self {
+        let error = &answer["error"];
+        let why = error["message"].as_str().map_or_else(|| format!("the model answered {status}"), str::to_owned);
+        let overflow = error["type"] == "exceed_context_size_error"
+            || (status == reqwest::StatusCode::BAD_REQUEST && why.to_lowercase().contains("context"));
+        Self { why, overflow }
+    }
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.why)
+    }
 }
 
 /// Puts a call's pieces together as they come.
@@ -101,7 +131,7 @@ impl Gateway {
             .collect())
     }
 
-    async fn post(&self, body: &Value) -> Result<reqwest::Response, String> {
+    async fn post(&self, body: &Value) -> Result<reqwest::Response, Failed> {
         let response = self
             .client
             .post(format!("{}/v1/chat/completions", self.url))
@@ -109,28 +139,28 @@ impl Gateway {
             .json(body)
             .send()
             .await
-            .map_err(|error| format!("the model gateway didn't answer: {error}"))?;
+            .map_err(|error| Failed::other(format!("the model gateway didn't answer: {error}")))?;
         if response.status().is_success() {
             return Ok(response);
         }
         let status = response.status();
         let answer: Value = response.json().await.unwrap_or_default();
-        let message = answer["error"]["message"].as_str().map_or_else(|| format!("the model answered {status}"), str::to_owned);
-        Err(message)
+        Err(Failed::answered(status, &answer))
     }
 
     /// Streams a turn, handing each piece on, until it ends or `cancel`
     /// says to stop.
-    pub async fn stream(&self, body: &Value, cancel: watch::Receiver<bool>, mut on: impl FnMut(&Piece)) -> Result<Ended, String> {
+    pub async fn stream(&self, body: &Value, cancel: watch::Receiver<bool>, mut on: impl FnMut(&Piece)) -> Result<Ended, Failed> {
         let mut response = self.post(body).await?;
         let mut events = Events::default();
         let mut text = String::new();
+        let mut reasoning = String::new();
         let mut calls = Vec::new();
         let mut usage = None;
         loop {
             let chunk = tokio::select! {
-                chunk = response.chunk() => chunk.map_err(|error| error.to_string())?,
-                () = cancelled(cancel.clone()) => return Ok(Ended::Cancelled { text }),
+                chunk = response.chunk() => chunk.map_err(|error| Failed::other(error.to_string()))?,
+                () = cancelled(cancel.clone()) => return Ok(Ended::Cancelled { text, reasoning }),
             };
             let Some(chunk) = chunk else {
                 break;
@@ -138,10 +168,13 @@ impl Gateway {
             for payload in events.feed(&chunk) {
                 let piece = piece(&payload);
                 if piece.done {
-                    return Ok(Ended::Done { text, calls: finished(calls), usage });
+                    return Ok(Ended::Done { text, reasoning, calls: finished(calls), usage });
                 }
                 if let Some(more) = &piece.text {
                     text.push_str(more);
+                }
+                if let Some(thought) = &piece.thought {
+                    reasoning.push_str(thought);
                 }
                 for call in &piece.calls {
                     gather(&mut calls, call);
@@ -150,16 +183,16 @@ impl Gateway {
                 on(&piece);
             }
         }
-        Ok(Ended::Done { text, calls: finished(calls), usage })
+        Ok(Ended::Done { text, reasoning, calls: finished(calls), usage })
     }
 
     /// A whole answer at once, for a summary.
-    pub async fn complete(&self, body: &Value) -> Result<String, String> {
-        let answer: Value = self.post(body).await?.json().await.map_err(|error| error.to_string())?;
+    pub async fn complete(&self, body: &Value) -> Result<String, Failed> {
+        let answer: Value = self.post(body).await?.json().await.map_err(|error| Failed::other(error.to_string()))?;
         answer["choices"][0]["message"]["content"]
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| "the model gave no answer".to_owned())
+            .ok_or_else(|| Failed::other("the model gave no answer"))
     }
 }
 
@@ -182,5 +215,15 @@ mod tests {
         let calls = finished(calls);
         assert_eq!(calls[0], Call { id: "a".into(), name: "read_file".into(), arguments: r#"{"path":"x"}"#.into() });
         assert_eq!(calls[1].id, "call-1", "a call the model gave no id gets one");
+    }
+
+    #[test]
+    fn a_request_past_the_context_is_told_apart() {
+        let llama = serde_json::json!({"error": {"code": 400, "type": "exceed_context_size_error",
+            "message": "the request exceeds the available context size, try increasing it"}});
+        assert!(Failed::answered(reqwest::StatusCode::BAD_REQUEST, &llama).overflow);
+        let other = serde_json::json!({"error": {"message": "the model didn't load"}});
+        assert!(!Failed::answered(reqwest::StatusCode::SERVICE_UNAVAILABLE, &other).overflow);
+        assert_eq!(Failed::answered(reqwest::StatusCode::BAD_GATEWAY, &Value::Null).why, "the model answered 502 Bad Gateway");
     }
 }
