@@ -309,6 +309,7 @@ async fn frame_of(_: Arc<Driven>) -> Result<Value, CoreError> {
 
 /// The person's input as the desktop's own events, from the frame's
 /// pixels to its OS units.
+#[cfg(target_os = "linux")]
 fn inputs_of(
     input: crate::protocol::ComputerInput,
     display: &silt_computer::Display,
@@ -442,7 +443,7 @@ async fn call(_: Arc<Driven>, _: &str, _: &str, _: Value) -> Result<Value, CoreE
     Err(CoreError::Invalid("only Linux has a virtual desktop so far".into()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::protocol::{ComputerInput, PointerButton};
