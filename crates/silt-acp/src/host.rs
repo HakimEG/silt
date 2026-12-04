@@ -151,6 +151,9 @@ pub enum Update {
         title: Option<String>,
         input: Option<Value>,
         task: Option<Box<TaskNews>>,
+        /// The images in the call's content, where this update gives its
+        /// content: a screenshot a tool took, say.
+        images: Vec<ToolImage>,
     },
     /// The agent's plan: each step and its status.
     Plan(Vec<(String, String)>),
@@ -159,6 +162,20 @@ pub enum Update {
         parent: String,
         update: Box<Update>,
     },
+}
+
+/// An image a tool's output carries, decoded from the agent's base64.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolImage {
+    /// As the agent says; it's checked against the bytes before it's kept.
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for ToolImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolImage").field("mime", &self.mime).field("bytes", &self.data.len()).finish()
+    }
 }
 
 /// What a call's update says of work it left running beside the turn.
@@ -581,6 +598,13 @@ impl Changing {
 
 pub(crate) fn label<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_value(value).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// An image block's bytes, or none when its base64 doesn't decode.
+pub(crate) fn image_of(mime: &str, data: &str) -> Option<ToolImage> {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?;
+    (!data.is_empty()).then(|| ToolImage { mime: mime.to_owned(), data })
 }
 
 /// A suggested prompt's text, or none when it says nothing.

@@ -151,6 +151,43 @@ impl Core {
         self.media_files.lock().expect("lock").insert((thread, hash));
     }
 
+    /// Keeps the images a tool's output carried as blobs, with their
+    /// previews, attached to the run's `session` so they go where it goes
+    /// (ADR 0121). What the agent calls an image is checked against its
+    /// bytes, and anything Silt doesn't show as one is left out.
+    pub(crate) async fn keep_tool_images(
+        &mut self,
+        thread: ThreadId,
+        session: Option<SessionRef>,
+        images: Vec<silt_acp::ToolImage>,
+    ) -> Result<Vec<ImageView>, CoreError> {
+        let family = self.threads[&thread].family;
+        let mut kept = Vec::new();
+        for image in images {
+            let Some((media_type, silt_media::Kind::Image)) = silt_media::sniff(&image.data) else {
+                tracing::debug!(said = %image.mime, "a tool's image isn't one Silt shows");
+                continue;
+            };
+            let size = image.data.len() as u64;
+            let blob = self.store.blobs().put(&image.data).await?;
+            let (width, height, previews) = self.previews_in(image.data).await?;
+            if let Some(session) = &session {
+                let name = tool_image_name(blob, media_type, None);
+                self.append_conv(family, thread, Author::User, ConvOp::Attachment { session: session.clone(), name, blob })
+                    .await?;
+                for preview in &previews {
+                    let preview_blob = preview.blob.parse().map_err(|_| CoreError::Invalid("a preview isn't kept".into()))?;
+                    let name = tool_image_name(blob, &preview.media_type, Some(preview.width.max(preview.height)));
+                    let op = ConvOp::Attachment { session: session.clone(), name, blob: preview_blob };
+                    self.append_conv(family, thread, Author::User, op).await?;
+                }
+            }
+            let stored = StoredMedia { blob: blob.to_string(), size, name: None, width, height, previews };
+            kept.push(ImageView { media_type: media_type.to_owned(), data: String::new(), stored: Some(stored) });
+        }
+        Ok(kept)
+    }
+
     /// Takes the files a prompt's sender uploaded: an image, a video or a sound kept
     /// as it is with an image's previews, other files read for the prompt
     /// when small enough and given to the agent as files when not.
@@ -283,6 +320,17 @@ async fn copy_for_agent(blobs: &silt_store::BlobStore, blob: BlobHash, to: &Path
 
 /// The blobs a file page shows, by thread.
 pub(crate) type MediaFiles = std::sync::Mutex<HashSet<(ThreadId, BlobHash)>>;
+
+/// What a tool's image, or its preview `edge` px long, is attached to its
+/// session as: named by its blob, as the call's id is the agent's to choose.
+fn tool_image_name(blob: BlobHash, media_type: &str, edge: Option<u32>) -> String {
+    let hash = blob.to_string();
+    let extension = crate::artifacts::extension(media_type);
+    match edge {
+        Some(edge) => format!("tool/{}/image.preview-{edge}.{extension}", &hash[..12]),
+        None => format!("tool/{}/image.{extension}", &hash[..12]),
+    }
+}
 
 #[cfg(test)]
 mod tests {
