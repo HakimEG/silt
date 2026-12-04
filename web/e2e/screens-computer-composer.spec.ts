@@ -96,6 +96,8 @@ const chip = (page: Page) => page.getByRole('button', { name: 'computer use', ex
 test('a thread adds computer use from the + menu, its chip says what the agent gets, and a change while it runs offers a restart', async ({
   page,
 }) => {
+  // Sixteen screens, each opened afresh, and an agent restarted: more than the default time on a busy runner.
+  test.slow()
   await open(page)
   // The fixture's desktop runs; a thread without computer use has none.
   await ask(page, 'POST', `/api/threads/${world.thread}/computer`, { control: 'stop' })

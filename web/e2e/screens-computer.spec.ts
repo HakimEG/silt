@@ -90,6 +90,8 @@ async function shoot(page: Page, name: string, ready: (page: Page) => Promise<vo
 }
 
 test('the Computer tab in each state', async ({ page }) => {
+  // Fourteen screens, each opened afresh beside a running desktop, outgrow the default time on a busy runner.
+  test.slow()
   const live = async (shown: Page) => {
     await expect(
       panel(shown)
