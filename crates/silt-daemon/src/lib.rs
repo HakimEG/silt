@@ -66,7 +66,7 @@ mod record;
 mod recorder;
 mod recovery;
 pub mod remote;
-mod research;
+pub mod research;
 mod resume;
 mod revert;
 mod review;

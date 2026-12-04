@@ -108,11 +108,7 @@ impl ResearchState {
             }
         }
         runs.sort_by_key(|run| run.started_ms);
-        let threads = std::fs::read(dir.join(THREADS_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<ThreadRoles>(&bytes).ok())
-            .unwrap_or_default();
-        let mut state = Self { runs, threads, ..Self::default() };
+        let mut state = Self { runs, threads: Self::threads_on_disk(data_dir), ..Self::default() };
         for run in &state.runs {
             for worker in &run.workers {
                 if let Some(tid) = worker.thread.as_deref().and_then(|s| s.parse::<ThreadId>().ok()) {
@@ -123,6 +119,13 @@ impl ResearchState {
             }
         }
         state
+    }
+
+    fn threads_on_disk(data_dir: &Path) -> ThreadRoles {
+        std::fs::read(data_dir.join(RESEARCH_DIR).join(THREADS_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ThreadRoles>(&bytes).ok())
+            .unwrap_or_default()
     }
 
     fn save_threads(&self, data_dir: &Path) {
@@ -261,6 +264,13 @@ impl ResearchRules {
         }
         true
     }
+}
+
+/// What Deep Research is to `thread`, as this machine last kept it: for
+/// Silt's MCP server when no daemon answers, as capture goes on without one
+/// (ADR 0018). A run's isolated thread stays isolated either way.
+pub fn role_on_disk(data_dir: &Path, thread: ThreadId) -> ResearchRole {
+    ResearchState { threads: ResearchState::threads_on_disk(data_dir), ..ResearchState::default() }.role(thread)
 }
 
 /// The reach of a run's isolated thread: its network as its part and the
@@ -2078,6 +2088,8 @@ mod tests {
         assert_eq!(again.role(writer), ResearchRole::Stage);
         assert!(again.is_isolated_thread(writer) && again.any_isolated());
         assert!(again.runs.is_empty(), "the roles file is not read as a run");
+        assert_eq!(role_on_disk(data.path(), web), ResearchRole::WebWorker, "as Silt's MCP server reads it without a daemon");
+        assert_eq!(role_on_disk(data.path(), ThreadId(9)), ResearchRole::Off);
     }
 
     #[test]

@@ -320,17 +320,21 @@ impl silt_mcp::Backend for DaemonTools {
         {
             return research;
         }
-        let research = match self.ask::<silt_research::ResearchRole>(Request::ResearchRole { thread: Some(self.thread.clone()) })
-        {
-            Ok(silt_research::ResearchRole::Off) => silt_mcp::Research::Off,
-            Ok(silt_research::ResearchRole::On) => silt_mcp::Research::On,
-            Ok(silt_research::ResearchRole::WebWorker) => silt_mcp::Research::WebWorker,
-            Ok(silt_research::ResearchRole::LocalWorker) => silt_mcp::Research::LocalWorker,
-            Ok(silt_research::ResearchRole::Stage) => silt_mcp::Research::Stage,
-            // A run Silt started could be one of a research run's own: it gets nothing of Silt's
-            // until the daemon says otherwise. Without a token there is no run to be.
-            Err(_) if self.token.is_some() => return silt_mcp::Research::Stage,
-            Err(_) => return silt_mcp::Research::Off,
+        // Without a daemon, what this machine kept says, so capture goes on (ADR 0018) and a
+        // research run's own thread stays isolated.
+        let role = self
+            .ask::<silt_research::ResearchRole>(Request::ResearchRole { thread: Some(self.thread.clone()) })
+            .unwrap_or_else(|_| {
+                self.thread.parse().map_or(silt_research::ResearchRole::Off, |thread| {
+                    silt_daemon::research::role_on_disk(&paths::data_dir(), thread)
+                })
+            });
+        let research = match role {
+            silt_research::ResearchRole::Off => silt_mcp::Research::Off,
+            silt_research::ResearchRole::On => silt_mcp::Research::On,
+            silt_research::ResearchRole::WebWorker => silt_mcp::Research::WebWorker,
+            silt_research::ResearchRole::LocalWorker => silt_mcp::Research::LocalWorker,
+            silt_research::ResearchRole::Stage => silt_mcp::Research::Stage,
         };
         self.research = Some((std::time::Instant::now(), research));
         research
