@@ -192,6 +192,7 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/handoff/stop", post(stop_handoff))
         .route("/api/threads/{id}/computer", get(computer).post(computer_control))
         .route("/api/threads/{id}/computer/frame", get(computer_frame))
+        .route("/api/threads/{id}/computer/input", post(computer_input))
         .route("/api/graph", get(graph))
         .route("/api/threads/{id}/diff", get(diff))
         .route("/api/threads/{id}/diff/stats", get(diff_stats))
@@ -874,6 +875,14 @@ async fn computer_control(
     Json(body): Json<ComputerControlBody>,
 ) -> HttpResponse {
     ask(&web, Request::ComputerControl { thread, control: body.control }).await
+}
+
+async fn computer_input(
+    State(web): State<Web>,
+    Path(thread): Path<String>,
+    Json(input): Json<crate::protocol::ComputerInput>,
+) -> HttpResponse {
+    ask(&web, Request::ComputerInput { thread, input }).await
 }
 
 /// The desktop's screen now, as the Computer panel's live view polls it.

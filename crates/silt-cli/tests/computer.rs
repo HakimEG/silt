@@ -222,20 +222,54 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
         assert!((parts[0] - 300).abs() <= 3 && (parts[1] - 200).abs() <= 3, "{profile} clicks where it meant: {parts:?}");
     }
 
-    // The person watches it, takes it over and hands it back, and stops it.
+    // The person watches it, takes it over and uses it, hands it back, and stops it.
     let panel = format!("/api/threads/{thread}/computer");
     let view = laptop.web("GET", &panel, None);
-    assert_eq!(view, json!({"running": true, "taken_over": false, "width": 1280, "height": 800}));
+    assert_eq!(
+        (&view["allowed"], &view["state"], &view["taken_over"]),
+        (&json!(true), &json!("running"), &json!(false)),
+        "{view}"
+    );
+    assert_eq!((&view["width"], &view["height"], &view["network"]), (&json!(1280), &json!(800), &json!("none")), "{view}");
     let (status, frame) = laptop.web_answer("GET", &format!("{panel}/frame"), None);
     assert!(status == "200" && frame.contains("PNG"), "{status}");
+    let input = format!("{panel}/input");
+    let (status, _) = laptop.web_answer("POST", &input, Some(json!({"kind": "press", "x": 300, "y": 250, "button": "left"})));
+    assert_ne!(status, "200", "the person's input waits for them to take over");
     laptop.web("POST", &panel, Some(json!({"control": "take_over"})));
     assert_eq!(laptop.web("GET", &panel, None)["taken_over"], true);
     let held = mcp("type", json!({"text": "x"}));
     assert_eq!(held["isError"], true, "{held}");
     assert!(held.to_string().contains("taken control"), "{held}");
     assert!(mcp("screenshot", json!({}))["isError"] == false, "looking still works");
+    let before = clicks();
+    for kind in ["press", "release"] {
+        laptop.web("POST", &input, Some(json!({"kind": kind, "x": 300, "y": 250, "button": "left"})));
+    }
+    let began = std::time::Instant::now();
+    while clicks() == before {
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "the person's click arrives");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let last = fs::read_to_string(&log).expect("log").lines().rfind(|line| line.starts_with("click ")).map(str::to_owned);
+    let parts: Vec<i32> = last.expect("a click").split_whitespace().skip(1).map(|part| part.parse().expect("a number")).collect();
+    assert!((parts[0] - 200).abs() <= 2 && (parts[1] - 150).abs() <= 2, "where the person clicked: {parts:?}");
     laptop.web("POST", &panel, Some(json!({"control": "return_control"})));
     assert_eq!(mcp("type", json!({"text": "x"}))["isError"], false);
     laptop.web("POST", &panel, Some(json!({"control": "stop"})));
-    assert_eq!(laptop.web("GET", &panel, None)["running"], false);
+    assert_eq!(laptop.web("GET", &panel, None)["state"], "off");
+
+    // The person starts it again before the agent's next call.
+    laptop.web("POST", &panel, Some(json!({"control": "start"})));
+    let began = std::time::Instant::now();
+    loop {
+        let view = laptop.web("GET", &panel, None);
+        if view["state"] == "running" {
+            break;
+        }
+        assert!(view["state"] == "starting", "{view}");
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "it starts");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    laptop.web("POST", &panel, Some(json!({"control": "stop"})));
 }

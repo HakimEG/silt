@@ -1513,15 +1513,37 @@ copilot: CopilotMemoryView | null, };
 
 export type ComputerView = { 
 /**
- * Whether it runs: it starts on the agent's first computer call.
+ * Whether the thread's workspace allows computer use.
  */
-running: boolean, 
+allowed: boolean, state: DesktopState, 
+/**
+ * Why it didn't start, when it [`DesktopState::Failed`].
+ */
+error: string | null, 
 /**
  * Whether the person has control, so the agent's input is refused.
  */
-taken_over: boolean, width: number, height: number, };
+taken_over: boolean, width: number, height: number, 
+/**
+ * The format the workspace's rules choose; none for the agent's own.
+ */
+profile: ComputerProfile | null, 
+/**
+ * What the desktop's programs reach.
+ */
+network: Network, 
+/**
+ * Whether its screenshots sync as other images do, not only kept here.
+ */
+sync_screenshots: boolean, };
 
-export type ComputerControl = "take_over" | "return_control" | "stop";
+export type ComputerControl = "start" | "take_over" | "return_control" | "stop";
+
+export type DesktopState = "off" | "starting" | "running" | "failed";
+
+export type ComputerInput = { "kind": "move", x: number, y: number, } | { "kind": "press", x: number, y: number, button: PointerButton, } | { "kind": "release", x: number, y: number, button: PointerButton, } | { "kind": "wheel", x: number, y: number, dx: number, dy: number, } | { "kind": "keys", keys: string, } | { "kind": "text", text: string, };
+
+export type PointerButton = "left" | "middle" | "right";
 
 export type MemoryStoreView = { agent: string, 
 /**

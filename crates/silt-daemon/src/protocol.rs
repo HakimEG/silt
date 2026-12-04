@@ -1013,10 +1013,16 @@ pub enum Request {
     ComputerFrame {
         thread: String,
     },
-    /// The person takes over the thread's desktop, hands it back, or stops it.
+    /// The person starts the thread's desktop, takes it over, hands it
+    /// back, or stops it.
     ComputerControl {
         thread: String,
         control: ComputerControl,
+    },
+    /// The person's mouse or keys on the thread's desktop, while they have it.
+    ComputerInput {
+        thread: String,
+        input: ComputerInput,
     },
     /// Calls a plugin's tool for the run; only inside [`Request::Scoped`].
     PluginCall {
@@ -1802,15 +1808,36 @@ pub struct MemoryProject {
 }
 
 /// A thread's virtual desktop (ADR 0161).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ComputerView {
-    /// Whether it runs: it starts on the agent's first computer call.
-    pub running: bool,
+    /// Whether the thread's workspace allows computer use.
+    pub allowed: bool,
+    pub state: DesktopState,
+    /// Why it didn't start, when it [`DesktopState::Failed`].
+    pub error: Option<String>,
     /// Whether the person has control, so the agent's input is refused.
     pub taken_over: bool,
     pub width: u32,
     pub height: u32,
+    /// The format the workspace's rules choose; none for the agent's own.
+    pub profile: Option<silt_workspace::ComputerProfile>,
+    /// What the desktop's programs reach.
+    pub network: silt_workspace::Network,
+    /// Whether its screenshots sync as other images do, not only kept here.
+    pub sync_screenshots: bool,
+}
+
+/// Where a thread's desktop is: it starts on the agent's first computer
+/// call, or when the person starts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum DesktopState {
+    Off,
+    Starting,
+    Running,
+    Failed,
 }
 
 /// What the person does with a thread's desktop.
@@ -1818,11 +1845,58 @@ pub struct ComputerView {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum ComputerControl {
+    /// Starts it before the agent's first call, or again after it failed.
+    Start,
     /// Takes control: the agent's input waits until it's handed back.
     TakeOver,
     ReturnControl,
     /// Stops the desktop and everything on it; the next call starts it again.
     Stop,
+}
+
+/// One of the person's inputs on the desktop, at a point of its screen's
+/// pixels as the frame shows them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum ComputerInput {
+    Move {
+        x: f64,
+        y: f64,
+    },
+    Press {
+        x: f64,
+        y: f64,
+        button: PointerButton,
+    },
+    Release {
+        x: f64,
+        y: f64,
+        button: PointerButton,
+    },
+    /// Wheel notches: positive `dy` down, positive `dx` right.
+    Wheel {
+        x: f64,
+        y: f64,
+        dx: i32,
+        dy: i32,
+    },
+    /// A `+`-joined combination, such as `ctrl+s` or `Enter`.
+    Keys {
+        keys: String,
+    },
+    Text {
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum PointerButton {
+    Left,
+    Middle,
+    Right,
 }
 
 /// What agents remember in one place: a project, or everywhere.
@@ -3525,6 +3599,9 @@ mod tests {
             MemoryView::decl(&config),
             ComputerView::decl(&config),
             ComputerControl::decl(&config),
+            DesktopState::decl(&config),
+            ComputerInput::decl(&config),
+            PointerButton::decl(&config),
             MemoryStoreView::decl(&config),
             MemoryEntryView::decl(&config),
             MemoryThread::decl(&config),

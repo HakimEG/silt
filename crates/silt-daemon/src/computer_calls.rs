@@ -28,9 +28,20 @@ pub fn launch_tool() -> Value {
     })
 }
 
-/// Each thread's desktop, by thread id.
+/// Each thread's desktop, by thread id: starting, failed, or running.
 #[derive(Clone, Default)]
-pub(crate) struct Desktops(Arc<tokio::sync::Mutex<HashMap<String, Arc<Driven>>>>);
+pub(crate) struct Desktops(Arc<tokio::sync::Mutex<HashMap<String, Slot>>>);
+
+/// One thread's desktop, set once its start ends, with why when it failed.
+type Slot = Arc<tokio::sync::OnceCell<Result<Arc<Driven>, String>>>;
+
+/// What starts a desktop, outside the core.
+struct Starting {
+    data_dir: std::path::PathBuf,
+    thread: String,
+    checkout: std::path::PathBuf,
+    reach: silt_workspace::Reach,
+}
 
 /// A desktop and the session each format's calls go through on it.
 pub(crate) struct Driven {
@@ -85,74 +96,179 @@ impl Core {
         if thread == silt_types::ThreadId(0) {
             return Err(CoreError::Invalid("this run has no thread to keep a desktop for; start the agent again".into()));
         }
-        let policy = self.workspace_policy(&workspace).unwrap_or_default();
+        let starting = self.starting(thread, &workspace)?;
+        let desktops = self.desktops.clone();
+        Ok(async move { desktops.get_or_start(starting).await.map_err(CoreError::Invalid) })
+    }
+
+    /// What starts `thread`'s desktop, when `workspace`'s rules allow one.
+    fn starting(&self, thread: silt_types::ThreadId, workspace: &str) -> Result<Starting, CoreError> {
+        let policy = self.workspace_policy(workspace).unwrap_or_default();
         if silt_workspace::ComputerRules::of(&policy).computer == silt_workspace::Computer::Off {
             return Err(CoreError::Invalid(format!("the {workspace} workspace's rules don't allow computer use")));
         }
         let checkout =
             self.checkout_of(thread).ok_or_else(|| CoreError::Invalid(format!("thread {thread} has no checkout here")))?;
-        let (desktops, data_dir) = (self.desktops.clone(), self.data_dir.clone());
-        let reach = silt_workspace::Reach::of(&policy);
-        let thread = thread.to_string();
-        Ok(async move {
-            let mut held = desktops.0.lock().await;
-            if let Some(driven) = held.get(&thread) {
-                return Ok(driven.clone());
-            }
-            let driven = Arc::new(start(&data_dir, &thread, &checkout, &reach).await?);
-            held.insert(thread, driven.clone());
-            Ok(driven)
+        Ok(Starting {
+            data_dir: self.data_dir.clone(),
+            thread: thread.to_string(),
+            checkout,
+            reach: silt_workspace::Reach::of(&policy),
         })
     }
-}
 
-impl Core {
     /// The Computer panel's requests: the desktop, its screen, and the
     /// person's control of it.
     pub(crate) fn computer_request(
         &self,
         request: crate::protocol::Request,
     ) -> Result<impl Future<Output = Result<Value, CoreError>> + Send + 'static, CoreError> {
-        use crate::protocol::{ComputerControl, ComputerView, Request};
-        let (thread, control) = match &request {
-            Request::Computer { thread } | Request::ComputerFrame { thread } => (thread, None),
-            Request::ComputerControl { thread, control } => (thread, Some(*control)),
+        use crate::protocol::{ComputerControl, Request};
+        let thread = match &request {
+            Request::Computer { thread }
+            | Request::ComputerFrame { thread }
+            | Request::ComputerControl { thread, .. }
+            | Request::ComputerInput { thread, .. } => thread,
             _ => return Err(CoreError::Invalid("not a desktop's request".into())),
         };
-        let thread = self.find_thread(thread)?.to_string();
-        let frame = matches!(request, Request::ComputerFrame { .. });
-        let desktops = self.desktops.clone();
+        let id = self.find_thread(thread)?;
+        let workspace = self
+            .threads
+            .get(&id)
+            .map(|record| self.family_workspace(record.family).id.to_string())
+            .ok_or_else(|| CoreError::Invalid(format!("no thread matches {thread}")))?;
+        let policy = self.workspace_policy(&workspace).unwrap_or_default();
+        let rules = silt_workspace::ComputerRules::of(&policy);
+        let start = match &request {
+            Request::ComputerControl { control: ComputerControl::Start, .. } => Some(self.starting(id, &workspace)?),
+            _ => None,
+        };
+        let shown = Shown {
+            allowed: rules.computer != silt_workspace::Computer::Off,
+            profile: rules.profile,
+            network: silt_workspace::Reach::of(&policy).network,
+            sync_screenshots: rules.sync_screenshots,
+        };
+        let (desktops, thread) = (self.desktops.clone(), id.to_string());
         Ok(async move {
-            let mut held = desktops.0.lock().await;
-            let driven = held.get(&thread).cloned();
-            let view = |view: ComputerView| serde_json::to_value(view).map_err(|error| CoreError::Invalid(error.to_string()));
-            match (driven, control) {
-                (None, Some(ComputerControl::Stop)) => Ok(json!("stopped")),
-                (None, Some(_)) => Err(CoreError::Invalid("the thread's desktop isn't running".into())),
-                (None, None) if frame => Err(CoreError::Invalid("the thread's desktop isn't running".into())),
-                (None, None) => view(ComputerView { running: false, taken_over: false, width: 0, height: 0 }),
-                (Some(driven), Some(ComputerControl::Stop)) => {
-                    held.remove(&thread);
-                    drop(held);
-                    stop(driven).await;
-                    Ok(json!("stopped"))
+            match request {
+                Request::Computer { .. } => desktops.view(&thread, shown).await,
+                Request::ComputerFrame { .. } => frame_of(desktops.running(&thread).await?).await,
+                Request::ComputerControl { control, .. } => desktops.control(&thread, control, start).await,
+                Request::ComputerInput { input, .. } => {
+                    let driven = desktops.running(&thread).await?;
+                    if !driven.taken_over.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Err(CoreError::Invalid("take over the desktop before using it".into()));
+                    }
+                    person_input(driven, input).await
                 }
-                (Some(driven), Some(control)) => {
-                    let taking = control == ComputerControl::TakeOver;
-                    driven.taken_over.store(taking, std::sync::atomic::Ordering::SeqCst);
-                    Ok(json!(if taking { "taken over" } else { "returned" }))
-                }
-                (Some(driven), None) if frame => {
-                    drop(held);
-                    frame_of(driven).await
-                }
-                (Some(driven), None) => {
-                    let (width, height) = size_of(&driven);
-                    let taken_over = driven.taken_over.load(std::sync::atomic::Ordering::SeqCst);
-                    view(ComputerView { running: true, taken_over, width, height })
-                }
+                _ => Err(CoreError::Invalid("not a desktop's request".into())),
             }
         })
+    }
+}
+
+/// What the panel shows of the workspace's rules, beside the desktop.
+struct Shown {
+    allowed: bool,
+    profile: Option<silt_workspace::ComputerProfile>,
+    network: silt_workspace::Network,
+    sync_screenshots: bool,
+}
+
+impl Desktops {
+    /// The thread's desktop, started when it has none or its last start
+    /// failed; calls during a start wait for it.
+    async fn get_or_start(&self, starting: Starting) -> Result<Arc<Driven>, String> {
+        let slot = {
+            let mut held = self.0.lock().await;
+            let slot = held.entry(starting.thread.clone()).or_default();
+            if matches!(slot.get(), Some(Err(_))) {
+                *slot = Slot::default();
+            }
+            slot.clone()
+        };
+        slot.get_or_init(|| async move {
+            start(&starting.data_dir, &starting.thread, &starting.checkout, &starting.reach)
+                .await
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .clone()
+    }
+
+    async fn running(&self, thread: &str) -> Result<Arc<Driven>, CoreError> {
+        match self.0.lock().await.get(thread).and_then(|slot| slot.get()) {
+            Some(Ok(driven)) => Ok(driven.clone()),
+            _ => Err(CoreError::Invalid("the thread's desktop isn't running".into())),
+        }
+    }
+
+    async fn view(&self, thread: &str, shown: Shown) -> Result<Value, CoreError> {
+        use crate::protocol::{ComputerView, DesktopState};
+        let slot = self.0.lock().await.get(thread).cloned();
+        let mut view = ComputerView {
+            allowed: shown.allowed,
+            state: DesktopState::Off,
+            error: None,
+            taken_over: false,
+            width: 0,
+            height: 0,
+            profile: shown.profile,
+            network: shown.network,
+            sync_screenshots: shown.sync_screenshots,
+        };
+        match slot.as_ref().map(|slot| slot.get()) {
+            None => {}
+            Some(None) => view.state = DesktopState::Starting,
+            Some(Some(Err(error))) => {
+                view.state = DesktopState::Failed;
+                view.error = Some(error.clone());
+            }
+            Some(Some(Ok(driven))) => {
+                view.state = DesktopState::Running;
+                (view.width, view.height) = size_of(driven);
+                view.taken_over = driven.taken_over.load(std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        serde_json::to_value(view).map_err(|error| CoreError::Invalid(error.to_string()))
+    }
+
+    async fn control(
+        &self,
+        thread: &str,
+        control: crate::protocol::ComputerControl,
+        start: Option<Starting>,
+    ) -> Result<Value, CoreError> {
+        use crate::protocol::ComputerControl;
+        match control {
+            ComputerControl::Start => {
+                let starting = start.ok_or_else(|| CoreError::Invalid("nothing to start".into()))?;
+                // It answers once the start began, so the panel shows it starting.
+                let desktops = self.clone();
+                tokio::spawn(async move {
+                    let _ = desktops.get_or_start(starting).await;
+                });
+                Ok(json!("starting"))
+            }
+            ComputerControl::Stop => {
+                let slot = self.0.lock().await.remove(thread);
+                // A call waiting on its start still holds it; its X server
+                // is killed once that drops it.
+                if let Some(Ok(Some(Ok(driven)))) = slot.map(|slot| Arc::try_unwrap(slot).map(tokio::sync::OnceCell::into_inner))
+                {
+                    stop(driven).await;
+                }
+                Ok(json!("stopped"))
+            }
+            ComputerControl::TakeOver | ComputerControl::ReturnControl => {
+                let driven = self.running(thread).await?;
+                let taking = control == ComputerControl::TakeOver;
+                driven.taken_over.store(taking, std::sync::atomic::Ordering::SeqCst);
+                Ok(json!(if taking { "taken over" } else { "returned" }))
+            }
+        }
     }
 }
 
@@ -188,6 +304,60 @@ async fn frame_of(driven: Arc<Driven>) -> Result<Value, CoreError> {
 
 #[cfg(not(target_os = "linux"))]
 async fn frame_of(_: Arc<Driven>) -> Result<Value, CoreError> {
+    Err(CoreError::Invalid("only Linux has a virtual desktop so far".into()))
+}
+
+/// The person's input as the desktop's own events, from the frame's
+/// pixels to its OS units.
+fn inputs_of(
+    input: crate::protocol::ComputerInput,
+    display: &silt_computer::Display,
+) -> Result<Vec<silt_computer::Input>, CoreError> {
+    use crate::protocol::{ComputerInput, PointerButton};
+    use silt_computer::{Button, Input};
+    let at = |x: f64, y: f64| {
+        let within = |value: f64, size: u32| value.clamp(0.0, f64::from(size.saturating_sub(1)));
+        let (x, y) = (within(x, display.physical.width), within(y, display.physical.height));
+        Input::MoveTo(silt_computer::OsPoint { x: display.origin.x + x / display.scale, y: display.origin.y + y / display.scale })
+    };
+    let button = |button: PointerButton| match button {
+        PointerButton::Left => Button::Left,
+        PointerButton::Middle => Button::Middle,
+        PointerButton::Right => Button::Right,
+    };
+    Ok(match input {
+        ComputerInput::Move { x, y } => vec![at(x, y)],
+        ComputerInput::Press { x, y, button: pressed } => vec![at(x, y), Input::Press(button(pressed))],
+        ComputerInput::Release { x, y, button: released } => vec![at(x, y), Input::Release(button(released))],
+        ComputerInput::Wheel { x, y, dx, dy } => {
+            vec![at(x, y), Input::Wheel { dx: dx.clamp(-20, 20), dy: dy.clamp(-20, 20) }]
+        }
+        ComputerInput::Keys { keys } => {
+            let combo = silt_computer::Combo::parse(&keys).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            let down = combo.0.iter().copied().map(Input::KeyDown);
+            down.chain(combo.0.iter().rev().copied().map(Input::KeyUp)).collect()
+        }
+        ComputerInput::Text { text } => vec![Input::Text(text)],
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn person_input(driven: Arc<Driven>, input: crate::protocol::ComputerInput) -> Result<Value, CoreError> {
+    tokio::task::spawn_blocking(move || {
+        let display = driven.desktop.display();
+        let mut display = display.lock().map_err(|_| CoreError::Invalid("the desktop's display broke".into()))?;
+        let mut computer = crate::computer::X11Computer(&mut display);
+        for event in inputs_of(input, &silt_computer::Computer::display(&computer))? {
+            silt_computer::Computer::inject(&mut computer, &event).map_err(CoreError::Invalid)?;
+        }
+        Ok(json!("sent"))
+    })
+    .await
+    .map_err(|error| CoreError::Invalid(error.to_string()))?
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn person_input(_: Arc<Driven>, _: crate::protocol::ComputerInput) -> Result<Value, CoreError> {
     Err(CoreError::Invalid("only Linux has a virtual desktop so far".into()))
 }
 
@@ -270,4 +440,38 @@ async fn call(driven: Arc<Driven>, profile: &str, tool: &str, arguments: Value) 
 #[cfg(not(target_os = "linux"))]
 async fn call(_: Arc<Driven>, _: &str, _: &str, _: Value) -> Result<Value, CoreError> {
     Err(CoreError::Invalid("only Linux has a virtual desktop so far".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{ComputerInput, PointerButton};
+    use silt_computer::{Button, Input, Key, OsPoint, Size};
+
+    fn display() -> silt_computer::Display {
+        silt_computer::Display { physical: Size { width: 2560, height: 1600 }, origin: OsPoint { x: 0.0, y: 0.0 }, scale: 2.0 }
+    }
+
+    #[test]
+    fn the_person_s_clicks_land_where_the_frame_shows_them() {
+        let pressed = inputs_of(ComputerInput::Press { x: 200.0, y: 100.0, button: PointerButton::Right }, &display());
+        assert_eq!(pressed.unwrap(), vec![Input::MoveTo(OsPoint { x: 100.0, y: 50.0 }), Input::Press(Button::Right)]);
+        let outside = inputs_of(ComputerInput::Move { x: -5.0, y: 9000.0 }, &display()).unwrap();
+        assert_eq!(outside, vec![Input::MoveTo(OsPoint { x: 0.0, y: 799.5 })], "kept on the screen");
+    }
+
+    #[test]
+    fn the_person_s_keys_press_together_and_let_go_in_reverse() {
+        let keys = inputs_of(ComputerInput::Keys { keys: "ctrl+s".into() }, &display()).unwrap();
+        assert_eq!(
+            keys,
+            vec![
+                Input::KeyDown(Key::Ctrl),
+                Input::KeyDown(Key::Char('s')),
+                Input::KeyUp(Key::Char('s')),
+                Input::KeyUp(Key::Ctrl)
+            ]
+        );
+        assert!(inputs_of(ComputerInput::Keys { keys: "hyper".into() }, &display()).is_err());
+    }
 }
