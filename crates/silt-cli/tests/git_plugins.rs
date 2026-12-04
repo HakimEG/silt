@@ -140,6 +140,8 @@ fn a_plugin_from_git_is_held_to_what_it_declared_and_updates_only_with_agreement
     let work = canonical(&work);
     laptop.silt(&["workspace", "new", "Work", "--local", "--folder", &work.to_string_lossy()]);
     assert!(laptop.silt(&["plugin", "enable", "test.probe", "--workspace", "work"]).status.success());
+    // Plugins are only for agents in Silt's sandbox.
+    assert!(laptop.silt(&["workspace", "policy", "Work", "--silt-sandbox", "on", "--network", "none"]).status.success());
     let ran = laptop.command(&["claude"], &[]).current_dir(&work).output().expect("silt runs");
     assert!(ran.status.success(), "{}", said(&ran));
     let config = fs::read_to_string(laptop.claude_dir.join("mcp-config.json")).expect("Claude got Silt's MCP server");
