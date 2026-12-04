@@ -311,7 +311,7 @@ test('Settings › Workspaces sets computer use, off until chosen (ADR 0161)', a
   })
   const computer = reach.getByRole('radiogroup', { name: 'Computer' })
   await expect(computer.getByRole('radio', { name: /^Off/ })).toBeChecked()
-  await expect(computer.getByRole('radio', { name: /This machine's desktop/ })).toBeDisabled()
+  await expect(computer.getByRole('radio', { name: /This machine's desktop/ })).toBeEnabled()
   await computer.getByRole('radio', { name: /A virtual desktop per thread/ }).check()
   await reach.getByLabel('Computer tools', { exact: true }).selectOption({ label: "Silt's" })
   await reach.getByLabel('Sync screenshots with the thread').check()
