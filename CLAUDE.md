@@ -25,6 +25,7 @@ Silt is an open-source (AGPL-3.0), self-hostable workspace for coding with agent
   - `silt-forge`: the forges' APIs as requests and answers, for the forge bridge and GitHub's plugin (ADR 0103);
   - `silt-access`: plugin calls classified, approvals bound to their request's hash, and data rules (ADR 0093);
   - `silt-plugin`: plugins' manifests, cards, effects, prepared calls and the rules that decide them (ADR 0104);
+  - `silt-computer`: computer use's actions, coordinate frame, the profiles that mirror each model family's tool through MCP, and the rules every call goes through; backends implement its `Computer` trait (ADR 0161);
   - `silt-wasm`: the browser's replica.
 - **Shell crates:**
   - `silt-store`: the SQLite log and blobs, with its own migrations;
