@@ -33,25 +33,21 @@ fn xvfb() -> Option<Xvfb> {
         eprintln!("skipped: no Xvfb");
         return None;
     }
-    // Tests run at once, so each takes a number of its own before looking
-    // for a free one.
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(200);
-    let number = std::iter::repeat_with(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
-        .take_while(|n| *n < 400)
-        .find(|n| !PathBuf::from(format!("/tmp/.X{n}-lock")).exists())
-        .expect("a free display");
-    let child = Command::new("Xvfb")
-        .args([format!(":{number}"), "-screen".into(), "0".into(), "640x400x24".into(), "-nolisten".into(), "tcp".into()])
-        .stdout(Stdio::null())
+    // Xvfb takes a free display itself and writes its number once it
+    // answers there: tests run as processes of their own, so a number picked
+    // here could be another test's server.
+    let mut child = Command::new("Xvfb")
+        .args(["-displayfd", "1", "-screen", "0", "640x400x24", "-nolisten", "tcp"])
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .expect("starts Xvfb");
+    let mut number = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().expect("its stdout")), &mut number)
+        .expect("its display");
+    let number = number.trim();
+    assert!(!number.is_empty(), "Xvfb started");
     let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
-    let started = Instant::now();
-    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
-        assert!(started.elapsed() < Duration::from_secs(10), "Xvfb answers");
-        std::thread::sleep(Duration::from_millis(20));
-    }
     Some(Xvfb { child, socket })
 }
 
