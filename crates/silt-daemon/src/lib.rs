@@ -12,6 +12,8 @@ pub mod chats;
 pub mod client;
 mod cloud;
 mod comments;
+#[cfg(target_os = "linux")]
+pub mod computer;
 mod connectors;
 mod control;
 mod copilot_memory;
