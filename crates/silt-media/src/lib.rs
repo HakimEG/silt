@@ -184,6 +184,11 @@ pub fn previews(path: &Path) -> Result<Previewed, MediaError> {
     previews_of(BufReader::new(std::fs::File::open(path)?), &PREVIEW_EDGES)
 }
 
+/// [`previews`] of an image held in memory, as a tool's output gives one.
+pub fn previews_in(bytes: &[u8]) -> Result<Previewed, MediaError> {
+    previews_of(std::io::Cursor::new(bytes), &PREVIEW_EDGES)
+}
+
 /// [`previews`] for one edge of the image `reader` gives, as a file page
 /// asks for its image's preview.
 pub fn preview(reader: impl std::io::Read + Seek, edge: u32) -> Result<Option<Preview>, MediaError> {
@@ -323,7 +328,7 @@ mod tests {
     fn a_middling_image_gets_one_and_a_small_one_none() {
         let made = previews_of(Cursor::new(png(1500, 400, false)), &PREVIEW_EDGES).expect("previews");
         assert_eq!(made.previews.iter().map(|preview| preview.edge).collect::<Vec<_>>(), [960]);
-        assert!(previews_of(Cursor::new(png(600, 400, false)), &PREVIEW_EDGES).expect("small").previews.is_empty());
+        assert!(previews_in(&png(600, 400, false)).expect("small").previews.is_empty());
     }
 
     #[test]

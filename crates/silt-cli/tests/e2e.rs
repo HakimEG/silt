@@ -1225,6 +1225,32 @@ fn a_shell_an_agent_speaking_v1_detached_is_a_task_that_names_the_turn_it_sets_o
     assert_eq!(wake["text"], "`sleep 1 && echo DETACHED` ended in the background, and the agent went on by itself.");
 }
 
+/// An image a tool returns, as a screenshot, comes after the call's result
+/// over v1 and v2 alike, kept as a blob the thread serves rather than as
+/// base64 in its history (ADR 0121).
+#[test]
+fn an_image_a_tool_returns_is_kept_as_a_blob_after_its_result() {
+    let env = Env::new();
+    let api = Api::open(&env);
+    for agent in ["v1", "v2"] {
+        let thread = start_fake_acp(&env, &api, agent, "add acp Screenshot");
+        settled_history(&api, &thread, "Done: add acp Screenshot");
+        let raw = history_entries(&api, &thread);
+        let result = raw
+            .iter()
+            .position(|entry| entry["kind"] == "tool_result" && entry["outcome"]["call"] == "shot-1")
+            .unwrap_or_else(|| panic!("{agent}: the screenshot's result in {raw:#?}"));
+        assert_eq!(raw[result]["text"], "Took a screenshot", "{agent}");
+        let image = &raw[result + 1]["image"];
+        assert_eq!(image["media_type"], "image/png", "{agent}: {:#}", raw[result + 1]);
+        assert_eq!(image["data"], "", "{agent}: kept as a blob, not inline");
+        assert_eq!((image["stored"]["width"].as_u64(), image["stored"]["height"].as_u64()), (Some(1), Some(1)), "{agent}");
+        let blob = image["stored"]["blob"].as_str().expect("its blob");
+        let (served, png) = api.call("GET", &format!("/api/threads/{thread}/blobs/{blob}"), None);
+        assert!(served && png.as_str().is_some_and(|png| png.contains("PNG")), "{agent}: {png}");
+    }
+}
+
 /// Once the person stops the agent, a command it left running doesn't get
 /// to set it going again before they prompt it.
 #[test]

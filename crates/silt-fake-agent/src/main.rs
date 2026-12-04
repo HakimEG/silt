@@ -17,6 +17,7 @@
 //! it once the turn is over, as Copilot does; `Forgotten` leaves a real process,
 //! `silt-fake-agent keep-running <cwd>`, in one it never reads. With `FAKE_ACP_CRASH` set it dies on a prompt; with
 //! `FAKE_ACP_HANG` it never answers at all, as an agent stuck starting.
+//! `Screenshot` runs a tool whose output is a 1×1 PNG.
 //! `Which model` makes it answer with its model, which `FAKE_ACP_SLOW_SETTINGS`
 //! makes it take only a while after it's asked for (see `settle`).
 //! `Long` runs a command a steer can be added to while it runs, with
@@ -509,6 +510,13 @@ async fn agent() -> Result<()> {
                         let read = ToolCallUpdateFields::new().status(ToolCallStatus::Completed).raw_output(serde_json::json!("fn acp() {}"));
                         notify(&worker, &session, SessionUpdate::ToolCallUpdate(ToolCallUpdate::new("read-2", read)))?;
                     }
+                    if prompt.contains("Screenshot") {
+                        let shot = ToolCall::new("shot-1", "Take a screenshot").kind(ToolKind::Other);
+                        notify(&worker, &session, SessionUpdate::ToolCall(shot))?;
+                        let content: Vec<agent_client_protocol::v1::schema::ToolCallContent> = serde_json::from_value(screenshot())?;
+                        let taken = ToolCallUpdateFields::new().status(ToolCallStatus::Completed).content(content);
+                        notify(&worker, &session, SessionUpdate::ToolCallUpdate(ToolCallUpdate::new("shot-1", taken)))?;
+                    }
                     if prompt.contains("Show me") || prompt.contains("Artifact") || prompt.contains("Guide") || prompt.contains("Read back") || prompt.contains("Read asset") || prompt.contains("Room say") || prompt.contains("Doc edit") || prompt.contains("Sheet set") || prompt.contains("Sheet grow") || newest(&prompt).contains("Folder ") || newest(&prompt).contains("Ask agent ") {
                         show(&worker, &session, &state, &cwd, &prompt).await?;
                     }
@@ -936,6 +944,16 @@ async fn run_asked(worker: &ConnectionTo<Client>, session: &SessionId, command: 
     notify(worker, session, SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(id, fields)))?;
     Ok(allowed)
 }
+
+/// The 1×1 PNG `Screenshot`'s tool returns, as ACP tool call content.
+pub(crate) fn screenshot() -> serde_json::Value {
+    serde_json::json!([
+        {"type": "content", "content": {"type": "text", "text": "Took a screenshot"}},
+        {"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": SCREENSHOT_PNG}}
+    ])
+}
+
+const SCREENSHOT_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 /// A prompt's last paragraph: what was asked, past a conversation primed
 /// before it.

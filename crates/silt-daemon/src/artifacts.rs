@@ -942,6 +942,7 @@ pub(crate) fn extension(media_type: &str) -> &'static str {
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         "image/png" => "png",
+        "image/gif" => "gif",
         _ => "bin",
     }
 }
@@ -1012,11 +1013,28 @@ impl Core {
     ) -> Result<(Option<u32>, Option<u32>, Vec<silt_proto::view::PreviewView>), CoreError> {
         let path = file.to_owned();
         let made = tokio::task::spawn_blocking(move || silt_media::previews(&path)).await.map_err(std::io::Error::other)?;
+        self.keep_previews(made, || silt_media::dimensions(file)).await
+    }
+
+    /// [`Self::previews_of`] an image held in memory.
+    pub(crate) async fn previews_in(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<(Option<u32>, Option<u32>, Vec<silt_proto::view::PreviewView>), CoreError> {
+        let made = tokio::task::spawn_blocking(move || silt_media::previews_in(&bytes)).await.map_err(std::io::Error::other)?;
+        self.keep_previews(made, || None).await
+    }
+
+    async fn keep_previews(
+        &self,
+        made: Result<silt_media::Previewed, silt_media::MediaError>,
+        dimensions: impl FnOnce() -> Option<(u32, u32)>,
+    ) -> Result<(Option<u32>, Option<u32>, Vec<silt_proto::view::PreviewView>), CoreError> {
         let made = match made {
             Ok(made) => made,
             Err(error) => {
                 tracing::warn!(%error, "an image got no previews");
-                let size = silt_media::dimensions(file);
+                let size = dimensions();
                 return Ok((size.map(|size| size.0), size.map(|size| size.1), Vec::new()));
             }
         };

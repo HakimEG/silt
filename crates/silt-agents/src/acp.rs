@@ -52,6 +52,14 @@ pub fn prompt(text: &str, by: &str, attached: &[String], media: &[silt_proto::vi
     record.to_string()
 }
 
+/// The images a record names, as entries.
+fn images_of(record: &Value) -> impl Iterator<Item = Entry> + '_ {
+    record["images"].as_array().into_iter().flatten().filter_map(|image| {
+        let silt_proto::view::ImageView { media_type, data, stored } = serde_json::from_value(image.clone()).ok()?;
+        Some(Entry::Image { media_type, data, stored })
+    })
+}
+
 /// How a prompt reads with the files attached to it named after its text.
 fn with_attached(text: String, record: &Value) -> String {
     let attached: Vec<&str> = record["attached"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -179,8 +187,14 @@ pub fn artifact(artifact: &silt_proto::view::ArtifactView) -> String {
     record.to_string()
 }
 
-pub fn tool_result(id: &str, status: &str, output: Option<&str>) -> String {
-    json!({"t": "tool_result", "id": id, "status": status, "output": output}).to_string()
+/// A call's end: its output, and the images its content carried, kept as
+/// blobs (ADR 0121).
+pub fn tool_result(id: &str, status: &str, output: Option<&str>, images: &[silt_proto::view::ImageView]) -> String {
+    let mut record = json!({"t": "tool_result", "id": id, "status": status, "output": output});
+    if !images.is_empty() {
+        record["images"] = json!(images);
+    }
+    record.to_string()
 }
 
 /// Auto's verdict on the call `call` (ADR 0132): see
@@ -281,11 +295,7 @@ pub fn read_line(line: &str) -> Read {
         "prompt" => {
             read.marks.push(Mark::PromptSubmitted);
             read.entries.push(Entry::user(with_attached(field("text"), &record)));
-            for image in record["images"].as_array().into_iter().flatten() {
-                if let Ok(silt_proto::view::ImageView { media_type, data, stored }) = serde_json::from_value(image.clone()) {
-                    read.entries.push(Entry::Image { media_type, data, stored });
-                }
-            }
+            read.entries.extend(images_of(&record));
         }
         "wake" => {
             read.marks.push(Mark::PromptSubmitted);
@@ -315,6 +325,7 @@ pub fn read_line(line: &str) -> Read {
             let (text, images) = output_parts(field("output"));
             read.entries.push(Entry::ToolResult { tool_use_id: field("id"), text, is_error: field("status") == "failed" });
             read.entries.extend(images);
+            read.entries.extend(images_of(&record));
         }
         "plan" => {
             let steps = record["entries"]
@@ -496,7 +507,7 @@ mod tests {
             prompt("add acp", "alice", &[], &[]),
             thought("planning", 1_767_323_045_250),
             tool_call("c1", "Edit src/main.rs", "edit", Some(&json!({"path": "src/main.rs"}))),
-            tool_result("c1", "completed", Some("edited")),
+            tool_result("c1", "completed", Some("edited"), &[]),
             message("Done"),
             usage("u1", 1600, 240),
             stop("end_turn"),
@@ -524,7 +535,7 @@ mod tests {
         assert!(
             matches!(&update.entries[..], [Entry::ToolCall { id, name, .. }] if id == "c1" && name == "`python3 -m unittest`")
         );
-        let text = |output: &str| match &read_line(&tool_result("c1", "completed", Some(output))).entries[..] {
+        let text = |output: &str| match &read_line(&tool_result("c1", "completed", Some(output), &[])).entries[..] {
             [Entry::ToolResult { text, .. }] => text.clone(),
             other => panic!("{other:?}"),
         };
@@ -611,12 +622,28 @@ mod tests {
     }
 
     #[test]
+    fn a_tools_images_kept_as_blobs_come_after_its_result() {
+        let stored = silt_proto::view::StoredMedia { blob: "ab".repeat(32), size: 2048, ..Default::default() };
+        let shot =
+            silt_proto::view::ImageView { media_type: "image/png".into(), data: String::new(), stored: Some(stored.clone()) };
+        let read = read_line(&tool_result("c1", "completed", Some("took it"), &[shot]));
+        assert_eq!(read.marks, [Mark::ToolFinished { tool_use_id: "c1".into() }]);
+        assert_eq!(
+            read.entries,
+            [
+                Entry::ToolResult { tool_use_id: "c1".into(), text: "took it".into(), is_error: false },
+                Entry::Image { media_type: "image/png".into(), data: String::new(), stored: Some(stored) }
+            ]
+        );
+    }
+
+    #[test]
     fn content_blocks_passed_on_as_text_read_as_words_and_pictures() {
         let screenshot = json!([
             {"type": "text", "text": "Took a screenshot"},
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9j/"}}
         ]);
-        let read = read_line(&tool_result("c1", "completed", Some(&screenshot.to_string())));
+        let read = read_line(&tool_result("c1", "completed", Some(&screenshot.to_string()), &[]));
         assert_eq!(
             read.entries,
             [
@@ -626,7 +653,7 @@ mod tests {
         );
         let other_json = r#"[{"type":"user","name":"alice"}]"#;
         assert!(
-            matches!(&read_line(&tool_result("c1", "completed", Some(other_json))).entries[..], [Entry::ToolResult { text, .. }] if text == other_json),
+            matches!(&read_line(&tool_result("c1", "completed", Some(other_json), &[])).entries[..], [Entry::ToolResult { text, .. }] if text == other_json),
             "other JSON is output as it is"
         );
     }

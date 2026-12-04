@@ -19,7 +19,8 @@ use agent_client_protocol::{Agent, Client, ConnectTo};
 use serde_json::Value;
 
 use crate::host::{
-    Changing, Command, Event, HostError, Located, Permission, Question, Shared, StopReason, TaskNews, Update, answered, label,
+    Changing, Command, Event, HostError, Located, Permission, Question, Shared, StopReason, TaskNews, ToolImage, Update,
+    answered, image_of, label,
 };
 use crate::modes::{commands_of, modes_of, settings_of, with_change};
 use crate::prompt::{Accepts, blocks};
@@ -406,6 +407,21 @@ fn tool_output(content: &[ToolCallContent]) -> Option<String> {
     (!text.is_empty()).then(|| text.join("\n"))
 }
 
+/// The images among a call's content, with ones whose base64 doesn't
+/// decode left out.
+fn tool_images(content: &[ToolCallContent]) -> Vec<ToolImage> {
+    content
+        .iter()
+        .filter_map(|item| match item {
+            ToolCallContent::Content(content) => match &content.content {
+                ContentBlock::Image(image) => image_of(&image.mime_type, &image.data),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 /// The event an update is, and the subagent it is tagged with, as Copilot
 /// tags its subagents' tool calls with `_meta["github.com/copilot"].agentId`.
 fn event_of(update: SessionUpdate) -> Option<(Option<String>, Event)> {
@@ -547,6 +563,7 @@ fn news(call: &str, task: &str, kind: &str, status: &str) -> Event {
         title: None,
         input: None,
         task: Some(Box::new(news)),
+        images: Vec::new(),
     })
 }
 
@@ -641,6 +658,7 @@ fn simplify_own(update: SessionUpdate) -> Option<Update> {
         },
         SessionUpdate::ToolCallUpdate(update) => Update::ToolUpdate {
             task: task_of(update.meta.as_ref()).map(Box::new),
+            images: update.fields.content.as_deref().map(tool_images).unwrap_or_default(),
             id: update.tool_call_id.to_string(),
             status: update.fields.status.as_ref().map(label),
             output: update.fields.content.as_deref().and_then(tool_output).or_else(|| {
@@ -669,6 +687,20 @@ mod tests {
 
     fn meta(value: Value) -> Option<Meta> {
         value.as_object().cloned()
+    }
+
+    #[test]
+    fn a_tools_image_comes_with_its_result() {
+        let update = json!({"sessionUpdate": "tool_call_update", "toolCallId": "shot", "status": "completed", "content": [
+            {"type": "content", "content": {"type": "text", "text": "took it"}},
+            {"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": "iVBORw0K"}},
+            {"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": "not base64!"}}
+        ]});
+        let Some(Update::ToolUpdate { output, images, .. }) = simplify(serde_json::from_value(update).expect("an update")) else {
+            panic!("a tool update");
+        };
+        assert_eq!(output.as_deref(), Some("took it"));
+        assert_eq!(images, [ToolImage { mime: "image/png".into(), data: b"\x89PNG\r\n".to_vec() }]);
     }
 
     /// As Copilot (1.0.105) lists its commands, once its session opens.
@@ -713,6 +745,7 @@ mod tests {
                 title: None,
                 input: None,
                 task: None,
+                images: Vec::new(),
             })
         };
         let news = |event: &Event| match event {

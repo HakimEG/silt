@@ -35,7 +35,7 @@ fn session_meta(memory: Option<&std::path::Path>, instructions: Option<&str>) ->
 
 pub use host::{
     AgentHandle, Command, Event, HostError, McpStart, Permission, Question, QuestionChoice, QuestionField, Start, StopReason,
-    TaskNews, Update, start,
+    TaskNews, ToolImage, Update, start,
 };
 pub use modes::{Choice, Modes, Setting, SlashCommand, built_in, plan_mode, presents_plans};
 pub use prompt::{Accepts, Attachment};

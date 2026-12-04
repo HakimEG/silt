@@ -4,6 +4,7 @@
 //! `src/main.rs`, append `FAKE_ACP_LINE` when allowed, answer and say it
 //! stopped. A prompt saying `Later` makes it go on by itself once it
 //! stopped, as Claude does when a background task ends, and stop again.
+//! `Screenshot` makes it run a tool whose output is an image, as v1 does.
 //! `Subagent` makes it run a subagent in a session of its own, as Claude's
 //! Agent tool does, and `Aside` one left running past the turn until its
 //! own session is cancelled, as a cancel of the parent's spares it, with a
@@ -307,6 +308,10 @@ pub async fn main() -> Result<()> {
                     }
                     let status = if allowed { "completed" } else { "failed" };
                     say(&worker, &session, json!({"sessionUpdate": "tool_call_update", "toolCallId": "edit-1", "status": status}))?;
+                    if prompt.contains("Screenshot") {
+                        say(&worker, &session, json!({"sessionUpdate": "tool_call_update", "toolCallId": "shot-1", "name": "screenshot", "rawInput": {}, "status": "pending", "title": "Take a screenshot", "kind": "other"}))?;
+                        say(&worker, &session, json!({"sessionUpdate": "tool_call_update", "toolCallId": "shot-1", "status": "completed", "content": crate::screenshot()}))?;
+                    }
                     if prompt.contains("Present") {
                         say(&worker, &session, json!({"sessionUpdate": "tool_call_update", "toolCallId": "plan-1", "name": "ExitPlanMode", "rawInput": {"plan": "1. Count the lines."}, "status": "pending", "title": "Ready to code?", "kind": "switch_mode"}))?;
                         let asked: v2::RequestPermissionRequest = parse(json!({
