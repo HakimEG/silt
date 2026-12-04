@@ -1,0 +1,175 @@
+[
+  {
+    "actions": [
+      {
+        "Key": {
+          "combo": [
+            "Ctrl",
+            {
+              "Char": "l"
+            }
+          ],
+          "repeat": 1
+        }
+      },
+      {
+        "Type": {
+          "text": "https://example.com"
+        }
+      },
+      {
+        "Key": {
+          "combo": [
+            "Enter"
+          ],
+          "repeat": 1
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Open the site.",
+      "url": "https://example.com"
+    },
+    "inputs": [
+      {
+        "KeyDown": "Ctrl"
+      },
+      {
+        "KeyDown": {
+          "Char": "l"
+        }
+      },
+      {
+        "KeyUp": {
+          "Char": "l"
+        }
+      },
+      {
+        "KeyUp": "Ctrl"
+      },
+      {
+        "Text": "https://example.com"
+      },
+      {
+        "KeyDown": "Enter"
+      },
+      {
+        "KeyUp": "Enter"
+      }
+    ],
+    "intent": "Open the site.",
+    "source": "aistudio.google.com computer use",
+    "tool": "navigate"
+  },
+  {
+    "actions": [
+      {
+        "Key": {
+          "combo": [
+            "Alt",
+            "Left"
+          ],
+          "repeat": 1
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Back."
+    },
+    "inputs": [
+      {
+        "KeyDown": "Alt"
+      },
+      {
+        "KeyDown": "Left"
+      },
+      {
+        "KeyUp": "Left"
+      },
+      {
+        "KeyUp": "Alt"
+      }
+    ],
+    "intent": "Back.",
+    "source": "aistudio.google.com computer use",
+    "tool": "go_back"
+  },
+  {
+    "actions": [
+      {
+        "Key": {
+          "combo": [
+            "Alt",
+            "Right"
+          ],
+          "repeat": 1
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Forward."
+    },
+    "inputs": [
+      {
+        "KeyDown": "Alt"
+      },
+      {
+        "KeyDown": "Right"
+      },
+      {
+        "KeyUp": "Right"
+      },
+      {
+        "KeyUp": "Alt"
+      }
+    ],
+    "intent": "Forward.",
+    "source": "aistudio.google.com computer use",
+    "tool": "go_forward"
+  }
+]

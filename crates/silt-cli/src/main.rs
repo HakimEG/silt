@@ -447,6 +447,10 @@ enum Command {
         /// them images and artifacts
         #[arg(long)]
         ui: bool,
+        /// Serve the computer tools instead, in this format: claude, openai,
+        /// gemini or agnostic
+        #[arg(long, value_name = "PROFILE")]
+        computer: Option<silt_computer::Profile>,
     },
     /// Serve the tools a page gave its question to the agent answering it
     #[command(hide = true)]
@@ -1268,7 +1272,8 @@ fn run() -> Result<(), Exn<CliError>> {
             DaemonCommand::Compact => commands::daemon_compact(),
             DaemonCommand::Evict => commands::daemon_evict(),
         },
-        Command::Mcp { thread, checkout, token, ui } => mcp::serve(&thread, checkout, token, ui),
+        Command::Mcp { thread, computer: Some(profile), token, .. } => mcp::serve_computer(&thread, profile, token),
+        Command::Mcp { thread, checkout, token, ui, computer: None } => mcp::serve(&thread, checkout, token, ui),
         Command::SampleTools { file } => mcp::serve_page_tools(&file),
         Command::SandboxRun { plan, in_network, command } => sandbox::run(&plan, in_network, &command),
         Command::SandboxInit { relay, command } => sandbox::init(&relay, &command),

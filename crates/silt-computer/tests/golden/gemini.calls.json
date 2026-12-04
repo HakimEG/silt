@@ -1,0 +1,702 @@
+[
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 576,
+            "y": 96
+          },
+          "button": "Left",
+          "count": 1,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Click the search box to type a query.",
+      "x": 450,
+      "y": 120
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 576.5,
+          "y": 96.5
+        }
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "intent": "Click the search box to type a query.",
+    "source": "aistudio.google.com computer use",
+    "tool": "click"
+  },
+  {
+    "actions": [
+      {
+        "Type": {
+          "text": "penguins"
+        }
+      },
+      {
+        "Key": {
+          "combo": [
+            "Enter"
+          ],
+          "repeat": 1
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Search for penguins.",
+      "press_enter": true,
+      "text": "penguins"
+    },
+    "inputs": [
+      {
+        "Text": "penguins"
+      },
+      {
+        "KeyDown": "Enter"
+      },
+      {
+        "KeyUp": "Enter"
+      }
+    ],
+    "intent": "Search for penguins.",
+    "source": "aistudio.google.com computer use",
+    "tool": "type"
+  },
+  {
+    "actions": [
+      {
+        "Scroll": {
+          "at": {
+            "x": 640,
+            "y": 400
+          },
+          "dx": 0,
+          "dy": 3,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "direction": "down",
+      "intent": "Read further.",
+      "x": 500,
+      "y": 500
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 640.5,
+          "y": 400.5
+        }
+      },
+      {
+        "Wheel": {
+          "dx": 0,
+          "dy": 3
+        }
+      }
+    ],
+    "intent": "Read further.",
+    "source": "aistudio.google.com computer use",
+    "tool": "scroll"
+  },
+  {
+    "actions": [
+      {
+        "Scroll": {
+          "at": {
+            "x": 640,
+            "y": 400
+          },
+          "dx": -8,
+          "dy": 0,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "direction": "left",
+      "intent": "See the left column.",
+      "magnitude_in_pixels": 800,
+      "x": 500,
+      "y": 500
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 640.5,
+          "y": 400.5
+        }
+      },
+      {
+        "Wheel": {
+          "dx": -8,
+          "dy": 0
+        }
+      }
+    ],
+    "intent": "See the left column.",
+    "source": "aistudio.google.com computer use",
+    "tool": "scroll"
+  },
+  {
+    "actions": [
+      {
+        "Drag": {
+          "button": "Left",
+          "modifiers": [],
+          "path": [
+            {
+              "x": 128,
+              "y": 80
+            },
+            {
+              "x": 1278,
+              "y": 799
+            }
+          ]
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "end_x": 999,
+      "end_y": 999,
+      "intent": "Move the file.",
+      "start_x": 100,
+      "start_y": 100
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 128.5,
+          "y": 80.5
+        }
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "MoveTo": {
+          "x": 1278.5,
+          "y": 799.5
+        }
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "intent": "Move the file.",
+    "source": "aistudio.google.com computer use",
+    "tool": "drag_and_drop"
+  },
+  {
+    "actions": [
+      {
+        "Wait": {
+          "For": {
+            "nanos": 0,
+            "secs": 1
+          }
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Let the page load."
+    },
+    "inputs": [],
+    "intent": "Let the page load.",
+    "source": "aistudio.google.com computer use",
+    "tool": "wait"
+  },
+  {
+    "actions": [
+      {
+        "Key": {
+          "combo": [
+            "Ctrl",
+            {
+              "Char": "c"
+            }
+          ],
+          "repeat": 1
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Copy.",
+      "keys": [
+        "Control",
+        "c"
+      ]
+    },
+    "inputs": [
+      {
+        "KeyDown": "Ctrl"
+      },
+      {
+        "KeyDown": {
+          "Char": "c"
+        }
+      },
+      {
+        "KeyUp": {
+          "Char": "c"
+        }
+      },
+      {
+        "KeyUp": "Ctrl"
+      }
+    ],
+    "intent": "Copy.",
+    "source": "aistudio.google.com computer use",
+    "tool": "hotkey"
+  },
+  {
+    "actions": [
+      {
+        "Key": {
+          "combo": [
+            "Enter"
+          ],
+          "repeat": 1
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Submit.",
+      "key": "Enter"
+    },
+    "inputs": [
+      {
+        "KeyDown": "Enter"
+      },
+      {
+        "KeyUp": "Enter"
+      }
+    ],
+    "intent": "Submit.",
+    "source": "aistudio.google.com computer use",
+    "tool": "press_key"
+  },
+  {
+    "actions": [
+      {
+        "KeyDown": {
+          "key": "Shift"
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Hold shift.",
+      "key": "Shift"
+    },
+    "inputs": [
+      {
+        "KeyDown": "Shift"
+      }
+    ],
+    "intent": "Hold shift.",
+    "source": "aistudio.google.com computer use",
+    "tool": "key_down"
+  },
+  {
+    "actions": [
+      {
+        "KeyUp": {
+          "key": "Shift"
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Release shift.",
+      "key": "Shift"
+    },
+    "inputs": [
+      {
+        "KeyUp": "Shift"
+      }
+    ],
+    "intent": "Release shift.",
+    "source": "aistudio.google.com computer use",
+    "tool": "key_up"
+  },
+  {
+    "actions": [
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Look again."
+    },
+    "inputs": [],
+    "intent": "Look again.",
+    "source": "aistudio.google.com computer use",
+    "tool": "take_screenshot"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 0,
+            "y": 0
+          },
+          "button": "Left",
+          "count": 3,
+          "modifiers": []
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Select the line.",
+      "x": 0,
+      "y": 0
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 0.5,
+          "y": 0.5
+        }
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "intent": "Select the line.",
+    "source": "aistudio.google.com computer use",
+    "tool": "triple_click"
+  },
+  {
+    "actions": [
+      {
+        "MouseDown": {
+          "at": {
+            "x": 12,
+            "y": 8
+          },
+          "button": "Left"
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "Start a selection.",
+      "x": 10,
+      "y": 10
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 12.5,
+          "y": 8.5
+        }
+      },
+      {
+        "Press": "Left"
+      }
+    ],
+    "intent": "Start a selection.",
+    "source": "aistudio.google.com computer use",
+    "tool": "mouse_down"
+  },
+  {
+    "actions": [
+      {
+        "MouseUp": {
+          "at": {
+            "x": 25,
+            "y": 8
+          },
+          "button": "Left"
+        }
+      },
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "{}",
+          "type": "text"
+        },
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "intent": "End it.",
+      "x": 20,
+      "y": 10
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 25.5,
+          "y": 8.5
+        }
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "intent": "End it.",
+    "source": "aistudio.google.com computer use",
+    "tool": "mouse_up"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "{\"error\":\"no tool is named \\\"navigate\\\"\"}",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "intent": "Desktops have no address bar.",
+      "url": "https://example.com"
+    },
+    "source": "silt",
+    "tool": "navigate"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "{\"error\":\"x: coordinate [-4, 10] is off the 0-999 grid\"}",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "intent": "Off the grid.",
+      "x": -4,
+      "y": 10
+    },
+    "source": "silt",
+    "tool": "click"
+  }
+]

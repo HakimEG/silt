@@ -47,6 +47,79 @@ pub fn serve(thread: &str, checkout: Option<PathBuf>, token: Option<String>, sho
     silt_mcp::serve(io::stdin().lock(), io::stdout().lock(), &mut tools).or_raise(|| CliError("the MCP connection failed".into()))
 }
 
+/// How long one computer call may take: its waits and a settling screen.
+const COMPUTER_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(2);
+
+const COMPUTER_INSTRUCTIONS: &str = "These tools see and drive a desktop of this thread's own: a virtual Linux \
+screen in a sandbox, not the person's. Look before you act: take a screenshot, or read the accessibility tree with \
+the ax tool, and look again after anything changes the screen. An action on a screen that changed since you last \
+looked is refused until you look again.";
+
+/// `silt mcp --computer`: the computer tools in `profile`'s format, run by
+/// the daemon on the thread's desktop (ADR 0161).
+struct ComputerTools {
+    profile: silt_computer::Profile,
+    token: String,
+    listed: Value,
+}
+
+pub fn serve_computer(thread: &str, profile: silt_computer::Profile, token: Option<String>) -> Result<(), Exn<CliError>> {
+    let token = token.or_else(|| env::var("SILT_RUN_TOKEN").ok()).filter(|token| !token.is_empty());
+    let token = token.ok_or_else(|| CliError(format!("the computer tools of thread {thread} need its run's token")))?;
+    let listed = serde_json::to_value(profile.tools(silt_computer::Target::Desktop))
+        .or_raise(|| CliError("cannot list the computer tools".into()))?;
+    let mut tools = ComputerTools { profile, token, listed };
+    silt_mcp::serve(io::stdin().lock(), io::stdout().lock(), &mut tools).or_raise(|| CliError("the MCP connection failed".into()))
+}
+
+impl silt_mcp::Backend for ComputerTools {
+    fn call(&mut self, tool: &str, arguments: &Value) -> Result<silt_mcp::Answer, String> {
+        let asking =
+            Request::ComputerCall { profile: self.profile.to_string(), tool: tool.to_owned(), arguments: arguments.clone() };
+        let result: Value =
+            ask_daemon_within(&Request::Scoped { token: self.token.clone(), asking: Box::new(asking) }, COMPUTER_TIMEOUT)?;
+        computer_answer(&result)
+    }
+
+    fn listed(&self) -> Option<Value> {
+        Some(self.listed.clone())
+    }
+
+    fn own_server(&self) -> Option<(&'static str, String)> {
+        Some((silt_agents::COMPUTER_SERVER, COMPUTER_INSTRUCTIONS.to_owned()))
+    }
+}
+
+/// An MCP `tools/call` result from the daemon as an answer, or the error
+/// it reports.
+fn computer_answer(result: &Value) -> Result<silt_mcp::Answer, String> {
+    use base64::Engine as _;
+    let mut answer = silt_mcp::Answer::default();
+    let mut said = Vec::new();
+    for block in result["content"].as_array().into_iter().flatten() {
+        match block["type"].as_str() {
+            Some("text") => {
+                let text = block["text"].as_str().unwrap_or_default();
+                said.push(text.to_owned());
+                answer = answer.and_text(text);
+            }
+            Some("image") => {
+                let kind = match block["mimeType"].as_str() {
+                    Some("image/png") => silt_mcp::ImageKind::Png,
+                    Some("image/jpeg") => silt_mcp::ImageKind::Jpeg,
+                    Some("image/webp") => silt_mcp::ImageKind::Webp,
+                    other => return Err(format!("the desktop answered with an image Silt doesn't send on: {other:?}")),
+                };
+                let data = block["data"].as_str().unwrap_or_default();
+                let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|error| error.to_string())?;
+                answer = answer.and_image(kind, bytes);
+            }
+            other => return Err(format!("the desktop answered with a block Silt doesn't know: {other:?}")),
+        }
+    }
+    if result["isError"].as_bool().unwrap_or_default() { Err(said.join("\n")) } else { Ok(answer) }
+}
+
 fn ask_daemon<T: DeserializeOwned>(request: &Request) -> Result<T, String> {
     ask_daemon_within(request, REQUEST_TIMEOUT)
 }
@@ -332,7 +405,14 @@ impl silt_mcp::Backend for DaemonTools {
         listed
     }
 
-    fn call(&mut self, tool: &str, arguments: &Value) -> Result<String, String> {
+    fn call(&mut self, tool: &str, arguments: &Value) -> Result<silt_mcp::Answer, String> {
+        self.text_call(tool, arguments).map(silt_mcp::Answer::from)
+    }
+}
+
+impl DaemonTools {
+    /// Silt's own tools and the plugins', which all answer in text.
+    fn text_call(&mut self, tool: &str, arguments: &Value) -> Result<String, String> {
         if tool == PLUGIN_WAIT {
             let approval = arguments.get("approval").and_then(Value::as_u64).ok_or("give `approval`, a number")?;
             return self.plugin(Request::PluginWait { approval });
@@ -1266,11 +1346,11 @@ struct PageTools {
 }
 
 impl silt_mcp::Backend for PageTools {
-    fn call(&mut self, tool: &str, arguments: &Value) -> Result<String, String> {
+    fn call(&mut self, tool: &str, arguments: &Value) -> Result<silt_mcp::Answer, String> {
         let request = Request::SampleToolCall { ask: self.ask.clone(), name: tool.to_owned(), input: arguments.clone() };
         match client::send(&paths::socket_path(), &request, Some(PAGE_TOOL_TIMEOUT)) {
-            Ok(Response::Ok { data: Value::String(text) }) => Ok(text),
-            Ok(Response::Ok { data }) => Ok(data.to_string()),
+            Ok(Response::Ok { data: Value::String(text) }) => Ok(text.into()),
+            Ok(Response::Ok { data }) => Ok(data.to_string().into()),
             Ok(Response::Error { message }) => Err(message),
             Err(error) => Err(format!("the Silt daemon is not answering: {error}")),
         }

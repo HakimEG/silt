@@ -48,11 +48,10 @@ impl ConnectTo<Agent> for V2 {
         let questioned = events.clone();
         let held = asking.clone();
         let mcp_servers: Vec<McpServer> = start
-            .mcp
-            .iter()
-            .map(|mcp| {
+            .servers()
+            .map(|(name, mcp)| {
                 let env = mcp.env.iter().map(|(name, value)| EnvVariable::new(name, value)).collect();
-                McpServer::Stdio(McpServerStdio::new("silt", mcp.command.clone()).args(mcp.args.clone()).env(env))
+                McpServer::Stdio(McpServerStdio::new(name, mcp.command.clone()).args(mcp.args.clone()).env(env))
             })
             .collect();
 

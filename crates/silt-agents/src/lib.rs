@@ -182,6 +182,12 @@ pub struct McpServer {
     pub args: Vec<String>,
 }
 
+/// The name agents see Silt's tools under: `mcp__silt__…`.
+pub const SILT_SERVER: &str = "silt";
+/// The name agents see the computer tools under, so they read as the
+/// family's own: `mcp__computer__left_click` (ADR 0161).
+pub const COMPUTER_SERVER: &str = "computer";
+
 /// Everything Silt adds to an agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
@@ -189,6 +195,8 @@ pub struct LaunchPlan {
     /// Where the agent runs.
     pub cwd: PathBuf,
     pub mcp: McpServer,
+    /// The computer tools' server, when the workspace allows computer use.
+    pub computer: Option<McpServer>,
     /// Shell command that forwards hook events: `<command> <Event>`.
     pub hook_command: String,
     /// The `silt` that command runs, for agents that can start a program
@@ -249,6 +257,13 @@ pub fn run_computer(
             silt_workspace::ComputerRules { builtin: false, ..*rules }.for_run(&key, model, sandboxed)
         }
         run => run,
+    }
+}
+
+impl LaunchPlan {
+    /// The MCP servers to write into the agent's configuration, by name.
+    pub fn servers(&self) -> impl Iterator<Item = (&'static str, &McpServer)> {
+        std::iter::once((SILT_SERVER, &self.mcp)).chain(self.computer.iter().map(|server| (COMPUTER_SERVER, server)))
     }
 }
 
@@ -897,6 +912,7 @@ mod tests {
             start: Start::New { id: None },
             cwd: scratch.to_owned(),
             mcp: McpServer { command: "silt".into(), args: vec!["mcp".into()] },
+            computer: None,
             hook_command: "silt hook".into(),
             hook_program: "silt".into(),
             instructions: None,
@@ -944,6 +960,58 @@ mod tests {
         assert_eq!(run_computer(&rules, codex, &[], None, false, "macos"), silt(ComputerProfile::OpenAi), "none in its CLI");
         let builtin_only = ComputerRules::of(&Policy { computer_builtin: true, ..Policy::default() });
         assert_eq!(run_computer(&builtin_only, codex, &[], None, false, "macos"), RunComputer::Off);
+    }
+
+    /// Every agent gets the computer tools beside Silt's, as their own
+    /// server, so they read as `mcp__computer__…` (ADR 0161).
+    #[test]
+    fn every_agent_gets_the_computer_server_beside_silt_s() {
+        fn texts(dir: &Path, into: &mut String) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    texts(&path, into);
+                } else if let Ok(text) = std::fs::read_to_string(&path) {
+                    into.push_str(&text);
+                }
+            }
+        }
+        for agent in AGENTS {
+            let scratch = tempfile::tempdir().expect("temp dir");
+            let plan = |computer: Option<McpServer>| LaunchPlan {
+                start: Start::New { id: None },
+                cwd: scratch.path().to_owned(),
+                mcp: McpServer { command: "silt".into(), args: vec!["mcp".into()] },
+                computer,
+                hook_command: "silt hook".into(),
+                hook_program: "silt".into(),
+                instructions: None,
+                scratch: scratch.path().to_owned(),
+                skills: Vec::new(),
+                args: Vec::new(),
+                locks: Locks::default(),
+                env: Vec::new(),
+                memory: None,
+                own_computer: false,
+            };
+            let seen = |plan: &LaunchPlan| {
+                let launch = agent.launch(plan).expect("launches");
+                let mut seen: String = launch
+                    .args
+                    .iter()
+                    .chain(launch.envs.iter().map(|(_, value)| value))
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                texts(scratch.path(), &mut seen);
+                seen
+            };
+            let without = seen(&plan(None));
+            assert!(without.contains("mcp") && !without.contains("--computer"), "{}: {without}", agent.id());
+            let with = seen(&plan(Some(McpServer { command: "silt".into(), args: vec!["mcp".into(), "--computer".into()] })));
+            assert!(with.contains("\"computer\"") || with.contains("mcp_servers.computer."), "{}: {with}", agent.id());
+            assert!(with.contains("--computer"), "{}: {with}", agent.id());
+        }
     }
 
     fn backups(dir: &Path) -> usize {

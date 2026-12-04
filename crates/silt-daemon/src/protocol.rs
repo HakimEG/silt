@@ -997,6 +997,14 @@ pub enum Request {
     /// The tools of the plugins on in the run's workspace (ADR 0093); only
     /// inside [`Request::Scoped`].
     PluginTools,
+    /// Runs a computer tool's call on the run's desktop, in `profile`'s
+    /// format, answering with an MCP `tools/call` result (ADR 0161); only
+    /// inside [`Request::Scoped`].
+    ComputerCall {
+        profile: String,
+        tool: String,
+        arguments: serde_json::Value,
+    },
     /// Calls a plugin's tool for the run; only inside [`Request::Scoped`].
     PluginCall {
         tool: String,

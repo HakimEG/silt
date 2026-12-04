@@ -826,7 +826,10 @@ impl Core {
         let project = self.threads.get(&thread).map(|record| record.repo.clone());
         let token = self.mint_run_token(thread, &workspace.id, project.as_deref()).await?;
         let run_token = token.clone();
-        let started_as = RunStart { agent: &info.id, token: &token, workspace: &workspace, local_model: local_model.as_ref() };
+        let computer =
+            crate::workspaces::computer_profile(self.workspace_policy(workspace.id.as_str()).as_ref(), &info.id, reach.is_some());
+        let started_as =
+            RunStart { agent: &info.id, token: &token, workspace: &workspace, local_model: local_model.as_ref(), computer };
         let start = self.agent_start(thread, &checkout, load.as_ref().map(|(_, native)| native.clone()), started_as).await?;
         let presents_plans =
             silt_acp::presents_plans(&info.id) || read_seen(&self.data_dir).get(&info.id).is_some_and(|seen| seen.presents_plans);
@@ -957,6 +960,11 @@ impl Core {
                     "--token".into(),
                     run.token.to_owned(),
                 ],
+                env: mcp_env(&self.data_dir),
+            }),
+            computer: run.computer.map(|profile| silt_acp::McpStart {
+                command: silt_exe(),
+                args: crate::workspaces::computer_args(&thread.to_string(), profile, run.token),
                 env: mcp_env(&self.data_dir),
             }),
             load,
@@ -1454,8 +1462,10 @@ impl Core {
         let title = run.tool_said.get(&permission.tool_call_id).map_or(permission.title.as_str(), |(title, _)| title.as_str());
         let silt = crate::presets::silt_tool(title).or_else(|| crate::presets::silt_tool(&permission.title));
         let asks = silt == Some("silt_ask");
+        let computer = crate::presets::computer_tool(title).or_else(|| crate::presets::computer_tool(&permission.title));
         let kind = silt
             .and_then(crate::presets::silt_tool_kind)
+            .or_else(|| computer.map(crate::presets::computer_tool_kind))
             .map(str::to_owned)
             .or_else(|| permission.tool_kind.clone())
             .or_else(|| run.tool_kinds.get(&permission.tool_call_id).cloned());
@@ -3011,6 +3021,7 @@ async fn ask_agent(info: &AgentInfo, data_dir: &Path, mut ending: tokio::sync::w
         env: registry::agent_environment(&info.id, data_dir).into_iter().chain(env).collect(),
         cwd,
         mcp: None,
+        computer: None,
         load: None,
         sign_in_first: None,
         memory: None,
@@ -3289,6 +3300,8 @@ struct RunStart<'a> {
     token: &'a str,
     workspace: &'a silt_workspace::Workspace,
     local_model: Option<&'a silt_llm::Installed>,
+    /// The computer tools' format, when its rules give it them (ADR 0161).
+    computer: Option<silt_workspace::ComputerProfile>,
 }
 
 /// Silt's sandbox for an ACP agent's run (ADR 0093).

@@ -1,0 +1,923 @@
+[
+  {
+    "actions": [
+      "Screenshot"
+    ],
+    "answer": {
+      "content": [
+        {
+          "data": "<png 1280x800>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {},
+    "inputs": [],
+    "source": "platform.claude.com computer use tool",
+    "tool": "screenshot"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 640,
+            "y": 60
+          },
+          "button": "Left",
+          "count": 1,
+          "modifiers": []
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "coordinate": [
+        640,
+        60
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 640.5,
+          "y": 60.5
+        }
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "source": "platform.claude.com computer use tool",
+    "tool": "left_click"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 500,
+            "y": 300
+          },
+          "button": "Left",
+          "count": 1,
+          "modifiers": [
+            "Shift"
+          ]
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "coordinate": [
+        500,
+        300
+      ],
+      "text": "shift"
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 500.5,
+          "y": 300.5
+        }
+      },
+      {
+        "KeyDown": "Shift"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "KeyUp": "Shift"
+      }
+    ],
+    "source": "platform.claude.com computer use tool",
+    "tool": "left_click"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": null,
+          "button": "Left",
+          "count": 1,
+          "modifiers": []
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {},
+    "inputs": [
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "source": "platform.claude.com computer use tool",
+    "tool": "left_click"
+  },
+  {
+    "actions": [
+      {
+        "Drag": {
+          "button": "Left",
+          "modifiers": [],
+          "path": [
+            {
+              "x": 200,
+              "y": 300
+            },
+            {
+              "x": 600,
+              "y": 300
+            }
+          ]
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "coordinate": [
+        600,
+        300
+      ],
+      "start_coordinate": [
+        200,
+        300
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 200.5,
+          "y": 300.5
+        }
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "MoveTo": {
+          "x": 600.5,
+          "y": 300.5
+        }
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "source": "platform.claude.com computer use tool",
+    "tool": "left_click_drag"
+  },
+  {
+    "actions": [
+      {
+        "Scroll": {
+          "at": {
+            "x": 500,
+            "y": 400
+          },
+          "dx": 0,
+          "dy": 3,
+          "modifiers": []
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "coordinate": [
+        500,
+        400
+      ],
+      "scroll_amount": 3,
+      "scroll_direction": "down"
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 500.5,
+          "y": 400.5
+        }
+      },
+      {
+        "Wheel": {
+          "dx": 0,
+          "dy": 3
+        }
+      }
+    ],
+    "source": "platform.claude.com computer use tool",
+    "tool": "scroll"
+  },
+  {
+    "actions": [
+      {
+        "Key": {
+          "combo": [
+            "Tab"
+          ],
+          "repeat": 4
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "repeat": 4,
+      "text": "Tab"
+    },
+    "inputs": [
+      {
+        "KeyDown": "Tab"
+      },
+      {
+        "KeyUp": "Tab"
+      },
+      {
+        "KeyDown": "Tab"
+      },
+      {
+        "KeyUp": "Tab"
+      },
+      {
+        "KeyDown": "Tab"
+      },
+      {
+        "KeyUp": "Tab"
+      },
+      {
+        "KeyDown": "Tab"
+      },
+      {
+        "KeyUp": "Tab"
+      }
+    ],
+    "source": "platform.claude.com computer use tool",
+    "tool": "key"
+  },
+  {
+    "actions": [
+      {
+        "Key": {
+          "combo": [
+            "Ctrl",
+            {
+              "Char": "s"
+            }
+          ],
+          "repeat": 1
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "text": "ctrl+s"
+    },
+    "inputs": [
+      {
+        "KeyDown": "Ctrl"
+      },
+      {
+        "KeyDown": {
+          "Char": "s"
+        }
+      },
+      {
+        "KeyUp": {
+          "Char": "s"
+        }
+      },
+      {
+        "KeyUp": "Ctrl"
+      }
+    ],
+    "source": "platform.claude.com computer use tool",
+    "tool": "key"
+  },
+  {
+    "actions": [
+      {
+        "Zoom": {
+          "region": {
+            "height": 150,
+            "width": 300,
+            "x": 100,
+            "y": 200
+          }
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "data": "<png 300x150>",
+          "mimeType": "image/png",
+          "type": "image"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "region": [
+        100,
+        200,
+        400,
+        350
+      ]
+    },
+    "inputs": [],
+    "source": "platform.claude.com computer use tool",
+    "tool": "zoom"
+  },
+  {
+    "actions": [
+      "CursorPosition"
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "X=0, Y=0",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {},
+    "inputs": [],
+    "source": "platform.claude.com computer use tool",
+    "tool": "cursor_position"
+  },
+  {
+    "actions": [
+      {
+        "Type": {
+          "text": "pictures of cats"
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "text": "pictures of cats"
+    },
+    "inputs": [
+      {
+        "Text": "pictures of cats"
+      }
+    ],
+    "source": "platform.claude.com computer use tool",
+    "tool": "type"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 10,
+            "y": 20
+          },
+          "button": "Right",
+          "count": 1,
+          "modifiers": []
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "coordinate": [
+        10,
+        20
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 10.5,
+          "y": 20.5
+        }
+      },
+      {
+        "Press": "Right"
+      },
+      {
+        "Release": "Right"
+      }
+    ],
+    "source": "silt",
+    "tool": "right_click"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 10,
+            "y": 20
+          },
+          "button": "Middle",
+          "count": 1,
+          "modifiers": []
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "coordinate": [
+        10,
+        20
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 10.5,
+          "y": 20.5
+        }
+      },
+      {
+        "Press": "Middle"
+      },
+      {
+        "Release": "Middle"
+      }
+    ],
+    "source": "silt",
+    "tool": "middle_click"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 10,
+            "y": 20
+          },
+          "button": "Left",
+          "count": 2,
+          "modifiers": []
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "coordinate": [
+        10,
+        20
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 10.5,
+          "y": 20.5
+        }
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      }
+    ],
+    "source": "silt",
+    "tool": "double_click"
+  },
+  {
+    "actions": [
+      {
+        "Click": {
+          "at": {
+            "x": 10,
+            "y": 20
+          },
+          "button": "Left",
+          "count": 3,
+          "modifiers": [
+            "Ctrl",
+            "Shift"
+          ]
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "coordinate": [
+        10,
+        20
+      ],
+      "text": "ctrl+shift"
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 10.5,
+          "y": 20.5
+        }
+      },
+      {
+        "KeyDown": "Ctrl"
+      },
+      {
+        "KeyDown": "Shift"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "Press": "Left"
+      },
+      {
+        "Release": "Left"
+      },
+      {
+        "KeyUp": "Shift"
+      },
+      {
+        "KeyUp": "Ctrl"
+      }
+    ],
+    "source": "silt",
+    "tool": "triple_click"
+  },
+  {
+    "actions": [
+      {
+        "Move": {
+          "modifiers": [],
+          "to": {
+            "x": 10,
+            "y": 20
+          }
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "coordinate": [
+        10,
+        20
+      ]
+    },
+    "inputs": [
+      {
+        "MoveTo": {
+          "x": 10.5,
+          "y": 20.5
+        }
+      }
+    ],
+    "source": "silt",
+    "tool": "mouse_move"
+  },
+  {
+    "actions": [
+      {
+        "MouseDown": {
+          "at": null,
+          "button": "Left"
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {},
+    "inputs": [
+      {
+        "Press": "Left"
+      }
+    ],
+    "source": "silt",
+    "tool": "left_mouse_down"
+  },
+  {
+    "actions": [
+      {
+        "MouseUp": {
+          "at": null,
+          "button": "Left"
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {},
+    "inputs": [
+      {
+        "Release": "Left"
+      }
+    ],
+    "source": "silt",
+    "tool": "left_mouse_up"
+  },
+  {
+    "actions": [
+      {
+        "HoldKey": {
+          "combo": [
+            "Shift"
+          ],
+          "duration": {
+            "nanos": 500000000,
+            "secs": 1
+          }
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "duration": 1.5,
+      "text": "shift"
+    },
+    "inputs": [
+      {
+        "KeyDown": "Shift"
+      },
+      {
+        "KeyUp": "Shift"
+      }
+    ],
+    "source": "silt",
+    "tool": "hold_key"
+  },
+  {
+    "actions": [
+      {
+        "Wait": {
+          "For": {
+            "nanos": 0,
+            "secs": 2
+          }
+        }
+      }
+    ],
+    "answer": {
+      "content": [
+        {
+          "text": "OK",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    },
+    "arguments": {
+      "duration": 2
+    },
+    "inputs": [],
+    "source": "silt",
+    "tool": "wait"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: coordinate: coordinate [1280, 10] is outside the 1280x800 screenshot",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "coordinate": [
+        1280,
+        10
+      ]
+    },
+    "source": "silt",
+    "tool": "left_click"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: text: \"a\" names keys other than modifiers",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "coordinate": [
+        10,
+        10
+      ],
+      "text": "a"
+    },
+    "source": "silt",
+    "tool": "left_click"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: text: no key is named \"banana\"",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "text": "ctrl+banana"
+    },
+    "source": "silt",
+    "tool": "key"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: scroll_direction: \"sideways\" isn't up, down, left or right",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "scroll_amount": 3,
+      "scroll_direction": "sideways"
+    },
+    "source": "silt",
+    "tool": "scroll"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: duration: must be from 0 to 300 seconds",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "duration": 301
+    },
+    "source": "silt",
+    "tool": "wait"
+  },
+  {
+    "answer": {
+      "content": [
+        {
+          "text": "Error: no tool is named \"computer\"",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    },
+    "arguments": {
+      "action": "screenshot"
+    },
+    "source": "silt",
+    "tool": "computer"
+  }
+]

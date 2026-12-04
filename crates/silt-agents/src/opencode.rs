@@ -483,9 +483,15 @@ impl Agent for OpenCode {
             }
             Start::New { .. } => {}
         }
-        let mut command = vec![plan.mcp.command.to_string_lossy().into_owned()];
-        command.extend(plan.mcp.args.iter().cloned());
-        let mut config = json!({"mcp": {"silt": {"type": "local", "command": command, "enabled": true}}});
+        let servers: serde_json::Map<String, Value> = plan
+            .servers()
+            .map(|(name, server)| {
+                let command: Vec<String> =
+                    std::iter::once(server.command.to_string_lossy().into_owned()).chain(server.args.iter().cloned()).collect();
+                (name.to_owned(), json!({"type": "local", "command": command, "enabled": true}))
+            })
+            .collect();
+        let mut config = json!({ "mcp": servers });
         if let Some(instructions) = &plan.instructions {
             fs::create_dir_all(&plan.scratch)?;
             let file = plan.scratch.join("opencode-instructions.md");

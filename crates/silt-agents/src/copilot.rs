@@ -506,7 +506,15 @@ impl Agent for Copilot {
                 prompt = Some(text.clone());
             }
         }
-        let mcp = json!({"mcpServers": {"silt": {"type": "local", "command": plan.mcp.command.to_string_lossy(), "args": plan.mcp.args, "tools": ["*"]}}});
+        let servers: serde_json::Map<String, Value> = plan
+            .servers()
+            .map(|(name, server)| {
+                let server =
+                    json!({"type": "local", "command": server.command.to_string_lossy(), "args": server.args, "tools": ["*"]});
+                (name.to_owned(), server)
+            })
+            .collect();
+        let mcp = json!({ "mcpServers": servers });
         launch.arg("--additional-mcp-config").arg(mcp.to_string());
         launch.arg("--plugin-dir").arg(plugin(plan)?);
         if !plan.own_computer {

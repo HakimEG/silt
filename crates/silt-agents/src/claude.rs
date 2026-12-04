@@ -472,9 +472,11 @@ impl Agent for ClaudeCode {
                 prompt = Some(text.clone());
             }
         }
-        let mcp = json!({
-            "mcpServers": { "silt": { "command": plan.mcp.command.to_string_lossy(), "args": plan.mcp.args } }
-        });
+        let servers: serde_json::Map<String, Value> = plan
+            .servers()
+            .map(|(name, server)| (name.to_owned(), json!({ "command": server.command.to_string_lossy(), "args": server.args })))
+            .collect();
+        let mcp = json!({ "mcpServers": servers });
         launch.arg("--mcp-config").arg(mcp.to_string());
         let hooks = hook_settings(&plan.hook_command, cfg!(windows).then_some(plan.hook_program.as_path()));
         let settings = locked_settings(&hooks, &plan.locks);

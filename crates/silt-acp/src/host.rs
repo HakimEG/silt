@@ -21,6 +21,7 @@ use crate::prompt::{Accepts, Attachment};
 
 /// What Silt calls itself to agents.
 pub(crate) const NAME: &str = "silt";
+const COMPUTER: &str = "computer";
 
 /// How the agent starts Silt's MCP server: the agent's own environment is
 /// only what the daemon passes it, so the server is told where Silt's data is.
@@ -40,6 +41,9 @@ pub struct Start {
     pub cwd: PathBuf,
     /// Silt's MCP server.
     pub mcp: Option<McpStart>,
+    /// The computer tools' server, when the workspace allows computer use
+    /// (ADR 0161).
+    pub computer: Option<McpStart>,
     /// A session to load instead of starting a new one, when the agent can.
     pub load: Option<String>,
     /// A sign-in method of the agent's own to ask it to follow before the
@@ -54,23 +58,36 @@ pub struct Start {
 }
 
 impl Start {
-    /// Moves Silt's MCP server onto the command line of an agent that
-    /// refuses it in `session/new`: Copilot, by its registry id, takes only
-    /// HTTP servers from an ACP client and drops a stdio one with a warning.
+    /// The MCP servers to give the agent, by name.
+    pub(crate) fn servers(&self) -> impl Iterator<Item = (&'static str, &McpStart)> {
+        self.mcp.iter().map(|mcp| (NAME, mcp)).chain(self.computer.iter().map(|computer| (COMPUTER, computer)))
+    }
+
+    /// Moves the MCP servers onto the command line of an agent that refuses
+    /// them in `session/new`: Copilot, by its registry id, takes only HTTP
+    /// servers from an ACP client and drops a stdio one with a warning.
     pub fn for_agent(mut self, agent: &str) -> Self {
-        if agent != "github-copilot-cli" {
+        if agent != "github-copilot-cli" || self.servers().next().is_none() {
             return self;
         }
-        let Some(mcp) = self.mcp.take() else { return self };
-        let env: serde_json::Map<String, Value> = mcp.env.into_iter().map(|(name, value)| (name, Value::String(value))).collect();
-        let config = serde_json::json!({"mcpServers": {NAME: {
-            "type": "local",
-            "command": mcp.command.to_string_lossy(),
-            "args": mcp.args,
-            "env": env,
-            "tools": ["*"],
-        }}});
-        self.args.extend(["--additional-mcp-config".to_owned(), config.to_string()]);
+        let servers: serde_json::Map<String, Value> = self
+            .servers()
+            .map(|(name, mcp)| {
+                let env: serde_json::Map<String, Value> =
+                    mcp.env.iter().map(|(name, value)| (name.clone(), Value::String(value.clone()))).collect();
+                let server = serde_json::json!({
+                    "type": "local",
+                    "command": mcp.command.to_string_lossy(),
+                    "args": mcp.args,
+                    "env": env,
+                    "tools": ["*"],
+                });
+                (name.to_owned(), server)
+            })
+            .collect();
+        self.mcp = None;
+        self.computer = None;
+        self.args.extend(["--additional-mcp-config".to_owned(), serde_json::json!({"mcpServers": servers}).to_string()]);
         self
     }
 }
@@ -682,6 +699,7 @@ mod tests {
                 args: vec!["mcp".into(), "--token".into(), "t".into()],
                 env: vec![("SILT_HOME".into(), "/data".into())],
             }),
+            computer: None,
             load: None,
             sign_in_first: None,
             memory: None,
@@ -706,6 +724,17 @@ mod tests {
                 "tools": ["*"],
             })
         );
+    }
+
+    #[test]
+    fn copilot_gets_the_computer_server_on_its_command_line_too() {
+        let computer =
+            McpStart { command: PathBuf::from("/bin/silt"), args: vec!["mcp".into(), "--computer".into()], env: Vec::new() };
+        let start = Start { computer: Some(computer), ..start() }.for_agent("github-copilot-cli");
+        assert!(start.computer.is_none());
+        let config: Value = serde_json::from_str(start.args.last().expect("config")).expect("json");
+        assert_eq!(config["mcpServers"]["computer"]["args"], serde_json::json!(["mcp", "--computer"]));
+        assert_eq!(config["mcpServers"]["silt"]["args"], serde_json::json!(["mcp", "--token", "t"]));
     }
 
     #[cfg(unix)]
