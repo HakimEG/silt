@@ -651,6 +651,7 @@ impl Reading {
                 title: "Agent".to_owned(),
                 kind: "other".to_owned(),
                 input: Some(input),
+                paths: Vec::new(),
             }),
             news(&call, &recipient, "subagent", "running"),
         ];
@@ -793,11 +794,13 @@ impl Reading {
             self.inputs.insert(id.clone(), input.clone());
         }
         if self.calls.insert(id.clone()) {
+            let paths = call.locations.take().into_iter().flatten().map(|at| at.path.0.display().to_string()).collect();
             events.push(Event::Update(Update::ToolCall {
                 id: id.clone(),
                 title: title.clone().unwrap_or_else(|| "a tool call".to_owned()),
                 kind: call.kind.take().as_ref().map(label).unwrap_or_default(),
                 input: input.clone(),
+                paths,
             }));
         }
         let mut output = None;
@@ -1068,6 +1071,21 @@ mod tests {
         );
         assert!(
             matches!(&done[..], [Event::Update(Update::ToolUpdate { status: Some(status), output: Some(output), .. })] if status == "completed" && output == "FOREGROUND")
+        );
+    }
+
+    #[test]
+    fn a_call_with_no_input_keeps_the_files_it_names() {
+        // As Codex announces a read: a title and locations, never an input.
+        let (mut reading, s) = reading();
+        let started = read(
+            &mut reading,
+            &s,
+            serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress", "title": "Read file 'src/main.rs'", "kind": "read", "locations": [{"path": "/w/src/main.rs"}]}),
+        );
+        assert!(
+            matches!(&started[0], Event::Update(Update::ToolCall { input: None, paths, .. }) if paths == &["/w/src/main.rs"]),
+            "{started:?}"
         );
     }
 

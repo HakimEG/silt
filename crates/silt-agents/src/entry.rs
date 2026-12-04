@@ -19,6 +19,10 @@ pub enum Entry {
         /// The kind its agent gave it, where it gives one (ACP agents do).
         #[serde(default)]
         kind: Option<String>,
+        /// The files its agent says it acts on (ACP's locations), for a call
+        /// whose input doesn't name them.
+        #[serde(default)]
+        paths: Vec<String>,
     },
     ToolResult {
         tool_use_id: String,

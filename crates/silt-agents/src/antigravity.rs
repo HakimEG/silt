@@ -283,6 +283,7 @@ impl Reader for AntigravityReader {
                         name: name.clone(),
                         input: call.get("args").cloned().unwrap_or(Value::Null),
                         kind: None,
+                        paths: Vec::new(),
                     });
                     let recipient = call.pointer("/args/Recipient").and_then(Value::as_str).map(str::to_owned);
                     self.pending.push_back(Pending { id, name, recipient });
@@ -647,13 +648,15 @@ mod tests {
                     id: "step-1-0".into(),
                     name: "edit_file".into(),
                     input: json!({"Path": "/w/a.txt", "Target": "hi", "Replacement": "hello"}),
-                    kind: None
+                    kind: None,
+                    paths: Vec::new(),
                 },
                 Entry::ToolCall {
                     id: "step-1-1".into(),
                     name: "run_command".into(),
                     input: json!({"CommandLine": "ls"}),
-                    kind: None
+                    kind: None,
+                    paths: Vec::new(),
                 },
                 Entry::ToolResult {
                     tool_use_id: "step-1-0".into(),

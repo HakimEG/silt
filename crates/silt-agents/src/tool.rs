@@ -66,10 +66,26 @@ pub fn describe(name: &str, kind: Option<&str>, input: &Value) -> ToolUse {
     let text = |keys: &[&str]| keys.iter().find_map(|key| input.get(*key).and_then(string_of));
     let (subject, detail) = match kind {
         ToolKind::Execute => (text(&["command", "cmd", "CommandLine"]), text(&["description", "toolSummary"])),
-        ToolKind::Read | ToolKind::Edit => {
-            (text(&["file_path", "path", "filePath", "absolute_path", "notebook_path", "dir_path", "Path"]), None)
-        }
-        ToolKind::Search => (text(&["pattern", "query", "glob", "regex"]), text(&["path", "dir_path", "include"])),
+        ToolKind::Read | ToolKind::Edit => (
+            text(&[
+                "file_path",
+                "path",
+                "filePath",
+                "absolute_path",
+                "notebook_path",
+                "dir_path",
+                "Path",
+                "AbsolutePath",
+                "TargetFile",
+                "FilePath",
+                "DirectoryPath",
+            ]),
+            None,
+        ),
+        ToolKind::Search => (
+            text(&["pattern", "query", "glob", "regex", "Query", "Pattern"]),
+            text(&["path", "dir_path", "include", "SearchPath", "SearchDirectory", "DirectoryPath"]),
+        ),
         ToolKind::Question => (question(input), None),
         ToolKind::Fetch => (text(&["url", "query"]), None),
         ToolKind::Subagent => (
@@ -230,13 +246,15 @@ pub fn shown(entry: crate::Entry) -> Option<Shown> {
     use crate::Entry;
     Some(match entry {
         Entry::Other { .. } => return None,
-        Entry::ToolCall { id, name, input, kind } => {
+        Entry::ToolCall { id, name, input, kind, paths } => {
             let tool = describe(&name, kind.as_deref(), &input);
+            // A call whose input doesn't name its file, as Codex's reads and Gemini's calls, still names it apart.
+            let file = matches!(tool.kind, ToolKind::Read | ToolKind::Edit).then(|| paths.into_iter().next()).flatten();
             let view = ToolView {
                 id,
                 name: name.clone(),
                 kind: tool.kind.as_str().to_owned(),
-                subject: tool.subject,
+                subject: tool.subject.or(file),
                 detail: tool.detail,
                 subagent: tool.subagent,
                 questions: if tool.kind == ToolKind::Question { questions(&input) } else { Vec::new() },
@@ -405,6 +423,15 @@ mod tests {
         let asked = describe("AskUserQuestion", None, &json!({"questions": [{"question": "Which one?", "options": []}]}));
         assert_eq!((asked.kind, asked.subject.as_deref()), (ToolKind::Question, Some("Which one?")));
         assert_eq!(describe("TodoWrite", None, &json!({})).kind, ToolKind::Other);
+        // Antigravity over ACP: its own tools' names for their arguments.
+        let viewed = describe("Running view_file", Some("read"), &json!({"AbsolutePath": "/w/src/main.rs", "StartLine": 1}));
+        assert_eq!((viewed.kind, viewed.subject.as_deref()), (ToolKind::Read, Some("/w/src/main.rs")));
+        let wrote = describe("Running write_to_file", Some("edit"), &json!({"TargetFile": "/w/a.txt", "CodeContent": "hi"}));
+        assert_eq!(wrote.subject.as_deref(), Some("/w/a.txt"));
+        let grepped = describe("Running grep_search", Some("search"), &json!({"Query": "parse", "SearchPath": "/w/src"}));
+        assert_eq!((grepped.subject.as_deref(), grepped.detail.as_deref()), (Some("parse"), Some("/w/src")));
+        let found = describe("Running find_by_name", Some("search"), &json!({"Pattern": "*.rs", "SearchDirectory": "/w"}));
+        assert_eq!((found.subject.as_deref(), found.detail.as_deref()), (Some("*.rs"), Some("/w")));
         let copilot = describe(
             "Count README lines",
             Some("other"),

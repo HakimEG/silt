@@ -342,6 +342,7 @@ impl GeminiReader {
                             name,
                             input: call.get("args").cloned().unwrap_or(Value::Null),
                             kind: None,
+                            paths: Vec::new(),
                         });
                     }
                     let agent = call.get("agentId").and_then(Value::as_str).filter(|agent| crate::is_safe_id(agent));
@@ -913,7 +914,8 @@ mod tests {
                     id: "ls_1".into(),
                     name: "list_directory".into(),
                     input: json!({"dir_path": "src"}),
-                    kind: None
+                    kind: None,
+                    paths: Vec::new(),
                 },
                 Entry::ToolResult { tool_use_id: "ls_1".into(), text: "main.rs".into(), is_error: false },
                 Entry::Thinking { text: "Looking: at src".into() },

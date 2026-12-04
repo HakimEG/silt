@@ -638,6 +638,7 @@ fn simplify_own(update: SessionUpdate) -> Option<Update> {
             title: call.title,
             kind: label(&call.kind),
             input: call.raw_input,
+            paths: call.locations.iter().map(|at| at.path.display().to_string()).collect(),
         },
         SessionUpdate::ToolCallUpdate(update) => Update::ToolUpdate {
             task: task_of(update.meta.as_ref()).map(Box::new),
@@ -787,6 +788,16 @@ mod tests {
         let (agent, own) =
             update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "lines counted"}}));
         assert!(matches!(&following.follow(agent, own)[..], [Event::Update(Update::AgentText(text))] if text == "lines counted"));
+    }
+
+    #[test]
+    fn a_call_with_no_input_keeps_the_files_it_names() {
+        // As Gemini announces a read: a title and locations, never an input.
+        let call: SessionUpdate = serde_json::from_value(json!({"sessionUpdate": "tool_call", "toolCallId": "g1", "title": "src/main.rs", "kind": "read", "status": "in_progress", "locations": [{"path": "/w/src/main.rs"}]})).expect("a tool call");
+        match simplify(call) {
+            Some(Update::ToolCall { input: None, paths, .. }) => assert_eq!(paths, ["/w/src/main.rs"]),
+            other => panic!("a call, not {other:?}"),
+        }
     }
 
     #[test]

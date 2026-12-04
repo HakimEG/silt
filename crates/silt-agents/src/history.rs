@@ -64,7 +64,7 @@ impl HistoryReader {
     /// Keeps what the session's own transcript says of its subagents.
     fn note(&mut self, session: &str, entry: &Entry) {
         match entry {
-            Entry::ToolCall { id, name, input, kind }
+            Entry::ToolCall { id, name, input, kind, .. }
                 if tool::describe(name, kind.as_deref(), input).kind == ToolKind::Subagent =>
             {
                 let prompt = ["prompt", "task", "message"].iter().find_map(|key| input.get(*key).and_then(Value::as_str));

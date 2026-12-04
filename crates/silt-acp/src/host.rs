@@ -124,6 +124,9 @@ pub enum Update {
         title: String,
         kind: String,
         input: Option<Value>,
+        /// The files it acts on, as ACP's locations name them: what a call
+        /// that gives no input, as Codex's reads and all of Gemini's, says of itself.
+        paths: Vec<String>,
     },
     ToolUpdate {
         id: String,

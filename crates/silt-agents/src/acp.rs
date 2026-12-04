@@ -111,8 +111,13 @@ pub fn thought(text: &str, started_ms: i64) -> String {
     json!({"t": "thought", "text": text, "timestamp": crate::time::format_timestamp(started_ms)}).to_string()
 }
 
-pub fn tool_call(id: &str, title: &str, kind: &str, input: Option<&Value>) -> String {
-    json!({"t": "tool_call", "id": id, "title": title, "kind": kind, "input": input}).to_string()
+/// The files it acts on, `paths`, are kept only when there are some.
+pub fn tool_call(id: &str, title: &str, kind: &str, input: Option<&Value>, paths: &[String]) -> String {
+    let mut record = json!({"t": "tool_call", "id": id, "title": title, "kind": kind, "input": input});
+    if !paths.is_empty() {
+        record["paths"] = json!(paths);
+    }
+    record.to_string()
 }
 
 /// What a tool call turned out to be once the agent said more of it: ACP
@@ -308,7 +313,8 @@ pub fn read_line(line: &str) -> Read {
             }
             let kind = Some(field("kind")).filter(|kind| !kind.is_empty());
             let input = subagent_labels(&field("title"), kind.as_deref(), record["input"].clone());
-            read.entries.push(Entry::ToolCall { id: field("id"), name: field("title"), input, kind });
+            let paths = record["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            read.entries.push(Entry::ToolCall { id: field("id"), name: field("title"), input, kind, paths });
         }
         "tool_result" => {
             read.marks.push(Mark::ToolFinished { tool_use_id: field("id") });
@@ -475,7 +481,7 @@ mod tests {
             json!({"description": "general-purpose", "subagent_type": "Bevy walk: Linux + headless", "prompt": "Make it"});
         let labelled = json!({"title": "Bevy walk: Linux + headless", "role": "general-purpose", "prompt": "Make it"});
         for input in [swapped, labelled] {
-            let read = read_line(&tool_call("toolu_A", "Agent", "other", Some(&input)));
+            let read = read_line(&tool_call("toolu_A", "Agent", "other", Some(&input), &[]));
             let [Entry::ToolCall { name, input, kind, .. }] = &read.entries[..] else { panic!("{:?}", read.entries) };
             let tool = crate::tool::describe(name, kind.as_deref(), input);
             assert_eq!(
@@ -484,9 +490,26 @@ mod tests {
             );
         }
         let claude = json!({"description": "Map the lexer", "subagent_type": "Explore", "prompt": "Map it"});
-        let read = read_line(&tool_call("toolu_B", "Map the lexer", "think", Some(&claude)));
+        let read = read_line(&tool_call("toolu_B", "Map the lexer", "think", Some(&claude), &[]));
         let [Entry::ToolCall { input, .. }] = &read.entries[..] else { panic!("{:?}", read.entries) };
         assert_eq!(input, &claude);
+    }
+
+    #[test]
+    fn a_call_with_no_input_reads_as_the_file_it_names() {
+        let paths = ["/w/src/main.rs".to_owned()];
+        // Gemini's read and Codex's: a title and the file apart from it, and no input.
+        for title in ["src/main.rs", "Read file 'src/main.rs'"] {
+            let read = read_line(&tool_call("c1", title, "read", None, &paths));
+            let [entry] = &read.entries[..] else { panic!("{:?}", read.entries) };
+            let tool = crate::tool::shown(entry.clone()).and_then(|shown| shown.tool).expect("a call");
+            assert_eq!((tool.kind.as_str(), tool.subject.as_deref()), ("read", Some("/w/src/main.rs")), "{title}");
+        }
+        // A command's file is no subject of its: what it runs is.
+        let ran = read_line(&tool_call("c2", "cargo test", "execute", None, &paths));
+        let tool = crate::tool::shown(ran.entries[0].clone()).and_then(|shown| shown.tool).expect("a call");
+        assert_eq!(tool.subject, None);
+        assert!(!tool_call("c3", "Read", "read", None, &[]).contains("paths"), "kept only when there are some");
     }
 
     #[test]
@@ -495,7 +518,7 @@ mod tests {
             session("fake", "Fake agent", "s1"),
             prompt("add acp", "alice", &[], &[]),
             thought("planning", 1_767_323_045_250),
-            tool_call("c1", "Edit src/main.rs", "edit", Some(&json!({"path": "src/main.rs"}))),
+            tool_call("c1", "Edit src/main.rs", "edit", Some(&json!({"path": "src/main.rs"})), &[]),
             tool_result("c1", "completed", Some("edited")),
             message("Done"),
             usage("u1", 1600, 240),
@@ -633,7 +656,7 @@ mod tests {
 
     #[test]
     fn a_subagent_s_records_are_its_own_and_task_news_ties_it_to_its_call() {
-        let inside = read_line(&within(&tool_call("t2", "Read", "read", None), "t1"));
+        let inside = read_line(&within(&tool_call("t2", "Read", "read", None, &[]), "t1"));
         assert_eq!((inside.side.as_deref(), inside.marks.len()), (Some("t1"), 0));
         assert_eq!(read_line(&message("mine")).side, None);
         assert_eq!(

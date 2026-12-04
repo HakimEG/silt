@@ -161,6 +161,7 @@ impl Reader for OpenCodeReader {
                     name: tool,
                     input: state.get("input").cloned().unwrap_or(Value::Null),
                     kind: None,
+                    paths: Vec::new(),
                 });
                 read.entries.push(Entry::ToolResult {
                     tool_use_id: id,

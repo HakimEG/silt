@@ -191,6 +191,7 @@ pub fn read_line(line: &str) -> Read {
                     name: field("name"),
                     input: request.get("arguments").cloned().unwrap_or(Value::Null),
                     kind: None,
+                    paths: Vec::new(),
                 });
             }
         }
@@ -776,7 +777,13 @@ mod tests {
         assert_eq!(entries[1], Entry::User { text: "List files".into() });
         assert_eq!(
             entries[2],
-            Entry::ToolCall { id: "call_1".into(), name: "bash".into(), input: json!({"command": "ls"}), kind: None }
+            Entry::ToolCall {
+                id: "call_1".into(),
+                name: "bash".into(),
+                input: json!({"command": "ls"}),
+                kind: None,
+                paths: Vec::new()
+            }
         );
         assert_eq!(entries[3], Entry::ToolResult { tool_use_id: "call_1".into(), text: "a.txt".into(), is_error: false });
         assert_eq!(entries[4], Entry::Assistant { text: "There is a.txt.".into() });

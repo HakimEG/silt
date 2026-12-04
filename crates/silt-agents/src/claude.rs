@@ -764,6 +764,7 @@ fn message_entries(role: &str, content: Option<Value>) -> Vec<Entry> {
                     name: take_string(&mut block, "name"),
                     input: block.remove("input").unwrap_or(Value::Null),
                     kind: None,
+                    paths: Vec::new(),
                 }),
                 "tool_result" => {
                     let content = block.remove("content");
@@ -1162,7 +1163,8 @@ mod tests {
                     id: "toolu_1".into(),
                     name: "Edit".into(),
                     input: json!({"file_path": "src/lexer.rs"}),
-                    kind: None
+                    kind: None,
+                    paths: Vec::new(),
                 },
             ]
         );

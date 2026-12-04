@@ -1486,7 +1486,8 @@ impl Core {
     async fn question_asked(&mut self, thread: ThreadId, question: Question) -> Result<(), CoreError> {
         self.flush_acp(thread).await?;
         let input = question_input(&question);
-        self.record_acp(thread, &acp::tool_call(&question_call(question.id), "AskUserQuestion", "other", Some(&input))).await?;
+        self.record_acp(thread, &acp::tool_call(&question_call(question.id), "AskUserQuestion", "other", Some(&input), &[]))
+            .await?;
         self.acp.get_mut(&thread).expect("caller checked").questions.push(question);
         Ok(())
     }
@@ -2187,14 +2188,14 @@ impl Core {
                 run.thought.push_str(&text);
             }
             Update::UserText(_) => {}
-            Update::ToolCall { id, title, kind, input } => {
+            Update::ToolCall { id, title, kind, input, paths } => {
                 run.last_said.clear();
                 run.calls_running.insert(id.clone());
                 run.labels.insert(id.clone(), label_of(&title, &kind, input.as_ref()));
                 run.tool_kinds.insert(id.clone(), kind.clone());
                 run.tool_said.insert(id.clone(), (title.clone(), input.clone()));
                 self.flush_acp(thread).await?;
-                self.record_acp(thread, &acp::tool_call(&id, &title, &kind, input.as_ref())).await?;
+                self.record_acp(thread, &acp::tool_call(&id, &title, &kind, input.as_ref(), &paths)).await?;
             }
             Update::ToolUpdate { id, status, output, title, input, task } => {
                 if let Some((said_title, said_input)) = run.tool_said.get(&id).cloned() {
@@ -2489,13 +2490,14 @@ impl Core {
                 self.flush_within(thread).await?;
                 self.acp.get_mut(&thread).expect("caller checked").within = Some((parent, text));
             }
-            Update::ToolCall { id, title, kind, input } => {
+            Update::ToolCall { id, title, kind, input, paths } => {
                 let run = self.acp.get_mut(&thread).expect("caller checked");
                 run.tool_kinds.insert(id.clone(), kind.clone());
                 run.labels.insert(id.clone(), label_of(&title, &kind, input.as_ref()));
                 run.tool_said.insert(id.clone(), (title.clone(), input.clone()));
                 self.flush_within(thread).await?;
-                self.record_acp(thread, &acp::within(&acp::tool_call(&id, &title, &kind, input.as_ref()), &parent)).await?;
+                self.record_acp(thread, &acp::within(&acp::tool_call(&id, &title, &kind, input.as_ref(), &paths), &parent))
+                    .await?;
             }
             Update::ToolUpdate { id, status, output, title, input, task } => {
                 self.flush_within(thread).await?;
