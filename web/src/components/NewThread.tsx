@@ -28,6 +28,9 @@ import { Button, Icon, Input, Kbd, Popover, Skeleton, Tabs, cx, toast } from '..
 import { AgentSettings } from './AgentSettings'
 import { AgentChip, PermissionChip } from './AgentPickers'
 import { SandboxChip } from './SandboxChip'
+import { ComputerChip } from './ComputerChip'
+import { mayAddComputer } from '../computer'
+import { addComputerItem } from '../computerView'
 import { ATTACH, useAttachments } from '../attachments'
 import { NEW_THREAD_DRAFT, useDraft } from '../drafts'
 import { useHeldSend } from '../heldSend'
@@ -757,6 +760,9 @@ export function NewThread() {
   // The new thread's own choice of Silt's sandbox, for the workspace it was made in (ADR 0140).
   const [sandboxFor, setSandboxFor] = useState<{ workspace: string; choice: SandboxChoice | null }>()
   const sandbox = sandboxFor && sandboxFor.workspace === workspace?.workspace.id ? sandboxFor.choice : null
+  // Computer use, for the workspace it was added in, while its rules allow it (ADR 0161).
+  const [computerIn, setComputerIn] = useState<string | null>(null)
+  const computer = workspace !== undefined && computerIn === workspace.workspace.id && mayAddComputer(workspace.effective)
   const allowed = (id: string | undefined | null) => (id && !agentRefused(workspace, id) ? id : undefined)
   const agent =
     allowed(chosenAgent) ??
@@ -871,6 +877,7 @@ export function NewThread() {
           plan: false,
           attachments: attached,
           sandbox,
+          computer: computer || null,
         },
       )
       .then(
@@ -977,6 +984,14 @@ export function NewThread() {
                       onChoice={(choice) => workspace && setSandboxFor({ workspace: workspace.workspace.id, choice })}
                     />
                   )}
+                  {agents.length > 0 && (
+                    <ComputerChip
+                      workspace={workspace}
+                      added={computer}
+                      agent={agents.find((candidate) => candidate.id === agent) ?? null}
+                      onChange={(added) => setComputerIn(added && workspace ? workspace.workspace.id : null)}
+                    />
+                  )}
                   {agents.length > 0 && !agent && workspace ? (
                     <span className="px-2 text-xs text-warn-fg">
                       No agent installed here is allowed in {workspace.workspace.name}
@@ -1028,9 +1043,20 @@ export function NewThread() {
               submit: true,
             }}
             menu={[
+              ...(chosenWhere === 'cloud' || agents.length === 0
+                ? []
+                : addComputerItem(workspace, computer, () => workspace && setComputerIn(workspace.workspace.id))),
               ...(chosenWhere === 'cloud'
                 ? []
-                : [{ label: 'Start in the background', icon: 'clock' as const, onSelect: () => start(true), disabled: !ready }]),
+                : [
+                    {
+                      label: 'Start in the background',
+                      icon: 'clock' as const,
+                      onSelect: () => start(true),
+                      disabled: !ready,
+                      divided: true,
+                    },
+                  ]),
               { label: 'Save as a draft', icon: 'edit' as const, onSelect: saveDraft, disabled: !prompt.trim() },
             ]}
           />

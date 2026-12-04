@@ -2,13 +2,30 @@
 
 An agent can work with a desktop as you would: take screenshots, move the pointer, click, scroll and type. It can check that the app it built opens and works, or use a program that has no command line. Each thread gets a virtual desktop of its own, so the agent works on your screen only if you let it, [app by app](#your-own-desktop) ([ADR 0161](../adr/0161-computer-use.md)).
 
-Computer use is off until a workspace's rules turn it on:
+Computer use is off in each thread until you add it, and only a workspace whose rules allow it lets its threads add it:
 
 ```sh
 silt workspace policy Work --computer virtual
 ```
 
-The next agent started in the workspace gets the computer tools. For now, the virtual desktop runs on Linux, which needs Xvfb (the `xvfb` package on Debian and Ubuntu) and bubblewrap. For the accessibility tree (below), it also needs D-Bus and AT-SPI2 (`dbus-daemon` and `at-spi2-core`).
+For now, the virtual desktop runs on Linux, which needs Xvfb (the `xvfb` package on Debian and Ubuntu) and bubblewrap. For the accessibility tree (below), it also needs D-Bus and AT-SPI2 (`dbus-daemon` and `at-spi2-core`).
+
+## Adding it to a thread
+In a thread's composer, or New thread's, open the **+** menu and pick **Add computer use**. Where the workspace's rules keep it off, the item is greyed out and says so; an owner of the workspace allows it in Settings › Workspaces.
+
+Once added, a pointer icon shows in the composer's row, beside the sandbox shield. Its menu says what the agent gets, opens the thread's Computer tab, and has **Remove computer use**. The Computer tab shows only on threads that have computer use.
+
+The agent gets the computer tools when it starts. Added or removed while it runs, it keeps the tools it started with: the icon shows a dot, and its menu offers to **Restart** the agent now or leave it for its next start. A restart resumes its session, so the thread keeps everything. Removing it refuses the agent's computer calls at once.
+
+From a terminal:
+
+```sh
+silt claude --computer            # a new thread, with computer use
+silt thread computer <thread>     # add it to a thread, for its next start
+silt thread computer <thread> --remove
+```
+
+`silt resume <thread>` follows the thread's choice.
 
 ## The desktop
 The desktop starts on the agent's first computer call. It is a 1280×800 screen in a sandbox of its own:
@@ -55,7 +72,7 @@ An agent can also use apps on your own screen, when the virtual desktop isn't en
 silt workspace policy Work --computer host
 ```
 
-This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux with X11; Silt's daemon reaches the display `DISPLAY` names, so start it from your desktop session.
+A thread still adds computer use to get it. This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux with X11; Silt's daemon reaches the display `DISPLAY` names, so start it from your desktop session.
 
 - **You choose the apps.** The agent asks for the apps it needs, and a card in the thread lists the apps open on your screen, with those it asked for ticked. You allow them for that run only. Terminals and Silt itself are never offered.
 - **Nothing else.** Windows of apps you didn't allow are black in its screenshots, as is any part of an allowed window that another covers, and they refuse its input. It types only into an allowed app's window that has the focus.

@@ -85,6 +85,11 @@ pub struct ThreadSummary {
     /// it to start again with; none from a server.
     #[serde(default)]
     pub agent_settings: Option<KeptSettings>,
+    /// It added computer use, which its agent gets at its next start when
+    /// its workspace's rules allow it (ADR 0161); a server never runs
+    /// agents, so it says no.
+    #[serde(default)]
+    pub computer: bool,
 }
 
 /// The settings a thread's agent ran with, such as its model.

@@ -38,6 +38,8 @@ import { SandboxChip } from './SandboxChip'
 import { JudgeRow } from './AutoJudge'
 import { isModel } from '../agentSettings'
 import { useSandboxChoice } from '../sandbox'
+import { addComputerItem, useComputerChoice } from '../computerView'
+import { ComputerChip } from './ComputerChip'
 import { agentRefused, modeRefused, presetRefused, workspaceOf } from '../rules'
 import { ATTACH, useAttachments } from '../attachments'
 import { AttachedFiles } from './Attachments'
@@ -693,6 +695,7 @@ export function AgentDock({
   onSent,
   onSending,
   people,
+  onOpenComputer,
 }: {
   thread: string
   status: AgentStatus | null
@@ -708,6 +711,8 @@ export function AgentDock({
   onSending?: (text: string, files: string[]) => number
   /** Everyone else here, whose machines may run an agent in the thread. */
   people: Presence[]
+  /** Opens the thread's Computer tab (ADR 0161). */
+  onOpenComputer?: () => void
 }) {
   const [chosenAgent, setAgent] = useState<string>()
   const choices = useQuery({ queryKey: keys.agents, queryFn: api.agents, enabled: !hosted() })
@@ -768,6 +773,7 @@ export function AgentDock({
   }
   const turning = working(status)
   const sandbox = useSandboxChoice(thread)
+  const computer = useComputerChoice(thread)
   useActions([
     ...(live ? [{ id: 'stop', label: `Stop ${status.agent}`, run: () => act(api.stopAgent(thread)) }] : []),
     ...(turning ? [{ id: 'cancel', label: 'Cancel the turn', run: () => act(api.cancelTurn(thread)) }] : []),
@@ -998,6 +1004,24 @@ export function AgentDock({
           }
         />
       )}
+      {!elsewhere && (live || agents.length > 0) && (
+        <ComputerChip
+          workspace={workspace}
+          added={computer.added}
+          agent={live ? { id: runningId, name: status.agent } : (agents.find((each) => each.id === agent) ?? null)}
+          running={
+            live
+              ? {
+                  name: status.agent,
+                  computer: status.computer ?? false,
+                  onRestart: () => act(api.stopAgent(thread).then(() => api.startAgent(runningId, { thread }, { preset }))),
+                }
+              : null
+          }
+          onOpen={onOpenComputer}
+          onChange={(added) => act(computer.set(added))}
+        />
+      )}
       {live ? (
         <AgentChip
           value={runningId}
@@ -1126,6 +1150,11 @@ export function AgentDock({
         onFiles={attachable ? attach : undefined}
         onRefused={setError}
         attach={ATTACH}
+        menu={
+          !elsewhere && (live || agents.length > 0)
+            ? addComputerItem(workspace, computer.added, () => act(computer.set(true)))
+            : []
+        }
         commands={(live ? status.commands : undefined) ?? seen?.commands}
         voice={!hosted()}
         suggestion={live && ready(status) ? (status.suggestion ?? undefined) : undefined}

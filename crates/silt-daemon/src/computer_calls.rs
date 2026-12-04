@@ -58,6 +58,10 @@ pub(crate) struct Driven {
 const TAKEN_OVER: &str = "The person has taken control of the desktop, so your input wasn't sent. Wait for them to hand it \
 back, then take a screenshot before acting: the screen may have changed.";
 
+/// What a call or a start is told in a thread without computer use.
+const NOT_ADDED: &str =
+    "computer use isn't on in this thread; the person adds it from the composer's + menu, or with `silt thread computer`";
+
 impl Core {
     /// Runs `tool`'s call on the run's desktop, in `profile`'s format,
     /// answering with an MCP `tools/call` result: the person's own when the
@@ -123,6 +127,10 @@ impl Core {
         if found.thread == silt_types::ThreadId(0) {
             return Err(CoreError::Invalid("this run has no thread to keep a desktop for; start the agent again".into()));
         }
+        // Removing it takes effect at once, though the run still lists the tools.
+        if !self.computer_added(found.thread) {
+            return Err(CoreError::Invalid(NOT_ADDED.into()));
+        }
         Ok(found)
     }
 
@@ -160,11 +168,15 @@ impl Core {
         Ok(async move { desktops.get_or_start(starting).await.map_err(CoreError::Invalid) })
     }
 
-    /// What starts `thread`'s desktop, when `workspace`'s rules allow one.
+    /// What starts `thread`'s desktop, when it added computer use and
+    /// `workspace`'s rules allow one.
     fn starting(&self, thread: silt_types::ThreadId, workspace: &str) -> Result<Starting, CoreError> {
         let policy = self.workspace_policy(workspace).unwrap_or_default();
         if silt_workspace::ComputerRules::of(&policy).computer == silt_workspace::Computer::Off {
             return Err(CoreError::Invalid(format!("the {workspace} workspace's rules don't allow computer use")));
+        }
+        if !self.computer_added(thread) {
+            return Err(CoreError::Invalid(NOT_ADDED.into()));
         }
         let checkout =
             self.checkout_of(thread).ok_or_else(|| CoreError::Invalid(format!("thread {thread} has no checkout here")))?;
@@ -225,7 +237,7 @@ impl Core {
             _ => None,
         };
         let shown = Shown {
-            allowed: rules.computer != silt_workspace::Computer::Off,
+            allowed: rules.computer != silt_workspace::Computer::Off && self.computer_added(id),
             profile: rules.profile,
             network: silt_workspace::Reach::of(&policy).network,
             sync_screenshots: rules.sync_screenshots,

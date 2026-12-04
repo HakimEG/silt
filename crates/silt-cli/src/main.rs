@@ -168,7 +168,7 @@ enum Command {
         #[command(subcommand)]
         command: AuthCommand,
     },
-    /// Delete, restore or purge a thread
+    /// Delete, restore, purge or share a thread, or add computer use to it
     Thread {
         #[command(subcommand)]
         command: ThreadCommand,
@@ -649,6 +649,12 @@ enum ThreadCommand {
         #[arg(long)]
         remove: bool,
     },
+    /// Give a thread's agent the computer tools from its next start, or take them away with --remove
+    Computer {
+        thread: String,
+        #[arg(long)]
+        remove: bool,
+    },
     /// Make a read-only link to a thread of yours, for anyone holding it
     Link {
         thread: String,
@@ -952,6 +958,9 @@ struct AgentRun {
     /// Work in a managed checkout instead of the current one
     #[arg(long)]
     isolated: bool,
+    /// Give the new thread computer use, when its workspace's rules allow it
+    #[arg(long)]
+    computer: bool,
     /// Arguments passed on to the agent
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<String>,
@@ -1024,7 +1033,7 @@ fn run() -> Result<(), Exn<CliError>> {
         desktop::refuse_wsl_folder(&cwd).map_err(commands::fail)?;
     }
     match cli.command {
-        Command::Run { agent, run } => commands::run_agent(&agent, run.isolated, &run.args),
+        Command::Run { agent, run } => commands::run_agent(&agent, run.isolated, run.computer, &run.args),
         Command::Chat { agent, about, workspace, args } => commands::chat(&agent, about.as_deref(), workspace.as_deref(), &args),
         Command::Workspace { command } => workspace::run(command),
         Command::Credential { command } => credential::run(command),
@@ -1036,13 +1045,13 @@ fn run() -> Result<(), Exn<CliError>> {
         Command::Design { command } => design::run(command),
         Command::Theme { command } => theme::run(command),
         Command::Model { command } => model::run(command),
-        Command::Claude(run) => commands::run_agent("claude", run.isolated, &run.args),
-        Command::Codex(run) => commands::run_agent("codex", run.isolated, &run.args),
-        Command::Qudiks(run) => commands::run_agent("qudiks", run.isolated, &run.args),
-        Command::Gemini(run) => commands::run_agent("gemini", run.isolated, &run.args),
-        Command::Agy(run) => commands::run_agent("agy", run.isolated, &run.args),
-        Command::Opencode(run) => commands::run_agent("opencode", run.isolated, &run.args),
-        Command::Copilot(run) => commands::run_agent("copilot", run.isolated, &run.args),
+        Command::Claude(run) => commands::run_agent("claude", run.isolated, run.computer, &run.args),
+        Command::Codex(run) => commands::run_agent("codex", run.isolated, run.computer, &run.args),
+        Command::Qudiks(run) => commands::run_agent("qudiks", run.isolated, run.computer, &run.args),
+        Command::Gemini(run) => commands::run_agent("gemini", run.isolated, run.computer, &run.args),
+        Command::Agy(run) => commands::run_agent("agy", run.isolated, run.computer, &run.args),
+        Command::Opencode(run) => commands::run_agent("opencode", run.isolated, run.computer, &run.args),
+        Command::Copilot(run) => commands::run_agent("copilot", run.isolated, run.computer, &run.args),
         Command::Track { agent, session, from_hook } => {
             if from_hook {
                 // A failed hook must not stop the agent's session.
@@ -1091,6 +1100,9 @@ fn run() -> Result<(), Exn<CliError>> {
             ThreadCommand::Trash => commands::trash(),
             ThreadCommand::Share { thread, user, remove } => {
                 commands::thread_change(Request::ThreadShare { thread, user, remove })
+            }
+            ThreadCommand::Computer { thread, remove } => {
+                commands::thread_change(Request::AgentComputer { thread, added: !remove })
             }
             ThreadCommand::Link { thread, days, frozen } => commands::thread_link(thread, days, frozen),
         },

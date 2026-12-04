@@ -1,7 +1,7 @@
 // The Computer panel's pure parts (ADR 0161): the agent's computer steps as
 // its transcript holds them, and the person's keys as the desktop reads them.
 
-import type { ComputerInput, ComputerProfile, ComputerView, HistoryEntry } from './api'
+import type { Computer, ComputerInput, ComputerProfile, ComputerView, HistoryEntry, Policy } from './api'
 import { agentKey } from './rules'
 
 /** One of the agent's computer calls: when, which action, and on what. */
@@ -115,7 +115,41 @@ export function keyInput(
   return { kind: 'keys', keys: keys.join('+') }
 }
 
-/** Whether a thread shows its Computer tab: its workspace allows computer use, a desktop is up, or the agent used one. */
+/** Whether a thread shows its Computer tab: it has computer use or a desktop up; in the hosted app, the agent used one. */
 export function showsComputer(view: ComputerView | undefined, entries: HistoryEntry[]): boolean {
-  return Boolean(view?.allowed || (view && view.state !== 'off') || latestRun(entries).steps.length > 0)
+  // The daemon says whether the thread has computer use; the hosted app has only the steps its history kept.
+  if (view) return view.allowed || view.state !== 'off'
+  return latestRun(entries).steps.length > 0
+}
+
+const ORDER: Computer[] = ['off', 'virtual', 'host']
+
+/** The most a workspace's rules let its threads' agents drive, as `ComputerRules::of` works it out (ADR 0161). */
+export function computerRule(policy: Policy): { computer: Computer; builtin: boolean } {
+  const most = policy.max_computer ?? 'host'
+  const chosen = policy.computer ?? 'off'
+  const computer = ORDER.indexOf(chosen) < ORDER.indexOf(most) ? chosen : most
+  const builtin = Boolean(policy.computer_builtin) && !policy.refuse_computer_builtin && most === 'host'
+  return { computer, builtin }
+}
+
+/** Whether a thread may add computer use: the rules say what threads may turn on, as `ComputerRules::allows_adding`. */
+export function mayAddComputer(policy: Policy): boolean {
+  const rule = computerRule(policy)
+  return rule.computer !== 'off' || rule.builtin
+}
+
+const OWN_FORMAT: Record<ComputerProfile, string> = {
+  claude: "Claude's own format",
+  openai: "OpenAI's own format",
+  gemini: "Gemini's own format",
+  agnostic: "Silt's own format",
+}
+
+/** What the agent gets once a thread adds computer use, as the chip's menu says it. */
+export function computerGets(agent: string, profile: ComputerProfile, host: boolean): string {
+  const where = host
+    ? 'on a virtual desktop in a sandbox of its own, and on your own desktop app by app when you allow it'
+    : 'on a virtual desktop in a sandbox of its own'
+  return `${agent || 'The agent'} gets the computer tools in ${OWN_FORMAT[profile]}, ${where}.`
 }

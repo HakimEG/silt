@@ -663,6 +663,11 @@ impl Core {
         }
     }
 
+    /// Whether the thread added computer use (ADR 0161).
+    pub(crate) fn computer_added(&self, thread: silt_types::ThreadId) -> bool {
+        self.agent_runs.get(&thread).is_some_and(|run| run.computer)
+    }
+
     /// The thread's own choice of Silt's sandbox, if it made one (ADR 0140).
     pub(crate) fn sandbox_choice(&self, thread: silt_types::ThreadId) -> Option<SandboxChoice> {
         sandbox_choice_of(self.agent_runs.get(&thread))
@@ -813,25 +818,37 @@ pub struct RunRules {
     /// granted to the run are checked against at each start (ADR 0102).
     #[serde(default)]
     pub policy: Option<Policy>,
+    /// Whether its thread added computer use, without which it gets none
+    /// (ADR 0161).
+    #[serde(default)]
+    pub computer: bool,
 }
 
 /// What a run of `agent` started from a terminal with `args` gets for
-/// computer use (ADR 0161): its CLI's own only where it has one.
+/// computer use (ADR 0161): nothing unless its thread `added` it, and its
+/// CLI's own only where it has one.
 pub fn terminal_computer(
     policy: Option<&silt_workspace::Policy>,
     agent: &dyn silt_agents::Agent,
     args: &[String],
     sandboxed: bool,
+    added: bool,
 ) -> silt_workspace::RunComputer {
-    let rules = policy.map(silt_workspace::ComputerRules::of).unwrap_or_default();
+    let rules = policy.map(silt_workspace::ComputerRules::of).unwrap_or_default().for_thread(added);
     silt_agents::run_computer(&rules, agent, args, None, sandboxed, std::env::consts::OS)
 }
 
 /// What an ACP run of `agent`, by its registry id, gets for computer use
-/// (ADR 0161). Never its CLI's own, which only an interactive session has:
-/// Claude Code's and Copilot's docs both say so.
-pub fn acp_computer(policy: Option<&silt_workspace::Policy>, agent: &str, sandboxed: bool) -> silt_workspace::RunComputer {
-    let rules = policy.map(silt_workspace::ComputerRules::of).unwrap_or_default();
+/// (ADR 0161): nothing unless its thread `added` it. Never its CLI's own,
+/// which only an interactive session has: Claude Code's and Copilot's docs
+/// both say so.
+pub fn acp_computer(
+    policy: Option<&silt_workspace::Policy>,
+    agent: &str,
+    sandboxed: bool,
+    added: bool,
+) -> silt_workspace::RunComputer {
+    let rules = policy.map(silt_workspace::ComputerRules::of).unwrap_or_default().for_thread(added);
     silt_workspace::ComputerRules { builtin: false, ..rules }.for_run(&silt_workspace::agent_key(agent), None, sandboxed)
 }
 
@@ -931,10 +948,13 @@ pub async fn run_rules(
                 None => all.default_workspace().clone(),
             },
         });
-    let choice = match &record {
-        Some(record) => sandbox_choice_of(store.agent_runs().await?.get(&record.id)),
-        None => None,
+    let runs = match &record {
+        Some(_) => store.agent_runs().await?,
+        None => std::collections::HashMap::new(),
     };
+    let run = record.as_ref().and_then(|record| runs.get(&record.id));
+    let choice = sandbox_choice_of(run);
+    let computer = run.is_some_and(|run| run.computer);
     let workspace = choosing(&workspace, choice);
     let org = match &workspace.server {
         Some(ServerBinding { url, org: Some(org) }) => {
@@ -960,7 +980,7 @@ pub async fn run_rules(
     let project =
         record.as_ref().map(|record| record.repo.clone()).or_else(|| here.as_ref().and_then(|repo| repo.project().ok()));
     let token = mint_run_token(&store, thread, &workspace.id, project.as_deref(), reach.is_some()).await?;
-    Ok(RunRules { workspace, locks, env, token, reach, args: None, policy })
+    Ok(RunRules { workspace, locks, env, token, reach, args: None, policy, computer })
 }
 
 /// What a run is held to: the agent's own locks, the workspace's
@@ -1046,7 +1066,7 @@ impl Core {
             }
             None => None,
         };
-        Ok(RunRules { workspace, locks, env, token, reach, args, policy })
+        Ok(RunRules { workspace, locks, env, token, reach, args, policy, computer: self.computer_added(thread) })
     }
 }
 

@@ -8,6 +8,7 @@ Run an agent CLI (claude, codex, qudiks, gemini, agy, opencode, copilot) with Si
 
 - `<AGENT>`
 - `--isolated`: Work in a managed checkout instead of the current one
+- `--computer`: Give the new thread computer use, when its workspace's rules allow it
 - `<ARGS>`: Arguments passed on to the agent
 
 ## `silt chat`
@@ -24,6 +25,7 @@ Start a chat: an agent CLI in a new folder of its own rather than a project, rec
 Run Claude Code with Silt recording the session and every file edit
 
 - `--isolated`: Work in a managed checkout instead of the current one
+- `--computer`: Give the new thread computer use, when its workspace's rules allow it
 - `<ARGS>`: Arguments passed on to the agent
 
 ## `silt codex`
@@ -31,6 +33,7 @@ Run Claude Code with Silt recording the session and every file edit
 Run Codex with Silt recording the session and every file edit
 
 - `--isolated`: Work in a managed checkout instead of the current one
+- `--computer`: Give the new thread computer use, when its workspace's rules allow it
 - `<ARGS>`: Arguments passed on to the agent
 
 ## `silt qudiks`
@@ -38,6 +41,7 @@ Run Codex with Silt recording the session and every file edit
 Run Qudiks, the Codex fork for GitHub Copilot and local endpoints, with Silt recording the session and every file edit
 
 - `--isolated`: Work in a managed checkout instead of the current one
+- `--computer`: Give the new thread computer use, when its workspace's rules allow it
 - `<ARGS>`: Arguments passed on to the agent
 
 ## `silt gemini`
@@ -45,6 +49,7 @@ Run Qudiks, the Codex fork for GitHub Copilot and local endpoints, with Silt rec
 Run Gemini CLI with Silt recording the session and every file edit
 
 - `--isolated`: Work in a managed checkout instead of the current one
+- `--computer`: Give the new thread computer use, when its workspace's rules allow it
 - `<ARGS>`: Arguments passed on to the agent
 
 ## `silt agy`
@@ -52,6 +57,7 @@ Run Gemini CLI with Silt recording the session and every file edit
 Run Antigravity CLI with Silt recording the session and every file edit
 
 - `--isolated`: Work in a managed checkout instead of the current one
+- `--computer`: Give the new thread computer use, when its workspace's rules allow it
 - `<ARGS>`: Arguments passed on to the agent
 
 ## `silt opencode`
@@ -59,6 +65,7 @@ Run Antigravity CLI with Silt recording the session and every file edit
 Run OpenCode with Silt recording the session and every file edit
 
 - `--isolated`: Work in a managed checkout instead of the current one
+- `--computer`: Give the new thread computer use, when its workspace's rules allow it
 - `<ARGS>`: Arguments passed on to the agent
 
 ## `silt copilot`
@@ -66,6 +73,7 @@ Run OpenCode with Silt recording the session and every file edit
 Run GitHub Copilot CLI with Silt recording the session and every file edit
 
 - `--isolated`: Work in a managed checkout instead of the current one
+- `--computer`: Give the new thread computer use, when its workspace's rules allow it
 - `<ARGS>`: Arguments passed on to the agent
 
 ## `silt track`
@@ -226,7 +234,7 @@ Show which servers this machine syncs with
 
 ## `silt thread`
 
-Delete, restore or purge a thread
+Delete, restore, purge or share a thread, or add computer use to it
 
 ### `silt thread delete`
 
@@ -263,6 +271,13 @@ Let someone edit a thread of yours with you, or stop it with --remove
 
 - `<THREAD>`
 - `<USER>`
+- `--remove`
+
+### `silt thread computer`
+
+Give a thread's agent the computer tools from its next start, or take them away with --remove
+
+- `<THREAD>`
 - `--remove`
 
 ### `silt thread link`

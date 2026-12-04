@@ -1,6 +1,6 @@
-//! Computer use (ADR 0161): a workspace whose rules allow it gives its
-//! agents the computer tools, as a server of their own beside Silt's, in
-//! their model family's format.
+//! Computer use (ADR 0161): a thread that adds it, in a workspace whose
+//! rules allow it, gives its agent the computer tools, as a server of their
+//! own beside Silt's, in their model family's format.
 
 mod common;
 
@@ -36,17 +36,42 @@ fn args(server: &Value) -> Vec<String> {
 }
 
 #[test]
-fn a_workspace_that_allows_computer_use_gives_its_agents_the_computer_tools() {
+fn a_thread_that_adds_computer_use_gives_its_agent_the_computer_tools() {
     let root = tempfile::tempdir().expect("temp dir");
     let origin = origin(root.path());
     let server = Server::start(&root.path().join("server"));
     let laptop = Machine::new(root.path(), "laptop", &origin, &server);
 
-    laptop.silt(&["claude"]);
-    assert!(servers(&laptop)["computer"].is_null(), "off unless the rules allow it: {}", servers(&laptop));
+    let refused = laptop.run_with(&["claude", "--computer"], &[]);
+    assert!(!refused.status.success(), "a workspace whose rules keep it off refuses adding it");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("off in Default's rules"), "{refused:?}");
 
     assert!(laptop.silt(&["workspace", "policy", "Default", "--computer", "virtual"]).status.success());
     laptop.silt(&["claude"]);
+    let listed = servers(&laptop);
+    assert!(listed["computer"].is_null(), "off in a thread until it's added, whatever the rules allow: {listed}");
+    let after = |args: &[String], flag: &str| args.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
+    let first = after(&args(&listed["silt"]), "--thread");
+
+    assert!(laptop.silt(&["thread", "computer", &first]).status.success());
+    laptop.silt(&["resume", &first]);
+    let resumed = servers(&laptop);
+    if cfg!(target_os = "linux") {
+        assert!(!resumed["computer"].is_null(), "added, its next start gets it: {resumed}");
+        let token = after(&args(&resumed["computer"]), "--token");
+        assert!(laptop.silt(&["thread", "computer", &first, "--remove"]).status.success());
+        let removed = exchange(
+            &laptop,
+            &["mcp", "--thread", &first, "--computer", "claude", "--token", &token],
+            &[json!({"method": "tools/call", "params": {"name": "screenshot", "arguments": {}}})],
+        );
+        let said = removed[0]["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(said.contains("isn't on in this thread"), "a run that started with it is refused once removed: {said}");
+        laptop.silt(&["resume", &first]);
+        assert!(servers(&laptop)["computer"].is_null(), "removed, its next start goes without: {}", servers(&laptop));
+    }
+
+    laptop.silt(&["claude", "--computer"]);
     let listed = servers(&laptop);
     if !cfg!(target_os = "linux") {
         assert!(listed["computer"].is_null(), "only Linux has a desktop to drive so far: {listed}");
@@ -54,7 +79,6 @@ fn a_workspace_that_allows_computer_use_gives_its_agents_the_computer_tools() {
     }
     let computer = args(&listed["computer"]);
     let silt = args(&listed["silt"]);
-    let after = |args: &[String], flag: &str| args.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
     assert_eq!(after(&computer, "--computer"), "claude", "Claude Code gets Claude's own format");
     assert_eq!(after(&computer, "--token"), after(&silt, "--token"), "the run's token");
     let thread = after(&silt, "--thread");
@@ -134,7 +158,7 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
     let policy = ["workspace", "policy", "Default", "--computer", "virtual", "--network", "none"];
     assert!(laptop.silt(&policy).status.success());
     assert!(laptop.silt(&["daemon", "start"]).status.success());
-    laptop.silt(&["claude"]);
+    laptop.silt(&["claude", "--computer"]);
     let computer = args(&servers(&laptop)["computer"]);
     let after = |flag: &str| computer.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
     let (thread, token) = (after("--thread"), after("--token"));
@@ -289,11 +313,11 @@ fn a_cli_s_own_computer_use_is_used_only_where_it_has_one() {
     let settings = || fs::read_to_string(laptop.agents.join("logs/claude-settings")).expect("Claude got settings");
 
     assert!(laptop.silt(&["workspace", "policy", "Default", "--computer", "virtual"]).status.success());
-    laptop.silt(&["claude"]);
+    laptop.silt(&["claude", "--computer"]);
     assert!(settings().contains("mcp__computer-use"), "its own is off unless given: {}", settings());
 
     assert!(laptop.silt(&["workspace", "policy", "Default", "--computer-builtin", "on"]).status.success());
-    let run = laptop.silt(&["claude"]);
+    let run = laptop.silt(&["claude", "--computer"]);
     let listed = servers(&laptop);
     if cfg!(target_os = "macos") {
         assert!(listed["computer"].is_null(), "its own instead of Silt's: {listed}");
@@ -362,7 +386,7 @@ fn an_agent_reads_and_acts_on_a_window_s_accessibility_tree() {
     let policy = ["workspace", "policy", "Default", "--computer", "virtual", "--network", "none"];
     assert!(laptop.silt(&policy).status.success());
     assert!(laptop.silt(&["daemon", "start"]).status.success());
-    laptop.silt(&["claude"]);
+    laptop.silt(&["claude", "--computer"]);
     let computer = args(&servers(&laptop)["computer"]);
     let after = |flag: &str| computer.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
     let (thread, token) = (after("--thread"), after("--token"));
@@ -524,7 +548,7 @@ fn an_agent_drives_only_the_apps_the_person_grants_on_their_desktop() {
     assert!(laptop.silt_with(&["daemon", "start"], &[("DISPLAY", &person.name)]).status.success());
     let policy = ["workspace", "policy", "Default", "--computer", "host", "--silt-sandbox", "off", "--network", "none"];
     assert!(laptop.silt(&policy).status.success());
-    laptop.silt(&["claude"]);
+    laptop.silt(&["claude", "--computer"]);
     let computer = args(&servers(&laptop)["computer"]);
     assert!(computer.contains(&"--host".to_owned()), "a run outside the sandbox may ask: {computer:?}");
     let after = |flag: &str| computer.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
@@ -606,7 +630,7 @@ fn an_agent_drives_only_the_apps_the_person_grants_on_their_desktop() {
     assert!(mcp("launch", json!({"command": "xterm"}))["isError"] == true, "nothing is started on the person's desktop");
 
     // One run at a time: another run of the workspace is told so.
-    laptop.silt(&["claude"]);
+    laptop.silt(&["claude", "--computer"]);
     let other = args(&servers(&laptop)["computer"]);
     let other_token = other.iter().skip_while(|arg| *arg != "--token").nth(1).cloned().expect("its token");
     assert_ne!(other_token, token);
@@ -665,7 +689,7 @@ fn a_sandboxed_run_never_reaches_the_persons_desktop() {
     let policy = ["workspace", "policy", "Default", "--computer", "host", "--silt-sandbox", "on", "--network", "none"];
     assert!(laptop.silt(&policy).status.success());
     assert!(laptop.silt(&["daemon", "start"]).status.success());
-    laptop.silt(&["claude"]);
+    laptop.silt(&["claude", "--computer"]);
     let computer = args(&servers(&laptop)["computer"]);
     assert!(!computer.contains(&"--host".to_owned()), "not offered: {computer:?}");
     let after = |flag: &str| computer.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
@@ -770,7 +794,7 @@ fn the_local_agent_sees_and_drives_the_desktop_in_its_models_own_format() {
             said && laptop.web("GET", &format!("/api/threads/{thread}/live"), None)["agent"]["state"] == "idle"
         })
     };
-    let start = json!({"agent": "local", "chat": true, "prompt": "Hello", "preset": "full_access"});
+    let start = json!({"agent": "local", "chat": true, "prompt": "Hello", "preset": "full_access", "computer": true});
     let thread = laptop.web("POST", "/api/agents/start", Some(start)).as_str().expect("the new chat").to_owned();
     assert!(replied(&thread, "Heard: Hello"), "{}", laptop.daemon_log());
     let first = requests().remove(0);
