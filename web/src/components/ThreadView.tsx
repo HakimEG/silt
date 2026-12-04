@@ -96,6 +96,7 @@ import { FilesByStats } from './StatDiff'
 import { HandoffBody, OnlyHereNote } from './Handoff'
 import { useHandoffRows } from '../handoff'
 import { Markdown } from './Markdown'
+import { type FileLink, FileLinks } from '../fileLinks'
 import { Mock } from './Mock'
 import { mocksOn } from '../mocks'
 import { DrawerButton, Page } from './Page'
@@ -124,6 +125,7 @@ import { SeasonalLights, ThreadSnow } from './Seasonal'
 // Drawn again only when what it shows changes: beside the conversation, every key typed and every word streamed
 // drew it, decoding and parsing the artifact each time.
 const ArtifactViewer = lazy(() => import('./Artifacts').then((module) => ({ default: memo(module.ArtifactViewer) })))
+const FileViewer = lazy(() => import('./FileViewer').then((module) => ({ default: memo(module.FileViewer) })))
 const ArtifactList = lazy(() => import('./Artifacts').then((module) => ({ default: module.ArtifactList })))
 const ThreadDesignPanel = lazy(() => import('./DesignSystems').then((module) => ({ default: module.ThreadDesignPanel })))
 
@@ -1805,6 +1807,22 @@ function Here({ people }: { people: { user: string; device: string }[] }) {
 
 type InspectorTab = 'design' | 'changes' | 'artifacts' | 'details'
 
+/** Links in the thread's replies to its files open them in the panel. */
+function ThreadFileLinks({
+  thread,
+  repo,
+  open,
+  children,
+}: {
+  thread: string
+  repo: string | null
+  open: (link: FileLink) => void
+  children: ReactNode
+}) {
+  const links = useMemo(() => ({ thread, repo, base: '', open }), [thread, repo, open])
+  return <FileLinks.Provider value={links}>{children}</FileLinks.Provider>
+}
+
 const NO_PEOPLE: Presence[] = []
 const NO_TURNS: TurnInfo[] = []
 const NO_PLAN_CALLS: ReadonlySet<string> = new Set()
@@ -2083,6 +2101,9 @@ function ThreadBody({
   // The artifact the panel shows (ADR 0068), and whether it takes the conversation's space too.
   const [opened, setOpened] = useState<Opened | null>(null)
   const [full, setFull] = useState(false)
+  // The file a link in the conversation opened in the panel, in place of its tabs; `times` shows it afresh when the
+  // same link is followed again.
+  const [file, setFile] = useState<{ link: FileLink; times: number } | null>(null)
   const [detail, setDetail] = useDetailChoice()
   const [grouping, setGrouping] = useGroupingChoice()
   const [thoughts, setThoughts] = useState({ open: false, times: 0 })
@@ -2157,10 +2178,23 @@ function ThreadBody({
   ])
   const groups = useMemo(() => artifactsOf(entries), [entries])
   const images = useMemo(() => shownImagesOf(entries), [entries])
+  const openFile = useCallback((link: FileLink) => {
+    setFile((was) => ({ link, times: (was?.times ?? 0) + 1 }))
+    if (window.matchMedia('(max-width: 1023px)').matches) setSheet(true)
+    else setPanel(true)
+  }, [])
+  const closeFile = useCallback(() => setFile(null), [])
+  const closeFilePanel = useCallback(() => {
+    setFile(null)
+    setSheet(false)
+    setPanel(false)
+  }, [])
+  const repo = summary?.repo ?? null
   const openArtifact = useCallback(
     (id: string, version: number | null = null) => {
       const group = groups.find((candidate) => candidate.id === id)
       const newest = group?.versions[group.versions.length - 1]?.artifact.version
+      setFile(null)
       setOpened({ id, version: version === newest ? null : version })
       setTab('artifacts')
       if (window.matchMedia('(max-width: 1023px)').matches) setSheet(true)
@@ -2315,6 +2349,7 @@ function ThreadBody({
   const showChanges = () => {
     const phone = window.matchMedia('(max-width: 1023px)').matches
     if (phone) {
+      setFile(null)
       setTab('changes')
       setSheet(true)
       return
@@ -2322,6 +2357,7 @@ function ThreadBody({
     // Only opens and closes it, whichever tab it's on, as D does: its tabs switch what it shows.
     if (panel) {
       setFull(false)
+      setFile(null)
       setPanel(false)
     } else setPanel(true)
   }
@@ -2340,7 +2376,18 @@ function ThreadBody({
     lastRow?.kind === 'turn' &&
     sinceWrote(piecesOf(lastRow.entries, tasks), tasks).activity.length > 0
 
-  return (
+  // Where going back from a file returns to, named as the panel's tab.
+  const backTo =
+    tab === 'design'
+      ? (designTitle ?? 'Design')
+      : tab === 'artifacts'
+        ? 'Artifacts'
+        : tab === 'details'
+          ? 'Details'
+          : isChat(summary?.repo)
+            ? 'Files'
+            : 'Changes'
+  const page = (
     <ArtifactActions.Provider value={artifactActions}>
       <TasksContext.Provider value={tasks}>
         <StoppableTasks.Provider value={stoppable}>
@@ -2357,11 +2404,28 @@ function ThreadBody({
                           inspectorLabel="thread details"
                           inspectorWidth={480}
                           columnRef={column}
-                          sheet={{ open: sheet, onClose: () => setSheet(false), bare: tab === 'artifacts' && opened !== null }}
-                          full={full && tab === 'artifacts' && opened !== null}
+                          sheet={{
+                            open: sheet,
+                            onClose: () => setSheet(false),
+                            bare: file !== null || (tab === 'artifacts' && opened !== null),
+                          }}
+                          full={full && file === null && tab === 'artifacts' && opened !== null}
                           inspector={
                             (panel || sheet) &&
-                            (tab === 'artifacts' && opened ? (
+                            (file ? (
+                              <Suspense fallback={null}>
+                                <FileViewer
+                                  key={`${file.link.path}#${file.times}`}
+                                  thread={thread}
+                                  repo={repo}
+                                  file={file.link}
+                                  onOpen={openFile}
+                                  back={backTo}
+                                  onBack={closeFile}
+                                  onClose={closeFilePanel}
+                                />
+                              </Suspense>
+                            ) : tab === 'artifacts' && opened ? (
                               <Suspense fallback={null}>
                                 <ArtifactViewer
                                   thread={thread}
@@ -2603,6 +2667,11 @@ function ThreadBody({
         </StoppableTasks.Provider>
       </TasksContext.Provider>
     </ArtifactActions.Provider>
+  )
+  return (
+    <ThreadFileLinks thread={thread} repo={repo} open={openFile}>
+      {page}
+    </ThreadFileLinks>
   )
 }
 

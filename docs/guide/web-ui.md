@@ -73,6 +73,8 @@ Commands stand on their own, as `$ command` with the last lines of their output,
 
 **Messages.** Hovering a message copies it. On a prompt after the first, the pencil forks the thread from the turn before it and puts the prompt in the fork's composer, to edit and send again.
 
+**Links to files.** A link in a reply to a file of the thread, such as `docs/adr/0164-deep-research.md`, `src/lib.rs#L12` or `src/lib.rs:12-16`, opens the file beside the conversation, in place of the panel's tabs; ‹ goes back to them. A Markdown file shows rendered, with **Source** for its text; other files show their lines, with the linked ones marked. The header copies a link to the file and opens its own page, as a modified click on the link does. A link to a file the thread doesn't have says so.
+
 **Changes.** The panel's toggle in the header counts what the thread changed, and opens the changes beside the conversation; **Expand** in the panel's header shows them across the page. On a fork, the header has **Offer as merge request**. Details names the branch the thread's latest commit went on, beside its commits.
 
 **Prompting.** ⏎ sends and ⇧⏎ starts a new line. There's no send arrow, except on a touch screen, where ⏎ starts a new line and the arrow sends.

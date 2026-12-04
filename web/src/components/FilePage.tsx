@@ -1,7 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams, useRouterState } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { api, blobUrl, short, type FileMedia as Shown, type NotKeptFile, type UnrecordedFile, type WaitingFile } from '../api'
+import {
+  api,
+  blobUrl,
+  short,
+  type FileAt,
+  type FileMedia as Shown,
+  type NotKeptFile,
+  type UnrecordedFile,
+  type WaitingFile,
+} from '../api'
 import { formatOf, isAudio, isVideo, sizeOf, VIEWER_EDGE } from '../mediaInfo'
 import { appHref, filePath, type LineRange, linesHash, parseLines } from '../permalink'
 import { keys, message } from '../query'
@@ -63,14 +72,7 @@ export function FilePage() {
         )}
       </div>
       {file.error && <p className="text-danger">{message(file.error)}</p>}
-      {file.data?.media && <FileMedia thread={id} path={path} media={file.data.media} />}
-      {file.data?.unrecorded && <Unrecorded thread={id} path={path} file={file.data.unrecorded} pinned={at !== undefined} />}
-      {file.data?.not_kept && <NotKept thread={id} path={path} file={file.data.not_kept} pinned={at !== undefined} />}
-      {file.data?.text === null &&
-        !file.data.media &&
-        !file.data.unrecorded &&
-        !file.data.not_kept &&
-        (waiting ? <NotHere file={waiting} /> : <p className="text-sm text-fg-2">A binary file.</p>)}
+      {file.data && <FileOther thread={id} path={path} file={file.data} pinned={at !== undefined} waiting={waiting} />}
       {file.data?.text != null && (
         <pre data-testid="file" className="overflow-x-auto rounded-md border border-line font-mono text-xs leading-5">
           {file.data.text
@@ -102,6 +104,27 @@ export function FilePage() {
       )}
     </div>
   )
+}
+
+/** What a file that isn't text shows: an image or a video to view, or where its content is when it isn't here. */
+export function FileOther({
+  thread,
+  path,
+  file,
+  pinned,
+  waiting,
+}: {
+  thread: string
+  path: string
+  file: FileAt
+  pinned: boolean
+  waiting: WaitingFile | undefined
+}) {
+  if (file.media) return <FileMedia thread={thread} path={path} media={file.media} />
+  if (file.unrecorded) return <Unrecorded thread={thread} path={path} file={file.unrecorded} pinned={pinned} />
+  if (file.not_kept) return <NotKept thread={thread} path={path} file={file.not_kept} pinned={pinned} />
+  if (file.text === null) return waiting ? <NotHere file={waiting} /> : <p className="text-sm text-fg-2">A binary file.</p>
+  return null
 }
 
 /** FilePage in a plain page of the shell, until it's drawn as its board (ADR 0039). */

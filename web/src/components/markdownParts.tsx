@@ -4,6 +4,7 @@ import { type ReactElement, type ReactNode, isValidElement } from 'react'
 import { type Components } from 'react-markdown'
 import { cx } from '../ui'
 import { CodeBlock } from './Markdown'
+import { MarkdownLink } from './MarkdownLink'
 
 export function textOf(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
@@ -32,18 +33,7 @@ export const COMPONENTS: Components = {
       </code>
     )
   },
-  a({ href, children }) {
-    const outside = href !== undefined && /^https?:/.test(href)
-    return (
-      <a
-        href={href}
-        className="text-accent-fg underline decoration-line-strong underline-offset-2 hover:text-fg-1"
-        {...(outside ? { target: '_blank', rel: 'noreferrer noopener' } : {})}
-      >
-        {children}
-      </a>
-    )
-  },
+  a: ({ href, children }) => <MarkdownLink href={href}>{children}</MarkdownLink>,
   h1: ({ children }) => <h3 className="mt-3 mb-1 text-lg font-medium">{children}</h3>,
   h2: ({ children }) => <h4 className="mt-3 mb-1 text-base font-medium">{children}</h4>,
   h3: ({ children }) => <h5 className="mt-2 mb-1 text-sm font-semibold">{children}</h5>,

@@ -1,0 +1,1 @@
+- A link in an agent's reply to a file of the thread, such as `docs/adr/0164-deep-research.md` or `src/lib.rs:12`, opens the file beside the conversation instead of leaving the thread for a new one. Markdown files show rendered, with their source a click away; other files show their lines, with the linked ones marked. A modified click opens the file's own page.
