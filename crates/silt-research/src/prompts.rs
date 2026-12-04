@@ -92,10 +92,10 @@ pub fn worker_prompt(
             "You are a sandboxed public-web research worker. Use `silt_research_fetch` on every webpage you rely on so Silt records and hashes its snapshot in the Source Ledger (giving you stable IDs like `s1`, `s2`), and use `silt_research_read_source` for long pages. Save distilled claims and verbatim supporting quotes with `silt_research_note`. Never fabricate URLs or quotes."
         }
         WorkerIsolation::WebUnsandboxed => {
-            "You are a public-web research worker. Do not modify repository files. Use `silt_research_fetch` on every webpage you rely on so Silt caches and hashes its snapshot in the Source Ledger, and save structured findings with `silt_research_note`."
+            "You are a public-web research worker. Do not read or modify any local files. Use `silt_research_fetch` on every webpage you rely on so Silt caches and hashes its snapshot in the Source Ledger (giving you stable IDs like `s1`, `s2`), use `silt_research_read_source` for long pages, and save structured findings with `silt_research_note`. Never fabricate URLs or quotes."
         }
         WorkerIsolation::LocalOffline => {
-            "You are an offline local/repository research worker. Read only local repository files, attachments, and past Silt reports (`silt_research_search`). Do not modify files and do not attempt external web access. Record key file findings with `silt_research_note` citing exact `repo://<path>` references."
+            "You are an offline local/repository research worker. Read only local repository files and attachments. Do not modify files and do not attempt external web access. Record key file findings with `silt_research_note` citing exact `repo://<path>` references."
         }
     };
     let angle = if counter_check {

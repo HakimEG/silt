@@ -20,7 +20,8 @@ pub struct ResearchPolicy {
     /// Maximum concurrent workers per research run; [`RESEARCH_MAX_PARALLEL`] when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel: Option<u8>,
-    /// Require public web workers to run in Silt's sandbox (ADR 0093); refuses web workers if unavailable.
+    /// Never run web workers, the writer or the critic outside Silt's sandbox,
+    /// even where a machine has none and the person would allow it for a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_web_workers: Option<bool>,
     /// Restrict automated research workers and verifiers to these agents (and enables explicit ADR 0156 opt-in).
@@ -96,8 +97,6 @@ pub struct ResearchDefaults {
     pub max_parallel: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_plugin: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox_web_workers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_plan: Option<bool>,
 }

@@ -37,13 +37,24 @@ struct DaemonTools {
     token: Option<String>,
     /// A person watches the run in the web UI (ADR 0068).
     shows: bool,
+    /// What Deep Research was to the thread when last asked, and when (ADR 0164).
+    research: Option<(std::time::Instant, silt_mcp::Research)>,
 }
+
+/// How long what Deep Research is to a thread is taken as known.
+const RESEARCH_ROLE_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub fn serve(thread: &str, checkout: Option<PathBuf>, token: Option<String>, shows: bool) -> Result<(), Exn<CliError>> {
     let cwd = env::current_dir().or_raise(|| CliError("cannot read the current directory".into()))?;
     let token = token.or_else(|| env::var("SILT_RUN_TOKEN").ok()).filter(|token| !token.is_empty());
-    let mut tools =
-        DaemonTools { thread: thread.to_owned(), checkout: checkout.unwrap_or_else(|| cwd.clone()), cwd, token, shows };
+    let mut tools = DaemonTools {
+        thread: thread.to_owned(),
+        checkout: checkout.unwrap_or_else(|| cwd.clone()),
+        cwd,
+        token,
+        shows,
+        research: None,
+    };
     silt_mcp::serve(io::stdin().lock(), io::stdout().lock(), &mut tools).or_raise(|| CliError("the MCP connection failed".into()))
 }
 
@@ -303,6 +314,28 @@ impl silt_mcp::Backend for DaemonTools {
         Ok(format!("Use the {name} skill (its files are in {}):\n\n{body}", skill.dir.display()))
     }
 
+    fn research(&mut self) -> silt_mcp::Research {
+        if let Some((asked, research)) = self.research
+            && asked.elapsed() < RESEARCH_ROLE_FOR
+        {
+            return research;
+        }
+        let research = match self.ask::<silt_research::ResearchRole>(Request::ResearchRole { thread: Some(self.thread.clone()) })
+        {
+            Ok(silt_research::ResearchRole::Off) => silt_mcp::Research::Off,
+            Ok(silt_research::ResearchRole::On) => silt_mcp::Research::On,
+            Ok(silt_research::ResearchRole::WebWorker) => silt_mcp::Research::WebWorker,
+            Ok(silt_research::ResearchRole::LocalWorker) => silt_mcp::Research::LocalWorker,
+            Ok(silt_research::ResearchRole::Stage) => silt_mcp::Research::Stage,
+            // A run Silt started could be one of a research run's own: it gets nothing of Silt's
+            // until the daemon says otherwise. Without a token there is no run to be.
+            Err(_) if self.token.is_some() => return silt_mcp::Research::Stage,
+            Err(_) => return silt_mcp::Research::Off,
+        };
+        self.research = Some((std::time::Instant::now(), research));
+        research
+    }
+
     fn more_instructions(&mut self) -> Option<String> {
         // Claude Code keeps the project's memory natively and is told the
         // memory everywhere at launch; it sets CLAUDECODE for what it runs.
@@ -313,7 +346,8 @@ impl silt_mcp::Backend for DaemonTools {
     }
 
     fn extra(&mut self) -> Vec<Value> {
-        let memory = if silt_agents::memory::sharing(&paths::data_dir()) { memory_tools() } else { Vec::new() };
+        let isolated = silt_mcp::Backend::research(self).isolated();
+        let memory = if silt_agents::memory::sharing(&paths::data_dir()) && !isolated { memory_tools() } else { Vec::new() };
         let tools = self.plugin_tools();
         if tools.is_empty() {
             return memory;

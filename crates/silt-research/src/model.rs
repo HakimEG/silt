@@ -319,8 +319,17 @@ pub struct ResearchRunView {
     pub verifier_agent_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verifier_model: Option<String>,
+    /// The person allowed this run's web workers, writer and critic outside
+    /// Silt's sandbox, where it has none (ADR 0164).
     #[serde(default)]
-    pub sandbox_web_workers: bool,
+    pub unisolated_web: bool,
+    /// An agent started the run with `silt_research`, so it never runs web workers unsandboxed.
+    #[serde(default)]
+    pub started_by_agent: bool,
+    /// Nothing of this run may leave Silt's sandbox: the workspace's rules
+    /// require it, or an agent started the run.
+    #[serde(default)]
+    pub sandbox_required: bool,
     #[serde(default)]
     pub sandbox_available: bool,
     #[serde(default)]
@@ -403,4 +412,35 @@ pub struct ResearchApproveInput {
     pub sub_questions: Option<Vec<SubQuestion>>,
     #[serde(default)]
     pub local_only_fallback: bool,
+    /// Run web workers, the writer and the critic outside Silt's sandbox
+    /// where this machine has none. Only the person can choose this, and
+    /// never for a run an agent started or a workspace that requires the sandbox.
+    #[serde(default)]
+    pub allow_unisolated_web: bool,
+}
+
+/// What Deep Research is to a thread (ADR 0164), which decides the tools
+/// its agent gets and the requests Silt answers for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchRole {
+    /// The person never added Deep Research to the thread.
+    #[default]
+    Off,
+    /// The person added it: the thread's agent may start and follow runs.
+    On,
+    /// A run's public web worker: only the ledger's tools, nothing private.
+    WebWorker,
+    /// A run's offline worker on the repository and attachments.
+    LocalWorker,
+    /// A run's writer or critic, which works from its prompt alone.
+    Stage,
+}
+
+impl ResearchRole {
+    /// One of a run's own threads, kept apart from the person's workspace.
+    pub fn isolated(self) -> bool {
+        matches!(self, Self::WebWorker | Self::LocalWorker | Self::Stage)
+    }
 }

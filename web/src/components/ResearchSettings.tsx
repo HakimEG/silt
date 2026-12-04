@@ -150,7 +150,7 @@ function WorkspaceResearchCard({
     }),
   ]
 
-  const effectiveSandbox = sandboxLockedByOrg || (defaults.sandbox_web_workers ?? policy.sandbox_web_workers ?? true)
+  const effectiveSandbox = sandboxLockedByOrg || (policy.sandbox_web_workers ?? false)
   const effectiveMcpAllowed = !mcpLockedOffByOrg && (policy.mcp_allowed ?? true)
   const effectiveEffort = defaults.effort ?? 'standard'
   const effectiveParallel = Math.min(defaults.max_parallel ?? 4, orgMaxParallel ?? 8)
@@ -307,20 +307,20 @@ function WorkspaceResearchCard({
           </div>
         </div>
 
-        {/* Sandbox web workers */}
+        {/* Never let web research out of the sandbox */}
         <div className={ROW}>
           <div className="flex flex-col">
-            <span>Isolate public web workers</span>
+            <span>Keep web research in the sandbox</span>
             <span className="text-2xs text-fg-3">
-              Run web workers inside Silt&apos;s sandbox with no repo mount or private plugins
+              On a machine without Silt&apos;s sandbox, refuse web workers rather than let a run out of it
             </span>
           </div>
           <div className="flex items-center gap-2">
             <Switch
-              label={`Isolate public web workers in ${workspace.name}`}
+              label={`Keep web research in the sandbox in ${workspace.name}`}
               on={effectiveSandbox}
               disabled={sandboxLockedByOrg}
-              onChange={(checked) => onPatch({ sandbox_web_workers: checked }, { sandbox_web_workers: checked })}
+              onChange={(checked) => onPatch(undefined, { sandbox_web_workers: checked })}
             />
             {sandboxLockedByOrg && (
               <span className="inline-flex items-center gap-1 text-2xs text-fg-3">

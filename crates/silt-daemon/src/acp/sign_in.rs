@@ -331,8 +331,14 @@ impl Core {
             Some(model) => Some(self.models.installed(model).await?),
             None => None,
         };
-        let started_as =
-            RunStart { agent: &run.info.id, token: &run.token, workspace: &workspace, local_model: local_model.as_ref() };
+        let isolated = self.research.role(thread).isolated();
+        let started_as = RunStart {
+            agent: &run.info.id,
+            token: &run.token,
+            workspace: &workspace,
+            local_model: local_model.as_ref(),
+            isolated,
+        };
         self.agent_start(thread, &run.checkout, load, started_as).await
     }
 
@@ -374,9 +380,10 @@ impl Core {
         run.load = load;
         run.state = AgentState::Starting;
         run.queued.clear();
+        let isolated = self.research.role(thread).isolated();
         let folders = match run.sandbox.clone() {
-            Some((_, run_token, workspace)) => self.folders_for(thread, &run_token, &workspace),
-            None => BTreeMap::new(),
+            Some((_, run_token, workspace)) if !isolated => self.folders_for(thread, &run_token, &workspace),
+            _ => BTreeMap::new(),
         };
         let run = self.acp.get_mut(&thread).expect("caller checked");
         run.folders = folders.clone();
@@ -387,8 +394,10 @@ impl Core {
             workspace,
             thread: thread.to_string(),
             relayed,
+            isolated,
         });
-        spawn_agent(self.events.clone(), thread, token, run.info.clone(), self.data_dir.clone(), start, sandbox);
+        let confined = super::Confined { sandbox, isolated };
+        spawn_agent(self.events.clone(), thread, token, run.info.clone(), self.data_dir.clone(), start, confined);
         self.agent_changed(thread).await;
     }
 

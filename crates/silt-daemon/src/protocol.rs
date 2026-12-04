@@ -44,6 +44,7 @@ impl Request {
                 | Request::ResearchList
                 | Request::ResearchStatus { .. }
                 | Request::ResearchSearch { .. }
+                | Request::ResearchRole { .. }
                 | Request::Approvals { .. }
                 | Request::MrList { .. }
                 | Request::Projects
@@ -614,6 +615,11 @@ pub enum Request {
         finding: String,
         #[serde(default)]
         quote: Option<String>,
+    },
+    /// What Deep Research is to a thread, which decides its agent's tools (ADR 0164).
+    ResearchRole {
+        #[serde(default)]
+        thread: Option<String>,
     },
     /// Who wrote each line of `path`, as seen from `cwd` (ADR 0042).
     Blame {

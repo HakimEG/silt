@@ -2473,7 +2473,8 @@ mcp_allowed?: boolean | null,
  */
 max_parallel?: number | null, 
 /**
- * Require public web workers to run in Silt's sandbox (ADR 0093); refuses web workers if unavailable.
+ * Never run web workers, the writer or the critic outside Silt's sandbox,
+ * even where a machine has none and the person would allow it for a run.
  */
 sandbox_web_workers?: boolean | null, 
 /**
@@ -2493,7 +2494,7 @@ export type ResearchDefaults = { lead?: Judge | null, worker?: Judge | null, ver
 /**
  * `quick`, `standard`, or `thorough`.
  */
-effort?: string | null, max_parallel?: number | null, search_plugin?: string | null, sandbox_web_workers?: boolean | null, review_plan?: boolean | null, };
+effort?: string | null, max_parallel?: number | null, search_plugin?: string | null, review_plan?: boolean | null, };
 
 export type Effort = "quick" | "standard" | "thorough";
 
@@ -2523,7 +2524,21 @@ export type ResearchStage = "scoping" | "awaiting_plan" | "investigating" | "syn
 
 export type VerificationStats = { total_claims: number, verified: number, partial: number, contradicted: number, unverified: number, broken: number, urls_checked: number, urls_ok: number, dois_checked: number, dois_valid: number, quotes_checked: number, quotes_matched: number, questions_covered: number, questions_total: number, };
 
-export type ResearchRunView = { id: string, thread: string, workspace: string, question: string, title: string, effort: Effort, sources_enabled: Array<SourceScope>, review_plan: boolean, max_parallel: number, stage: ResearchStage, lead_agent: string, lead_agent_name: string, lead_model?: string | null, worker_agent: string, worker_agent_name: string, worker_model?: string | null, verifier_agent?: string | null, verifier_agent_name?: string | null, verifier_model?: string | null, sandbox_web_workers: boolean, sandbox_available: boolean, offline: boolean, plan?: ResearchPlan | null, workers: Array<WorkerView>, sources: Array<SourceRecord>, notes: Array<EvidenceNote>, steers?: Array<string>, report_artifact_id?: string | null, report_version?: number | null, verification?: VerificationStats | null, error?: string | null, sandbox_blocked: boolean, started_ms: number, ended_ms?: number | null, };
+export type ResearchRunView = { id: string, thread: string, workspace: string, question: string, title: string, effort: Effort, sources_enabled: Array<SourceScope>, review_plan: boolean, max_parallel: number, stage: ResearchStage, lead_agent: string, lead_agent_name: string, lead_model?: string | null, worker_agent: string, worker_agent_name: string, worker_model?: string | null, verifier_agent?: string | null, verifier_agent_name?: string | null, verifier_model?: string | null, 
+/**
+ * The person allowed this run's web workers, writer and critic outside
+ * Silt's sandbox, where it has none (ADR 0164).
+ */
+unisolated_web: boolean, 
+/**
+ * An agent started the run with `silt_research`, so it never runs web workers unsandboxed.
+ */
+started_by_agent: boolean, 
+/**
+ * Nothing of this run may leave Silt's sandbox: the workspace's rules
+ * require it, or an agent started the run.
+ */
+sandbox_required: boolean, sandbox_available: boolean, offline: boolean, plan?: ResearchPlan | null, workers: Array<WorkerView>, sources: Array<SourceRecord>, notes: Array<EvidenceNote>, steers?: Array<string>, report_artifact_id?: string | null, report_version?: number | null, verification?: VerificationStats | null, error?: string | null, sandbox_blocked: boolean, started_ms: number, ended_ms?: number | null, };
 
 export type ResearchStartInput = { question: string, effort: Effort, sources: Array<SourceScope>, review_plan: boolean, max_parallel?: number | null, lead_agent?: string | null, lead_model?: string | null, worker_agent?: string | null, worker_model?: string | null, verifier_agent?: string | null, verifier_model?: string | null, 
 /**
@@ -2535,7 +2550,13 @@ thread?: string | null,
  */
 clone?: string | null, chat: boolean, workspace?: string | null, branch?: string | null, worktree: boolean, };
 
-export type ResearchApproveInput = { effort?: Effort | null, max_parallel?: number | null, sub_questions?: Array<SubQuestion> | null, local_only_fallback: boolean, };
+export type ResearchApproveInput = { effort?: Effort | null, max_parallel?: number | null, sub_questions?: Array<SubQuestion> | null, local_only_fallback: boolean, 
+/**
+ * Run web workers, the writer and the critic outside Silt's sandbox
+ * where this machine has none. Only the person can choose this, and
+ * never for a run an agent started or a workspace that requires the sandbox.
+ */
+allow_unisolated_web: boolean, };
 
 export type ClaimVerdict = "verified" | "partial" | "contradicted" | "unverified" | "broken";
 

@@ -4,7 +4,7 @@
 //! Source Ledger persistence, deterministic citation/quote verification, and
 //! independent Critic passes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 use silt_acp::Command;
 use silt_research::{
     CriticOutput, Effort, EvidenceNote, IsolationError, IsolationInput, PartitionedTask, PlanCoverage, RelatedReport,
-    ReportDocument, ReportSourceReviewed, ResearchApproveInput, ResearchPlan, ResearchRunView, ResearchStage, ResearchStartInput,
-    SourceKind, SourceRecord, SourceScope, SourceStatus, SubQuestion, VerificationStats, WorkerIsolation, WorkerState,
-    WorkerView, apply_critic_verdicts, apply_deterministic_checks, critic_prompt, extract_domain, extract_json_block,
-    fallback_report_from_prose, partition_sub_questions, planner_prompt, report_slug, report_to_markdown, validate_report,
-    worker_prompt, writer_prompt,
+    ReportDocument, ReportSourceReviewed, ResearchApproveInput, ResearchPlan, ResearchRole, ResearchRunView, ResearchStage,
+    ResearchStartInput, SourceKind, SourceRecord, SourceScope, SourceStatus, SubQuestion, VerificationStats, WorkerIsolation,
+    WorkerState, WorkerView, apply_critic_verdicts, apply_deterministic_checks, critic_prompt, extract_domain,
+    extract_json_block, fallback_report_from_prose, partition_sub_questions, planner_prompt, report_slug, report_to_markdown,
+    validate_report, worker_prompt, writer_prompt,
 };
 use silt_types::{BlobHash, ThreadId};
 use silt_workspace::{AgentKey, Judge, Network, Policy, Preset, SandboxChoice, Workspace, agent_key};
@@ -29,6 +29,8 @@ use crate::core::{Core, Event, now_ms, to_response};
 use crate::protocol::{AgentChoice, AgentSetting, BusEvent, Response, StartOptions};
 
 const RESEARCH_DIR: &str = "research";
+/// What each thread is to Deep Research, beside the runs in [`RESEARCH_DIR`].
+const THREADS_FILE: &str = "threads.json";
 const QUESTION_CHARS: usize = 20_000;
 const MCP_WAIT: Duration = Duration::from_secs(50);
 
@@ -51,6 +53,17 @@ struct RunInternal {
     changes: Option<Arc<watch::Sender<ResearchRunView>>>,
 }
 
+/// What each thread is to Deep Research, kept across restarts: the threads
+/// the person added it to, and a run's own threads, which stay isolated
+/// once their run is over, should anyone resume them.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct ThreadRoles {
+    #[serde(default)]
+    enabled: BTreeSet<ThreadId>,
+    #[serde(default)]
+    isolated: BTreeMap<ThreadId, (String, ResearchRole)>,
+}
+
 /// All deep research runs on this machine, persisted under `$SILT_HOME/research/`.
 #[derive(Default)]
 pub(crate) struct ResearchState {
@@ -58,12 +71,11 @@ pub(crate) struct ResearchState {
     internal: HashMap<String, RunInternal>,
     /// `worker_thread -> (run_id, worker_id)`
     worker_threads: HashMap<ThreadId, (String, String)>,
-    /// Threads that must never see private workspace plugins (public web workers & critic).
-    restricted_plugin_threads: HashMap<ThreadId, Option<String>>,
     /// Dedicated stage threads (`planner` / `writer` / `critic`) -> `(run_id, role)`.
     stage_threads: HashMap<ThreadId, (String, StageRole)>,
-    /// Forked child threads whose context must NOT be primed with their parent's conversation.
-    isolated_threads: HashSet<ThreadId>,
+    /// Forked planner threads, which start without their parent's conversation.
+    unprimed: HashSet<ThreadId>,
+    threads: ThreadRoles,
 }
 
 impl ResearchState {
@@ -73,7 +85,7 @@ impl ResearchState {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                if path.extension().and_then(|e| e.to_str()) != Some("json") || path.file_name() == Some(THREADS_FILE.as_ref()) {
                     continue;
                 }
                 if let Ok(bytes) = std::fs::read(&path)
@@ -96,16 +108,57 @@ impl ResearchState {
             }
         }
         runs.sort_by_key(|run| run.started_ms);
-        let mut state = Self { runs, ..Self::default() };
+        let threads = std::fs::read(dir.join(THREADS_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ThreadRoles>(&bytes).ok())
+            .unwrap_or_default();
+        let mut state = Self { runs, threads, ..Self::default() };
         for run in &state.runs {
             for worker in &run.workers {
                 if let Some(tid) = worker.thread.as_deref().and_then(|s| s.parse::<ThreadId>().ok()) {
                     state.worker_threads.insert(tid, (run.id.clone(), worker.id.clone()));
-                    state.isolated_threads.insert(tid);
+                    let role = if worker.isolation.is_web() { ResearchRole::WebWorker } else { ResearchRole::LocalWorker };
+                    state.threads.isolated.entry(tid).or_insert((run.id.clone(), role));
                 }
             }
         }
         state
+    }
+
+    fn save_threads(&self, data_dir: &Path) {
+        let dir = data_dir.join(RESEARCH_DIR);
+        let saved = std::fs::create_dir_all(&dir)
+            .and_then(|()| serde_json::to_vec_pretty(&self.threads).map_err(std::io::Error::other))
+            .map_err(CoreError::from)
+            .and_then(|bytes| crate::design::write_atomically(&dir.join(THREADS_FILE), &bytes));
+        if let Err(error) = saved {
+            warn!(%error, "saving which threads have deep research failed");
+        }
+    }
+
+    /// What Deep Research is to `thread`.
+    pub(crate) fn role(&self, thread: ThreadId) -> ResearchRole {
+        match self.threads.isolated.get(&thread) {
+            Some((_, role)) => *role,
+            None if self.threads.enabled.contains(&thread) => ResearchRole::On,
+            None => ResearchRole::Off,
+        }
+    }
+
+    /// Whether any thread is one of a run's own, so requests need checking.
+    pub(crate) fn any_isolated(&self) -> bool {
+        !self.threads.isolated.is_empty()
+    }
+
+    fn enable(&mut self, data_dir: &Path, thread: ThreadId) {
+        if self.threads.enabled.insert(thread) {
+            self.save_threads(data_dir);
+        }
+    }
+
+    fn isolate(&mut self, data_dir: &Path, thread: ThreadId, run_id: &str, role: ResearchRole) {
+        self.threads.isolated.insert(thread, (run_id.to_owned(), role));
+        self.save_threads(data_dir);
     }
 
     fn save_run(&self, data_dir: &Path, id: &str) {
@@ -151,25 +204,32 @@ impl ResearchState {
     /// True if `thread` is a forked research worker/stage thread that must start
     /// with a clean isolated context window (no parent conversation primer).
     pub(crate) fn is_isolated_thread(&self, thread: ThreadId) -> bool {
-        self.isolated_threads.contains(&thread)
+        self.role(thread).isolated() || self.unprimed.contains(&thread)
     }
 
-    /// If `thread` is a restricted public-web worker or critic, returns `Some(allowed_search_plugin)`
-    /// (which may be `None` meaning zero plugins allowed). Returns `None` for normal threads.
+    /// For a run's own thread, the one plugin it may call: a web worker its
+    /// run's search plugin, if any, and the rest none. `None` for every
+    /// other thread, which the workspace's rules alone decide.
     pub(crate) fn plugin_restriction(&self, thread: ThreadId) -> Option<Option<&str>> {
-        self.restricted_plugin_threads.get(&thread).map(|allowed| allowed.as_deref())
+        let (run_id, role) = self.threads.isolated.get(&thread)?;
+        let search = self.internal.get(run_id).and_then(|internal| internal.search_plugin.as_deref());
+        Some(if *role == ResearchRole::WebWorker { search } else { None })
     }
 
-    /// Resolves a thread (worker, lead, or parent thread) to `(run_id, optional worker_id)`.
-    pub(crate) fn run_for_thread(&self, thread: ThreadId) -> Option<(String, Option<String>)> {
-        if let Some((run_id, worker_id)) = self.worker_threads.get(&thread) {
-            return Some((run_id.clone(), Some(worker_id.clone())));
-        }
-        if let Some((run_id, _)) = self.stage_threads.get(&thread) {
-            return Some((run_id.clone(), None));
-        }
+    /// The latest run started in `thread`, for following it from there.
+    fn latest_run_in(&self, thread: ThreadId) -> Option<&ResearchRunView> {
         let tid = thread.to_string();
-        self.runs.iter().rev().find(|run| run.thread == tid).map(|run| (run.id.clone(), None))
+        self.runs.iter().rev().find(|run| run.thread == tid)
+    }
+
+    /// The run and worker of `thread` while that worker may use the ledger:
+    /// a worker of a run still investigating, whose turn is going.
+    fn working_worker(&self, thread: ThreadId) -> Result<(String, String, WorkerIsolation), CoreError> {
+        let not_now = || CoreError::Invalid("only a running deep research worker uses the Source Ledger".into());
+        let (run_id, worker_id) = self.worker_threads.get(&thread).ok_or_else(not_now)?;
+        let run = self.get(run_id).filter(|run| run.stage == ResearchStage::Investigating).ok_or_else(not_now)?;
+        let worker = run.workers.iter().find(|w| &w.id == worker_id && w.state == WorkerState::Running).ok_or_else(not_now)?;
+        Ok((run_id.clone(), worker_id.clone(), worker.isolation))
     }
 }
 
@@ -201,6 +261,40 @@ impl ResearchRules {
         }
         true
     }
+}
+
+/// The reach of a run's isolated thread: its network as its part and the
+/// workspace's rules allow, and none of the machine the person handed others:
+/// no folders, ports, address ranges, devices, GPU, Docker or ssh-agent.
+pub(crate) fn isolated_reach(reach: silt_workspace::Reach) -> silt_workspace::Reach {
+    silt_workspace::Reach {
+        devices: silt_workspace::Devices::None,
+        device_nodes: Vec::new(),
+        ranges: Vec::new(),
+        ports: Vec::new(),
+        paths: BTreeMap::new(),
+        gpu: false,
+        docker: false,
+        ssh_agent: false,
+        ..reach
+    }
+}
+
+/// What a run's isolated thread may ask of the daemon: its hooks' capture,
+/// its one plugin, what it is, and the ledger's tools, which check its part.
+pub(crate) fn isolated_may(request: &crate::protocol::Request) -> bool {
+    use crate::protocol::Request;
+    matches!(
+        request,
+        Request::Hook { .. }
+            | Request::PluginTools
+            | Request::PluginCall { .. }
+            | Request::PluginWait { .. }
+            | Request::ResearchRole { .. }
+            | Request::ResearchFetch { .. }
+            | Request::ResearchReadSource { .. }
+            | Request::ResearchNote { .. }
+    )
 }
 
 fn find_agent<'a>(agents: &'a [AgentChoice], wanted: &str) -> Option<&'a AgentChoice> {
@@ -334,6 +428,17 @@ fn pick_agents(
     })
 }
 
+/// Up to `limit` characters of `text` from character `offset`: where the
+/// window starts, its text, and how many characters `text` has.
+fn char_window(text: &str, offset: usize, limit: usize) -> (usize, &str, usize) {
+    let total = text.chars().count();
+    let start = offset.min(total);
+    let byte = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
+    let from = byte(start);
+    let to = from + text[from..].char_indices().nth(limit).map_or(text.len() - from, |(at, _)| at);
+    (start, &text[from..to], total)
+}
+
 fn default_fallback_plan(question: &str, sources: &[SourceScope], effort: Effort) -> ResearchPlan {
     let mut sub_questions = vec![SubQuestion {
         id: "q1".into(),
@@ -372,9 +477,7 @@ impl Core {
             return Ok(serde_json::to_value(run).unwrap_or(Value::Null));
         }
         if let Some(thread) = thread {
-            if let Some((run_id, _)) = self.research.run_for_thread(thread)
-                && let Some(run) = self.research.get(&run_id)
-            {
+            if let Some(run) = self.research.latest_run_in(thread) {
                 return Ok(serde_json::to_value(run).unwrap_or(Value::Null));
             }
             return Ok(json!({"runs": []}));
@@ -471,15 +574,22 @@ impl Core {
         let thread_ref = input.thread.clone().or_else(|| caller.map(|t| t.to_string()));
         let workspace = self.start_workspace(thread_ref.as_deref(), clone_path.as_deref(), input.workspace.as_deref())?;
         let policy = self.effective_policy(&workspace);
-        if caller.is_some() && policy.research.mcp_allowed == Some(false) {
-            return Err(CoreError::Invalid("this workspace's rules don't allow agents to start deep research".into()));
+        if let Some(caller) = caller {
+            if self.research.role(caller) != ResearchRole::On {
+                return Err(CoreError::Invalid(
+                    "Deep Research isn't on in this thread; the person adds it from the composer's + menu".into(),
+                ));
+            }
+            if policy.research.mcp_allowed == Some(false) {
+                return Err(CoreError::Invalid("this workspace's rules don't allow agents to start deep research".into()));
+            }
         }
 
         let offline = crate::network::allowed(&self.data_dir).offline || policy.local_only;
         let sandbox_available = crate::sandbox::unavailable(policy.backend.unwrap_or_default()).is_none();
-        let sandbox_required_by_policy = policy.research.sandbox_web_workers == Some(true) || policy.silt_sandbox;
-        let sandbox_web_workers =
-            policy.research.sandbox_web_workers.or(workspace.defaults.research.sandbox_web_workers).unwrap_or(true);
+        // A run an agent starts never leaves the sandbox: only the person may choose that.
+        let sandbox_required_by_policy =
+            policy.research.sandbox_web_workers == Some(true) || policy.silt_sandbox || caller.is_some();
         let max_parallel = input
             .max_parallel
             .or(workspace.defaults.research.max_parallel)
@@ -567,7 +677,9 @@ impl Core {
             verifier_agent: verifier.as_ref().map(|v| v.id.clone()),
             verifier_agent_name: verifier.as_ref().map(|v| v.name.clone()),
             verifier_model: verifier.as_ref().and_then(|v| v.model.clone()),
-            sandbox_web_workers,
+            unisolated_web: false,
+            started_by_agent: caller.is_some(),
+            sandbox_required: sandbox_required_by_policy,
             sandbox_available,
             offline,
             plan: (!related.is_empty()).then(|| ResearchPlan {
@@ -589,6 +701,10 @@ impl Core {
             ended_ms: None,
         };
 
+        // Starting a run is how the person adds Deep Research to a thread.
+        if caller.is_none() {
+            self.research.enable(&self.data_dir, parent_thread);
+        }
         let (tx, _) = watch::channel(view.clone());
         self.research.runs.push(view.clone());
         self.research.internal.insert(
@@ -668,9 +784,11 @@ impl Core {
         });
     }
 
-    /// Launches a Planner, Writer, or Critic ACP turn. If `parent_thread` is idle
-    /// and this is Planner/Writer, runs directly on `parent_thread`; otherwise
-    /// forks an isolated child thread so an active parent turn never deadlocks.
+    /// Launches a Planner, Writer, or Critic ACP turn. The planner works from
+    /// the question alone, so it runs in the parent thread when that agent is
+    /// idle, else in a fork that starts without the parent's conversation. The
+    /// writer and critic read what workers brought back from the web: each
+    /// runs in an isolated fork of its own, offline in Silt's sandbox (ADR 0164).
     async fn start_stage_turn(
         &mut self,
         run_id: &str,
@@ -685,10 +803,10 @@ impl Core {
             .ok_or_else(|| CoreError::Invalid(format!("agent {agent_id} is not available")))?
             .clone();
         let settings = model_setting_pair(&agent, model);
+        let isolated = role != StageRole::Planner;
+        let sandbox = if isolated { self.stage_sandbox(run_id)? } else { None };
 
-        let use_parent =
-            matches!(role, StageRole::Planner | StageRole::Writer) && !self.acp.get(&parent_thread).is_some_and(|r| r.working());
-
+        let use_parent = !isolated && !self.acp.get(&parent_thread).is_some_and(|r| r.working());
         let target_thread = if use_parent {
             parent_thread
         } else {
@@ -702,13 +820,14 @@ impl Core {
             self.append_conv(family, child, silt_log::Author::User, silt_log::ConvOp::Title(label.into())).await?;
             self.register_thread_now(child).await?;
             self.take_lease(child).await?;
-            let scratch = self.data_dir.join(RESEARCH_DIR).join(run_id).join(format!("stage-{label:?}").to_lowercase());
+            let scratch = self.data_dir.join(RESEARCH_DIR).join(run_id).join(format!("stage-{role:?}").to_lowercase());
             std::fs::create_dir_all(&scratch)?;
             let record = self.bind_checkout(child, &scratch, false).await?;
             self.start_checkout(record, BTreeMap::new())?;
-            self.research.isolated_threads.insert(child);
-            if role == StageRole::Critic {
-                self.research.restricted_plugin_threads.insert(child, None);
+            if isolated {
+                self.research.isolate(&self.data_dir, child, run_id, ResearchRole::Stage);
+            } else {
+                self.research.unprimed.insert(child);
             }
             child
         };
@@ -727,11 +846,26 @@ impl Core {
         if running_idle {
             self.send_prompt(target_thread, "Silt", &prompt, crate::acp::Given::default()).await?;
         } else {
-            let options = StartOptions { settings, preset: Some(Preset::Plan), prompt: Some(prompt), ..StartOptions::default() };
+            let options =
+                StartOptions { settings, preset: Some(Preset::Plan), sandbox, prompt: Some(prompt), ..StartOptions::default() };
             self.acp_start(Some(&target_thread.to_string()), None, &agent.id, options).await?;
             self.first_from(target_thread, "Silt Deep Research".into());
         }
         Ok(target_thread)
+    }
+
+    /// The sandbox a run's writer or critic starts in: Silt's, offline. Where
+    /// there is none, they run outside it only when nothing they read came
+    /// from the web, or the person allowed this run outside the sandbox.
+    fn stage_sandbox(&self, run_id: &str) -> Result<Option<SandboxChoice>, CoreError> {
+        let run = self.research.get(run_id).ok_or_else(|| CoreError::Invalid(format!("no research run {run_id}")))?;
+        if run.sandbox_available {
+            return Ok(Some(SandboxChoice { on: true, network: Network::None, ..SandboxChoice::default() }));
+        }
+        if run.unisolated_web || !run.workers.iter().any(|worker| worker.isolation.is_web()) {
+            return Ok(None);
+        }
+        Err(CoreError::Invalid(IsolationError::SandboxRequiredForWeb.to_string()))
     }
 
     /// Approves a drafted plan (with optional edits/effort/max_parallel overrides)
@@ -761,27 +895,28 @@ impl Core {
             .unwrap_or((!self.is_chat(parent), policy.research.sandbox_web_workers == Some(true) || policy.silt_sandbox));
 
         let iso_input = IsolationInput {
-            sandbox_web_workers: run.sandbox_web_workers,
             sandbox_available: run.sandbox_available,
-            sandbox_required_by_policy,
+            sandbox_required_by_policy: sandbox_required_by_policy || run.started_by_agent,
+            allow_unisolated_web: input.allow_unisolated_web,
             local_only: policy.local_only || input.local_only_fallback,
             offline: run.offline,
             has_repo,
         };
         let tasks = match partition_sub_questions(&sub_questions, iso_input) {
             Ok(tasks) => tasks,
-            Err(IsolationError::SandboxRequiredForWeb) => {
+            Err(error @ (IsolationError::SandboxRequiredForWeb | IsolationError::SandboxRequiredByPolicy)) => {
                 if let Some(r) = self.research.get_mut(id) {
                     r.sandbox_blocked = true;
-                    r.error = Some(IsolationError::SandboxRequiredForWeb.to_string());
+                    r.error = Some(error.to_string());
                 }
                 self.research.save_run(&self.data_dir, id);
                 self.research.notify(id);
                 self.announce(BusEvent::Research);
-                return Err(CoreError::Invalid(IsolationError::SandboxRequiredForWeb.to_string()));
+                return Err(CoreError::Invalid(error.to_string()));
             }
             Err(err) => return Err(CoreError::Invalid(err.to_string())),
         };
+        let unisolated_web = tasks.iter().any(|task| task.isolation == WorkerIsolation::WebUnsandboxed);
 
         let workers: Vec<WorkerView> = tasks
             .iter()
@@ -808,6 +943,7 @@ impl Core {
         if let Some(r) = self.research.get_mut(id) {
             r.effort = effort;
             r.max_parallel = max_parallel;
+            r.unisolated_web = unisolated_web;
             r.sandbox_blocked = false;
             r.error = None;
             r.stage = ResearchStage::Investigating;
@@ -897,37 +1033,41 @@ impl Core {
 
         let search_plugin = self.research.internal.get(run_id).and_then(|i| i.search_plugin.clone());
 
-        // CaMeL-inspired isolation boundary:
-        // - Public web workers get an EMPTY scratch directory (zero repo access!) and no private plugins.
-        // - Local/repo workers bind the parent checkout read-only (`Preset::Plan`) with network off when sandboxed.
-        let sandbox = if worker.isolation.is_web() {
-            let scratch = self.data_dir.join(RESEARCH_DIR).join(run_id).join(format!("web-{}", worker.id));
-            std::fs::create_dir_all(&scratch)?;
-            let record = self.bind_checkout(child, &scratch, false).await?;
-            self.start_checkout(record, BTreeMap::new())?;
-            self.research.restricted_plugin_threads.insert(child, search_plugin.clone());
-            if worker.isolation == WorkerIsolation::WebSandboxed {
-                Some(SandboxChoice { on: true, network: Network::Full, ..SandboxChoice::default() })
-            } else {
-                None
+        // CaMeL-inspired isolation boundary (ADR 0164):
+        // - Public web workers get an empty scratch folder in Silt's sandbox, with the
+        //   web but none of the workspace: no repository, folders, devices, credentials,
+        //   memory or private plugins, and of Silt only the ledger's tools.
+        // - Local/repo workers read the parent checkout under `Preset::Plan`, offline
+        //   in the sandbox, and never see what came from the web.
+        let role = if worker.isolation.is_web() { ResearchRole::WebWorker } else { ResearchRole::LocalWorker };
+        let sandbox = match worker.isolation {
+            WorkerIsolation::WebSandboxed | WorkerIsolation::WebUnsandboxed => {
+                let scratch = self.data_dir.join(RESEARCH_DIR).join(run_id).join(format!("web-{}", worker.id));
+                std::fs::create_dir_all(&scratch)?;
+                let record = self.bind_checkout(child, &scratch, false).await?;
+                self.start_checkout(record, BTreeMap::new())?;
+                if worker.isolation == WorkerIsolation::WebSandboxed {
+                    Some(SandboxChoice { on: true, network: Network::Full, ..SandboxChoice::default() })
+                } else if run.unisolated_web {
+                    None
+                } else {
+                    return Err(CoreError::Invalid(IsolationError::SandboxRequiredForWeb.to_string()));
+                }
             }
-        } else {
-            let parent_checkout = self
-                .acp
-                .get(&parent)
-                .map(|r| r.checkout.clone())
-                .or_else(|| self.checkouts.values().find(|c| c.record.thread == parent).map(|c| c.record.path.clone()))
-                .unwrap_or_else(|| self.threads[&parent].repo_root.clone());
-            let record = self.bind_checkout(child, &parent_checkout, false).await?;
-            self.start_checkout(record, BTreeMap::new())?;
-            if run.sandbox_available {
-                Some(SandboxChoice { on: true, network: Network::None, ..SandboxChoice::default() })
-            } else {
-                None
+            WorkerIsolation::LocalOffline => {
+                let parent_checkout = self
+                    .acp
+                    .get(&parent)
+                    .map(|r| r.checkout.clone())
+                    .or_else(|| self.checkouts.values().find(|c| c.record.thread == parent).map(|c| c.record.path.clone()))
+                    .unwrap_or_else(|| self.threads[&parent].repo_root.clone());
+                let record = self.bind_checkout(child, &parent_checkout, false).await?;
+                self.start_checkout(record, BTreeMap::new())?;
+                run.sandbox_available.then(|| SandboxChoice { on: true, network: Network::None, ..SandboxChoice::default() })
             }
         };
 
-        self.research.isolated_threads.insert(child);
+        self.research.isolate(&self.data_dir, child, run_id, role);
         self.research.worker_threads.insert(child, (run_id.to_owned(), worker.id.clone()));
 
         if let Some(r) = self.research.get_mut(run_id)
@@ -1176,28 +1316,27 @@ impl Core {
     // ---- MCP worker tools: fetch / read_source / note ----
 
     /// Spawns a clean SSRF-safe HTTP fetch off-core and delivers `Event::ResearchFetched` back to `Core`.
+    /// Only a public web worker fetches, while its turn in an investigating run goes on:
+    /// anyone else would reach the web through the daemon, past their own sandbox.
     pub(crate) fn research_fetch(&self, thread: ThreadId, url: String, reply: oneshot::Sender<Response>) {
-        let Some((run_id, worker_id)) = self.research.run_for_thread(thread) else {
-            let _ = reply.send(Response::error("silt_research_fetch can only be called inside a deep research run"));
-            return;
+        let (run_id, worker_id) = match self.research.working_worker(thread) {
+            Ok((run_id, worker_id, isolation)) if isolation.is_web() => (run_id, worker_id),
+            Ok(_) => {
+                let _ = reply.send(Response::error(
+                    "local/repo workers run offline and cannot fetch public web URLs; use local files only",
+                ));
+                return;
+            }
+            Err(error) => {
+                let _ = reply.send(to_response::<()>(Err(error)));
+                return;
+            }
         };
-        let Some(run) = self.research.get(&run_id) else {
-            let _ = reply.send(Response::error("research run not found"));
-            return;
-        };
-        // Enforce CaMeL split: local offline workers may NEVER fetch public URLs!
-        if let Some(ref wid) = worker_id
-            && run.workers.iter().find(|w| &w.id == wid).is_some_and(|w| w.isolation == WorkerIsolation::LocalOffline)
-        {
-            let _ = reply
-                .send(Response::error("local/repo workers run offline and cannot fetch public web URLs; use local files only"));
-            return;
-        }
-        let offline = run.offline;
+        let offline = self.research.get(&run_id).is_none_or(|run| run.offline);
         let events = self.events.clone();
         tokio::spawn(async move {
             let result = crate::fetch::fetch_url(&url, offline).await;
-            let _ = events.send(Event::ResearchFetched { run_id, worker_id, result: Box::new(result), reply });
+            let _ = events.send(Event::ResearchFetched { run_id, worker_id: Some(worker_id), result: Box::new(result), reply });
         });
     }
 
@@ -1271,10 +1410,11 @@ impl Core {
         offset: usize,
         limit: usize,
     ) -> Result<Value, CoreError> {
-        let (run_id, _) = self
-            .research
-            .run_for_thread(thread)
-            .ok_or_else(|| CoreError::Invalid("silt_research_read_source requires an active research run".into()))?;
+        // Only a web worker reads fetched pages: a local worker never sees the web.
+        let (run_id, _, isolation) = self.research.working_worker(thread)?;
+        if !isolation.is_web() {
+            return Err(CoreError::Invalid("local/repo workers don't read fetched web sources".into()));
+        }
         let run = self.research.get(&run_id).ok_or_else(|| CoreError::Invalid("research run not found".into()))?;
         let source = run
             .sources
@@ -1293,20 +1433,17 @@ impl Core {
         let hash: BlobHash = hash_str.parse().map_err(|_| CoreError::Invalid("invalid source blob hash".into()))?;
         let bytes = self.store.blobs().get(hash).await?;
         let full = String::from_utf8_lossy(&bytes);
-        let limit = limit.clamp(256, 32_000);
-        let chars: Vec<char> = full.chars().collect();
-        let start = offset.min(chars.len());
-        let end = (start + limit).min(chars.len());
-        let chunk: String = chars[start..end].iter().collect();
+        let (start, chunk, total) = char_window(&full, offset, limit.clamp(256, 32_000));
+        let returned = chunk.chars().count();
         Ok(json!({
             "id": source.id,
             "title": source.title,
             "domain": source.domain,
             "url": source.url,
             "offset": start,
-            "returned_chars": chunk.chars().count(),
-            "total_chars": chars.len(),
-            "has_more": end < chars.len(),
+            "returned_chars": returned,
+            "total_chars": total,
+            "has_more": start + returned < total,
             "text": chunk
         }))
     }
@@ -1318,10 +1455,7 @@ impl Core {
         finding: String,
         quote: Option<String>,
     ) -> Result<EvidenceNote, CoreError> {
-        let (run_id, worker_id) = self
-            .research
-            .run_for_thread(thread)
-            .ok_or_else(|| CoreError::Invalid("silt_research_note requires an active research run".into()))?;
+        let (run_id, worker_id, _) = self.research.working_worker(thread)?;
         let finding = finding.trim().to_owned();
         if finding.is_empty() {
             return Err(CoreError::Invalid("finding cannot be empty".into()));
@@ -1353,7 +1487,7 @@ impl Core {
                     bytes: 0,
                     excerpt: quote.clone().unwrap_or_default(),
                     reason: None,
-                    worker_id: worker_id.clone(),
+                    worker_id: Some(worker_id.clone()),
                 });
                 resolved_ids.push(next);
             } else {
@@ -1362,7 +1496,7 @@ impl Core {
         }
         let note = EvidenceNote {
             id: format!("n{}", run.notes.len() + 1),
-            worker_id: worker_id.unwrap_or_else(|| "lead".into()),
+            worker_id,
             source_ids: resolved_ids,
             finding,
             quote: quote.map(|q| q.trim().to_owned()).filter(|q| !q.is_empty()),
@@ -1857,5 +1991,183 @@ mod tests {
         let picked = pick_agents(&ws, &policy, &input, &available).expect("picks both");
         assert_eq!(picked.lead.id, "claude-acp");
         assert_eq!(picked.verifier.as_ref().map(|v| v.id.as_str()), Some("codex-acp"));
+    }
+
+    fn sample_run(id: &str, thread: ThreadId, stage: ResearchStage, workers: Vec<WorkerView>) -> ResearchRunView {
+        ResearchRunView {
+            id: id.into(),
+            thread: thread.to_string(),
+            workspace: "work".into(),
+            question: "How fast is it?".into(),
+            title: "How fast is it?".into(),
+            effort: Effort::Standard,
+            sources_enabled: vec![SourceScope::Web],
+            review_plan: true,
+            max_parallel: 2,
+            stage,
+            lead_agent: "claude-acp".into(),
+            lead_agent_name: "Claude Code".into(),
+            lead_model: None,
+            worker_agent: "claude-acp".into(),
+            worker_agent_name: "Claude Code".into(),
+            worker_model: None,
+            verifier_agent: None,
+            verifier_agent_name: None,
+            verifier_model: None,
+            unisolated_web: false,
+            started_by_agent: false,
+            sandbox_required: false,
+            sandbox_available: true,
+            offline: false,
+            plan: None,
+            workers,
+            sources: Vec::new(),
+            notes: Vec::new(),
+            steers: Vec::new(),
+            report_artifact_id: None,
+            report_version: None,
+            verification: None,
+            error: None,
+            sandbox_blocked: false,
+            started_ms: 1,
+            ended_ms: None,
+        }
+    }
+
+    fn sample_worker(id: &str, thread: ThreadId, isolation: WorkerIsolation, state: WorkerState) -> WorkerView {
+        WorkerView {
+            id: id.into(),
+            sub_question_id: "q1".into(),
+            question: "Benchmarks".into(),
+            thread: Some(thread.to_string()),
+            agent: "claude-acp".into(),
+            agent_name: "Claude Code".into(),
+            model: None,
+            isolation,
+            counter_check: false,
+            state,
+            sources_count: 0,
+            blocked_count: 0,
+            brief: None,
+            why: None,
+            started_ms: Some(1),
+            ended_ms: None,
+        }
+    }
+
+    #[test]
+    fn what_research_is_to_each_thread_outlives_a_restart() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let mut state = ResearchState::load(data.path());
+        let (person, web, local, writer) = (ThreadId(1), ThreadId(2), ThreadId(3), ThreadId(4));
+        assert_eq!(state.role(person), ResearchRole::Off, "nothing until the person adds it");
+        state.enable(data.path(), person);
+        state.isolate(data.path(), web, "r1", ResearchRole::WebWorker);
+        state.isolate(data.path(), local, "r1", ResearchRole::LocalWorker);
+        state.isolate(data.path(), writer, "r1", ResearchRole::Stage);
+        state.internal.insert("r1".into(), RunInternal { search_plugin: Some("brave".into()), ..RunInternal::default() });
+        assert_eq!(state.plugin_restriction(web), Some(Some("brave")));
+        assert_eq!(state.plugin_restriction(local), Some(None), "private plugins stay out of every worker");
+        assert_eq!(state.plugin_restriction(writer), Some(None));
+        assert_eq!(state.plugin_restriction(person), None);
+
+        let again = ResearchState::load(data.path());
+        assert_eq!(again.role(person), ResearchRole::On);
+        assert_eq!(again.role(web), ResearchRole::WebWorker);
+        assert_eq!(again.role(local), ResearchRole::LocalWorker);
+        assert_eq!(again.role(writer), ResearchRole::Stage);
+        assert!(again.is_isolated_thread(writer) && again.any_isolated());
+        assert!(again.runs.is_empty(), "the roles file is not read as a run");
+    }
+
+    #[test]
+    fn only_a_running_worker_of_an_investigating_run_uses_the_ledger() {
+        let (person, web, done, local) = (ThreadId(1), ThreadId(2), ThreadId(3), ThreadId(4));
+        let workers = vec![
+            sample_worker("w1", web, WorkerIsolation::WebSandboxed, WorkerState::Running),
+            sample_worker("w2", done, WorkerIsolation::WebSandboxed, WorkerState::Done),
+            sample_worker("w3", local, WorkerIsolation::LocalOffline, WorkerState::Running),
+        ];
+        let mut state = ResearchState::default();
+        state.runs.push(sample_run("r1", person, ResearchStage::Investigating, workers));
+        for (thread, worker) in [(web, "w1"), (done, "w2"), (local, "w3")] {
+            state.worker_threads.insert(thread, ("r1".into(), worker.into()));
+        }
+        assert_eq!(state.working_worker(web).map(|(_, w, i)| (w, i)).ok(), Some(("w1".into(), WorkerIsolation::WebSandboxed)));
+        assert!(state.working_worker(done).is_err(), "a worker whose turn ended");
+        assert!(state.working_worker(person).is_err(), "the thread that started the run");
+        assert!(state.working_worker(local).is_ok_and(|(_, _, isolation)| !isolation.is_web()));
+        state.runs[0].stage = ResearchStage::Done;
+        assert!(state.working_worker(web).is_err(), "a run that is over");
+    }
+
+    #[test]
+    fn a_window_of_a_source_counts_characters_not_bytes() {
+        assert_eq!(char_window("héllo wörld", 1, 4), (1, "éllo", 11));
+        assert_eq!(char_window("héllo", 3, 100), (3, "lo", 5));
+        assert_eq!(char_window("héllo", 9, 4), (5, "", 5));
+    }
+
+    #[test]
+    fn an_isolated_reach_keeps_its_network_and_nothing_else_of_the_machine() {
+        let reach = silt_workspace::Reach {
+            network: Network::Full,
+            devices: silt_workspace::Devices::AllUsb,
+            ports: vec![5432],
+            paths: BTreeMap::from([("~/secrets".to_owned(), true)]),
+            docker: true,
+            ssh_agent: true,
+            gpu: true,
+            ..silt_workspace::Reach::of(&Policy::default())
+        };
+        let isolated = isolated_reach(reach);
+        assert_eq!(isolated.network, Network::Full);
+        assert!(isolated.paths.is_empty() && isolated.ports.is_empty() && isolated.ranges.is_empty());
+        assert_eq!(isolated.devices, silt_workspace::Devices::None);
+        assert!(!isolated.docker && !isolated.ssh_agent && !isolated.gpu);
+    }
+
+    #[tokio::test]
+    async fn an_isolated_threads_token_reaches_only_its_research_tools() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = silt_store::Store::open(data.path()).await.expect("opens");
+        let record = silt_store::ThreadRecord {
+            id: ThreadId(7),
+            family: silt_types::FamilyId(9),
+            repo_root: PathBuf::new(),
+            repo: String::new(),
+            created_ms: 1,
+            owner: String::new(),
+        };
+        store.create_thread(&record).await.expect("thread");
+        store.create_thread(&silt_store::ThreadRecord { id: ThreadId(8), ..record }).await.expect("thread");
+        store.add_run_token(blake3::hash(b"worker").as_bytes(), ThreadId(7), "default", None, 1).await.expect("token");
+        store.add_run_token(blake3::hash(b"person").as_bytes(), ThreadId(8), "default", None, 1).await.expect("token");
+        let (events, _inbox) = tokio::sync::mpsc::unbounded_channel();
+        let mut core = Core::load(store, silt_types::ActorId(1), data.path(), events).await.expect("loads");
+        core.research.isolate(data.path(), ThreadId(7), "r1", ResearchRole::WebWorker);
+
+        let ask = |token: &str, asking: crate::protocol::Request| crate::protocol::Request::Scoped {
+            token: token.into(),
+            asking: Box::new(asking),
+        };
+        let history =
+            || crate::protocol::Request::HistorySearch { thread: ThreadId(7).to_string(), query: "key".into(), limit: 5 };
+        let role = || crate::protocol::Request::ResearchRole { thread: None };
+        let status = || crate::protocol::Request::ResearchStatus { thread: None, id: None };
+        let mut answers = Vec::new();
+        for request in [ask("worker", history()), ask("worker", role()), ask("person", role()), ask("person", status())] {
+            let (reply, answer) = oneshot::channel();
+            core.request(request, reply).await;
+            answers.push(answer.await.expect("an answer"));
+        }
+        let error = |response: &Response| match response {
+            Response::Error { message } => message.clone(),
+            Response::Ok { .. } => String::new(),
+        };
+        assert!(error(&answers[0]).contains("isolated deep research thread"), "{:?}", answers[0]);
+        assert!(matches!(&answers[1], Response::Ok { data } if data == "web_worker"), "{:?}", answers[1]);
+        assert!(matches!(&answers[2], Response::Ok { data } if data == "off"), "{:?}", answers[2]);
+        assert!(error(&answers[3]).contains("isn't on in this thread"), "{:?}", answers[3]);
     }
 }

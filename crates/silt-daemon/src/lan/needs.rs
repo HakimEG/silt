@@ -74,6 +74,7 @@ impl Request {
             | Self::ResearchList
             | Self::ResearchStatus { .. }
             | Self::ResearchSearch { .. }
+            | Self::ResearchRole { .. }
             | Self::Blame { .. }
             | Self::Comments { .. }
             | Self::AnchorLines { .. }

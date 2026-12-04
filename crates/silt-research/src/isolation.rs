@@ -9,18 +9,24 @@ use crate::model::{SourceScope, SubQuestion, WorkerIsolation};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IsolationError {
     #[error(
-        "public web workers require Silt's sandbox, which isn't available on this machine; run `silt access doctor` or switch to local sources only"
+        "public web workers need Silt's sandbox, which isn't available on this machine; run `silt access doctor`, continue with local sources only, or allow this run outside the sandbox"
     )]
     SandboxRequiredForWeb,
+    #[error(
+        "public web workers need Silt's sandbox, which isn't available on this machine, and this workspace's rules or the run's starter don't allow them outside it; run `silt access doctor` or continue with local sources only"
+    )]
+    SandboxRequiredByPolicy,
     #[error("no enabled sub-questions remain after applying workspace source rules")]
     NoTasksRemaining,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct IsolationInput {
-    pub sandbox_web_workers: bool,
     pub sandbox_available: bool,
+    /// The workspace requires the sandbox, or an agent started the run: no opt-out.
     pub sandbox_required_by_policy: bool,
+    /// The person allowed web workers outside the sandbox for this run.
+    pub allow_unisolated_web: bool,
     pub local_only: bool,
     pub offline: bool,
     pub has_repo: bool,
@@ -41,8 +47,10 @@ pub struct PartitionedTask {
 /// - Any sub-question requesting both `Web` and local/private sources (`Repo`,
 ///   `Attachments`, `PastReports`, `Plugins`) is split into two independent
 ///   tasks so public webpages never share a context/sandbox with private files.
-/// - If web tasks exist and policy requires sandboxing them while this machine
-///   cannot create Silt's sandbox, returns `Err(IsolationError::SandboxRequiredForWeb)`.
+/// - Web tasks run in Silt's sandbox. Where there is none, they run outside it
+///   only when the person allowed it and nothing requires the sandbox; else
+///   this returns [`IsolationError::SandboxRequiredForWeb`] or
+///   [`IsolationError::SandboxRequiredByPolicy`].
 pub fn partition_sub_questions(
     sub_questions: &[SubQuestion],
     input: IsolationInput,
@@ -127,17 +135,10 @@ pub fn partition_sub_questions(
 }
 
 fn web_isolation(input: IsolationInput) -> Result<WorkerIsolation, IsolationError> {
-    if input.sandbox_web_workers {
-        if input.sandbox_available {
-            Ok(WorkerIsolation::WebSandboxed)
-        } else if input.sandbox_required_by_policy {
-            Err(IsolationError::SandboxRequiredForWeb)
-        } else {
-            Ok(WorkerIsolation::WebUnsandboxed)
-        }
-    } else if input.sandbox_required_by_policy {
-        if input.sandbox_available { Ok(WorkerIsolation::WebSandboxed) } else { Err(IsolationError::SandboxRequiredForWeb) }
-    } else {
-        Ok(WorkerIsolation::WebUnsandboxed)
+    match (input.sandbox_available, input.sandbox_required_by_policy, input.allow_unisolated_web) {
+        (true, _, _) => Ok(WorkerIsolation::WebSandboxed),
+        (false, true, _) => Err(IsolationError::SandboxRequiredByPolicy),
+        (false, false, true) => Ok(WorkerIsolation::WebUnsandboxed),
+        (false, false, false) => Err(IsolationError::SandboxRequiredForWeb),
     }
 }

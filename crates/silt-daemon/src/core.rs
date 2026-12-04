@@ -952,6 +952,21 @@ impl Core {
             return;
         }
         if let Request::Scoped { token, asking } = request {
+            // A Deep Research run's own threads read untrusted pages or what came of
+            // them, so they reach nothing of the workspace but their own tools (ADR 0164).
+            if self.research.any_isolated()
+                && !crate::research::isolated_may(&asking)
+                && let Ok(thread) = self.run_thread(&token).await.and_then(|thread| self.find_thread(&thread))
+                && self.research.role(thread).isolated()
+            {
+                let _ = reply.send(Response::error("an isolated deep research thread reaches only its own research tools"));
+                return;
+            }
+            if let Request::ResearchRole { .. } = &*asking {
+                let answer = self.run_thread(&token).await.and_then(|thread| self.find_thread(&thread));
+                let _ = reply.send(to_response(answer.map(|thread| self.research.role(thread))));
+                return;
+            }
             // A sandboxed run's hooks capture as anyone's do, once its token
             // shows it's a run Silt started (ADR 0093).
             if let Request::Hook { event, input } = *asking {
@@ -1039,6 +1054,12 @@ impl Core {
                         return;
                     }
                 };
+                if matches!(&*asking, Request::ResearchStatus { .. } | Request::ResearchSearch { .. })
+                    && self.research.role(thread) != silt_research::ResearchRole::On
+                {
+                    let _ = reply.send(Response::error("Deep Research isn't on in this thread"));
+                    return;
+                }
                 match *asking {
                     Request::ResearchMcpStart { question, effort, sources, wait, .. } => {
                         self.research_mcp_start(thread, question, effort, sources, wait, reply).await;
@@ -1267,6 +1288,11 @@ impl Core {
                     Err(error) => Response::error(error),
                 }
             }
+            Request::ResearchRole { thread } => match thread.as_deref().map(|thread| self.find_thread(thread)) {
+                Some(Ok(thread)) => Response::ok(self.research.role(thread)),
+                Some(Err(error)) => Response::error(error),
+                None => Response::error("name the thread"),
+            },
             Request::ResearchReadSource { thread, source_id, offset, limit } => match self.find_thread(&thread) {
                 Ok(tid) => to_response(self.research_read_source(tid, &source_id, offset, limit).await),
                 Err(error) => Response::error(error),

@@ -30,8 +30,6 @@ export function DeepResearchChip({
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const localOnly = Boolean(workspace?.effective.local_only) || offline
-  const sandboxOn =
-    workspace?.effective.research?.sandbox_web_workers ?? workspace?.workspace.defaults.research?.sandbox_web_workers ?? true
   const availableScopes = ALL_SCOPES.filter((scope) => (scope === 'repo' ? hasRepo : true))
 
   useEffect(() => {
@@ -161,15 +159,13 @@ export function DeepResearchChip({
           <div className="flex items-start justify-between gap-2 border-t border-line-subtle pt-2.5 text-2xs text-fg-2">
             <span className="flex items-start gap-1.5">
               <Icon
-                name={localOnly ? 'lock' : sandboxOn ? 'shieldCheck' : 'shieldAlert'}
-                className={cx('mt-0.5 h-3.5 w-3.5 shrink-0', localOnly ? 'text-fg-2' : sandboxOn ? 'text-ok' : 'text-warn')}
+                name={localOnly ? 'lock' : 'shieldCheck'}
+                className={cx('mt-0.5 h-3.5 w-3.5 shrink-0', localOnly ? 'text-fg-2' : 'text-ok')}
               />
               <span>
                 {localOnly
                   ? 'Local only · web search off; reads repo, attachments, and past reports.'
-                  : sandboxOn
-                    ? 'Web workers run isolated in Silt sandbox with no repo mount or private plugins.'
-                    : 'Web worker sandboxing is off for this workspace.'}
+                  : 'Web workers run isolated in Silt’s sandbox, with none of your repo, plugins or credentials.'}
               </span>
             </span>
             <Link

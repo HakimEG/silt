@@ -16,9 +16,9 @@ pub use extract::{
 };
 pub use isolation::{IsolationError, IsolationInput, PartitionedTask, partition_sub_questions};
 pub use model::{
-    Effort, EvidenceNote, RelatedReport, ResearchApproveInput, ResearchPlan, ResearchRunView, ResearchStage, ResearchStartInput,
-    SourceKind, SourceRecord, SourceScope, SourceStatus, SubQuestion, VerificationStats, WorkerIsolation, WorkerState,
-    WorkerView,
+    Effort, EvidenceNote, RelatedReport, ResearchApproveInput, ResearchPlan, ResearchRole, ResearchRunView, ResearchStage,
+    ResearchStartInput, SourceKind, SourceRecord, SourceScope, SourceStatus, SubQuestion, VerificationStats, WorkerIsolation,
+    WorkerState, WorkerView,
 };
 pub use prompts::{critic_prompt, planner_prompt, worker_prompt, writer_prompt};
 pub use report::{
@@ -54,9 +54,9 @@ mod tests {
         let tasks = partition_sub_questions(
             &sqs,
             IsolationInput {
-                sandbox_web_workers: true,
                 sandbox_available: true,
                 sandbox_required_by_policy: true,
+                allow_unisolated_web: false,
                 local_only: false,
                 offline: false,
                 has_repo: true,
@@ -79,9 +79,9 @@ mod tests {
         let tasks = partition_sub_questions(
             &sqs,
             IsolationInput {
-                sandbox_web_workers: true,
                 sandbox_available: false,
                 sandbox_required_by_policy: true,
+                allow_unisolated_web: false,
                 local_only: true,
                 offline: false,
                 has_repo: true,
@@ -95,21 +95,21 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_required_by_policy_refuses_unsandboxed_web() {
+    fn web_workers_leave_the_sandbox_only_when_the_person_allows_it_and_nothing_requires_it() {
         let sqs = vec![sample_sq("q1", "Survey benchmarks", vec![SourceScope::Web], false)];
-        let err = partition_sub_questions(
-            &sqs,
-            IsolationInput {
-                sandbox_web_workers: true,
-                sandbox_available: false,
-                sandbox_required_by_policy: true,
-                local_only: false,
-                offline: false,
-                has_repo: false,
-            },
-        )
-        .unwrap_err();
-        assert_eq!(err, IsolationError::SandboxRequiredForWeb);
+        let input = |sandbox_available, sandbox_required_by_policy, allow_unisolated_web| IsolationInput {
+            sandbox_available,
+            sandbox_required_by_policy,
+            allow_unisolated_web,
+            local_only: false,
+            offline: false,
+            has_repo: false,
+        };
+        let isolation = |input| partition_sub_questions(&sqs, input).map(|tasks| tasks[0].isolation);
+        assert_eq!(isolation(input(true, false, true)), Ok(WorkerIsolation::WebSandboxed), "the sandbox wins where there is one");
+        assert_eq!(isolation(input(false, false, false)), Err(IsolationError::SandboxRequiredForWeb));
+        assert_eq!(isolation(input(false, true, true)), Err(IsolationError::SandboxRequiredByPolicy));
+        assert_eq!(isolation(input(false, false, true)), Ok(WorkerIsolation::WebUnsandboxed));
     }
 
     #[test]

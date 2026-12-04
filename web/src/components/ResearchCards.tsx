@@ -216,6 +216,9 @@ function PlanApprovalCard({
   const [newQ, setNewQ] = useState('')
   const [reviseNote, setReviseNote] = useState('')
   const [busy, setBusy] = useState(false)
+  const [unisolated, setUnisolated] = useState(false)
+  // Without a sandbox here, web workers run only if the person allows them outside it (ADR 0164).
+  const noSandbox = run.sandbox_blocked || (!run.sandbox_available && run.sources_enabled.includes('web'))
 
   const approve = (localOnlyFallback = false) => {
     setBusy(true)
@@ -225,6 +228,7 @@ function PlanApprovalCard({
         max_parallel: maxParallel,
         sub_questions: questions,
         local_only_fallback: localOnlyFallback,
+        allow_unisolated_web: unisolated && !localOnlyFallback,
       })
       .then(() => queries.invalidateQueries({ queryKey: keys.research }))
       .catch((e: unknown) => toast(message(e), 'danger'))
@@ -318,7 +322,7 @@ function PlanApprovalCard({
         </div>
       )}
 
-      {run.sandbox_blocked && (
+      {noSandbox && (
         <div
           role="alert"
           data-testid="research-sandbox-blocked"
@@ -327,17 +331,39 @@ function PlanApprovalCard({
           <div className="flex items-start gap-2">
             <Icon name="shieldAlert" className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
             <div>
-              <p className="font-medium">Sandbox required for public web workers</p>
+              <p className="font-medium">No sandbox for public web workers</p>
               <p className="mt-0.5 text-fg-2">
                 {run.error ||
-                  "Public web workers require Silt's sandbox, which isn't available on this machine. Run `silt access doctor` or continue with local sources only."}
+                  "Public web workers need Silt's sandbox, which isn't available on this machine. Run `silt access doctor` or continue with local sources only."}
               </p>
             </div>
           </div>
+          {!run.sandbox_required && (
+            <label className="flex items-start gap-2 text-fg-1">
+              <input
+                type="checkbox"
+                aria-label="Run this research outside the sandbox"
+                checked={unisolated}
+                onChange={(event) => setUnisolated(event.target.checked)}
+                className="mt-0.5 accent-[var(--color-warn)]"
+              />
+              <span>
+                Run this research outside the sandbox
+                <span className="block text-fg-2">
+                  Its web workers, writer and critic would run as you, able to read your files, while they read untrusted pages.
+                </span>
+              </span>
+            </label>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="primary" disabled={busy} onClick={() => approve(true)}>
               Run with repo & attachments only
             </Button>
+            {unisolated && (
+              <Button size="sm" variant="ghost" disabled={busy || enabledCount === 0} onClick={() => approve(false)}>
+                Run outside the sandbox
+              </Button>
+            )}
           </div>
         </div>
       )}
@@ -464,7 +490,12 @@ function PlanApprovalCard({
           >
             Cancel
           </Button>
-          <Button size="sm" variant="primary" disabled={busy || enabledCount === 0} onClick={() => approve(false)}>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy || enabledCount === 0 || (noSandbox && !unisolated)}
+            onClick={() => approve(false)}
+          >
             Start research
           </Button>
         </div>
