@@ -55,12 +55,14 @@ An agent can also use apps on your own screen, when the virtual desktop isn't en
 silt workspace policy Work --computer host
 ```
 
-This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux with X11; Silt's daemon reaches the display `DISPLAY` names, so start it from your desktop session.
+This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. It works on Linux with X11 and on Windows:
+- **On Linux,** Silt's daemon reaches the display `DISPLAY` names, so start it from your desktop session. Apps go by window class, such as `firefox`.
+- **On Windows,** apps go by executable, without `.exe`, such as `firefox` or `notepad`. Only the primary monitor is shown and driven. Windows draws a yellow border around it while Silt captures it. Windows doesn't let Silt's input reach an app run as administrator, the lock screen, or a User Account Control prompt, and Silt says so instead of clicking into nothing: do those steps yourself. The accessibility tree covers only the apps you allowed. Windows 10 version 1703 or later is needed.
 
-- **You choose the apps.** The agent asks for the apps it needs, and a card in the thread lists the apps open on your screen, with those it asked for ticked. You allow them for that run only. Terminals and Silt itself are never offered.
+- **You choose the apps.** The agent asks for the apps it needs, and a card in the thread lists the apps open on your screen, with those it asked for ticked. You allow them for that run only. Terminals and Silt itself are never offered, nor, on Windows, PowerShell, Explorer or the Start menu, from which any program can be started.
 - **Nothing else.** Windows of apps you didn't allow are black in its screenshots, as is any part of an allowed window that another covers, and they refuse its input. It types only into an allowed app's window that has the focus.
 - **One run at a time.** While one run drives your desktop, another that asks is told to wait, on every Silt on the machine.
-- **You can take it back.** Press Stop in the thread's Computer tab, which shows the apps it may use, or hold Esc for a second on your keyboard. Silt's own key presses can't set it off or hold it back. Its next call is refused, and it has to ask you again.
+- **You can take it back.** Press Stop in the thread's Computer tab, which shows the apps it may use, or hold Esc for a second on your keyboard. Silt's own key presses can't set it off or hold it back; on Windows, neither can any program's. Its next call is refused, and it has to ask you again.
 
 The agent can't start programs on your desktop: ask it to tell you what to open.
 

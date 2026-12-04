@@ -132,8 +132,8 @@ impl Core {
     /// arguments the run's tools were started with.
     fn host_run(&self, token: &str, found: &silt_store::RunToken) -> crate::computer_host::HostRun {
         let policy = self.workspace_policy(&found.workspace).unwrap_or_default();
-        let allowed = if !cfg!(target_os = "linux") {
-            Err("Only Linux's X11 desktop can be driven so far; use your virtual desktop.".to_owned())
+        let allowed = if !cfg!(any(target_os = "linux", windows)) {
+            Err("Only Linux's X11 desktop and Windows' can be driven so far; use your virtual desktop.".to_owned())
         } else if found.sandboxed {
             Err("This run is in Silt's sandbox, which never reaches the person's own desktop; use your virtual desktop."
                 .to_owned())
