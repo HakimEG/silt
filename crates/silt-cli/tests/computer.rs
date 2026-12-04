@@ -216,12 +216,7 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
             assert!(began.elapsed() < std::time::Duration::from_secs(10), "{profile}'s click arrives");
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let last = fs::read_to_string(&log)
-            .expect("log")
-            .lines()
-            .filter(|line| line.starts_with("click "))
-            .next_back()
-            .map(str::to_owned);
+        let last = fs::read_to_string(&log).expect("log").lines().rfind(|line| line.starts_with("click ")).map(str::to_owned);
         let parts: Vec<i32> =
             last.expect("a click").split_whitespace().skip(1).map(|part| part.parse().expect("a number")).collect();
         assert!((parts[0] - 300).abs() <= 3 && (parts[1] - 200).abs() <= 3, "{profile} clicks where it meant: {parts:?}");
