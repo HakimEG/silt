@@ -16,6 +16,8 @@ mod comments;
 pub mod computer;
 pub mod computer_calls;
 pub mod computer_host;
+#[cfg(target_os = "linux")]
+mod computer_wayland;
 mod connectors;
 mod control;
 mod copilot_memory;

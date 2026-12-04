@@ -44,9 +44,13 @@ impl App {
     }
 }
 
-/// Window classes, lower-cased, of terminals and of Silt itself.
+/// Window classes, lower-cased, of terminals and of Silt itself, and the
+/// names terminals give their accessibility trees, which name apps on a
+/// Wayland session.
 const NEVER: &[&str] = &[
     "silt",
+    "terminal",
+    "console",
     "dev.silt.desktop",
     "gnome-terminal",
     "gnome-terminal-server",
@@ -417,6 +421,7 @@ mod tests {
             assert!(grants.apps(&one).is_empty(), "{class} kept from before holds nothing");
         }
         assert!(!App::new("firefox").never());
+        assert!(App::new("Terminal").never(), "a terminal's name in an accessibility tree");
     }
 
     #[test]
@@ -437,9 +442,9 @@ mod tests {
         let one = run("t1", "r1");
         let mut grants = Grants::default();
         let mut changed = grant(Granted::HostApp { app: App::new("firefox") }, for_run(&one));
-        changed.request.granted = Granted::HostApp { app: App::new("terminal") };
+        changed.request.granted = Granted::HostApp { app: App::new("gimp") };
         grants.add(changed);
-        assert!(matches!(grants.decide(&one, &Target::HostApp(App::new("terminal")), Act::Input), Decision::Ask(_)));
+        assert!(matches!(grants.decide(&one, &Target::HostApp(App::new("gimp")), Act::Input), Decision::Ask(_)));
         assert!(grants.apps(&one).is_empty());
     }
 

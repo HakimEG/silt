@@ -65,7 +65,7 @@ struct Emulated {
     emulating: bool,
 }
 
-pub struct Input {
+struct Eis {
     context: ei::Context,
     converter: EiEventConverter,
     devices: Vec<Emulated>,
@@ -74,9 +74,9 @@ pub struct Input {
     ended: Option<String>,
 }
 
-impl Input {
+impl Eis {
     /// Says hello on `socket`, then waits for the pointer and keyboard.
-    pub fn connect(socket: OwnedFd) -> Result<Self, EisError> {
+    fn connect(socket: OwnedFd) -> Result<Self, EisError> {
         let context = ei::Context::new(UnixStream::from(socket))?;
         let handshake = reis::handshake::ei_handshake_blocking(&context, "silt", ei::handshake::ContextType::Sender)
             .map_err(|error| EisError::Protocol(error.to_string()))?;
@@ -197,7 +197,7 @@ impl Input {
     }
 
     /// The regions the absolute pointer reaches.
-    pub fn regions(&self) -> Vec<Region> {
+    fn regions(&self) -> Vec<Region> {
         self.devices
             .iter()
             .filter(|emulated| emulated.device.has_capability(DeviceCapability::PointerAbsolute))
@@ -213,7 +213,7 @@ impl Input {
     }
 
     /// Moves the pointer to `x`, `y` in the compositor's logical space.
-    pub fn move_to(&mut self, x: f64, y: f64) -> Result<(), EisError> {
+    fn move_to(&mut self, x: f64, y: f64) -> Result<(), EisError> {
         let at = self.device(DeviceCapability::PointerAbsolute, "absolute pointer")?;
         let pointer: ei::PointerAbsolute = self.devices[at].device.interface().ok_or(EisError::NoDevice("absolute pointer"))?;
         #[expect(clippy::cast_possible_truncation, reason = "EI's coordinates are 32-bit floats")]
@@ -221,7 +221,7 @@ impl Input {
         self.frame(at)
     }
 
-    pub fn button(&mut self, code: u32, down: bool) -> Result<(), EisError> {
+    fn button(&mut self, code: u32, down: bool) -> Result<(), EisError> {
         let at = self.device(DeviceCapability::Button, "pointer button")?;
         let button: ei::Button = self.devices[at].device.interface().ok_or(EisError::NoDevice("pointer button"))?;
         let state = if down { ei::button::ButtonState::Press } else { ei::button::ButtonState::Released };
@@ -230,7 +230,7 @@ impl Input {
     }
 
     /// Wheel notches: positive `dy` down, positive `dx` right.
-    pub fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), EisError> {
+    fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), EisError> {
         let at = self.device(DeviceCapability::Scroll, "scroll wheel")?;
         let scroll: ei::Scroll = self.devices[at].device.interface().ok_or(EisError::NoDevice("scroll wheel"))?;
         scroll.scroll_discrete(dx.saturating_mul(NOTCH), dy.saturating_mul(NOTCH));
@@ -239,7 +239,7 @@ impl Input {
 
     /// Presses or releases the key that types `keysym` on its own, with
     /// no modifiers.
-    pub fn key(&mut self, keysym: u32, down: bool) -> Result<(), EisError> {
+    fn key(&mut self, keysym: u32, down: bool) -> Result<(), EisError> {
         let at = self.device(DeviceCapability::Keyboard, "keyboard")?;
         let press = self.press(at, keysym)?;
         let keyboard: ei::Keyboard = self.devices[at].device.interface().ok_or(EisError::NoDevice("keyboard"))?;
@@ -249,7 +249,7 @@ impl Input {
 
     /// Types `text`, through the text device where there is one, else key
     /// by key on the person's layout.
-    pub fn text(&mut self, text: &str) -> Result<(), EisError> {
+    fn text(&mut self, text: &str) -> Result<(), EisError> {
         if self.has(DeviceCapability::Text) {
             let at = self.device(DeviceCapability::Text, "text input")?;
             let typing: ei::Text = self.devices[at].device.interface().ok_or(EisError::NoDevice("text input"))?;
@@ -293,4 +293,101 @@ fn readable(fd: std::os::fd::BorrowedFd<'_>, wait: Duration) -> bool {
 fn now_micros() -> u64 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     u64::try_from(now.tv_sec).unwrap_or(0) * 1_000_000 + u64::try_from(now.tv_nsec).unwrap_or(0) / 1_000
+}
+
+/// What the input thread is asked to do.
+enum Command {
+    Regions,
+    MoveTo(f64, f64),
+    Button(u32, bool),
+    Wheel(i32, i32),
+    Key(u32, bool),
+    Text(String),
+}
+
+enum Reply {
+    Regions(Vec<Region>),
+    Done,
+}
+
+type Request = (Command, std::sync::mpsc::Sender<Result<Reply, EisError>>);
+
+/// The EIS connection, on a thread of its own: reis's event state isn't
+/// `Send`, and the desktop is driven from whichever thread a call runs on.
+/// Dropping it ends the thread and the connection.
+pub struct Input {
+    requests: std::sync::mpsc::Sender<Request>,
+}
+
+impl Input {
+    /// Says hello on `socket`, then waits for the pointer and keyboard.
+    pub fn connect(socket: OwnedFd) -> Result<Self, EisError> {
+        let (requests, incoming) = std::sync::mpsc::channel::<Request>();
+        let (ready, started) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("silt-eis".into()).spawn(move || {
+            let mut eis = match Eis::connect(socket) {
+                Ok(eis) => {
+                    let _ = ready.send(Ok(()));
+                    eis
+                }
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+            };
+            for (command, reply) in incoming {
+                let done = match command {
+                    Command::Regions => eis.pump(Duration::ZERO).map(|()| Reply::Regions(eis.regions())),
+                    Command::MoveTo(x, y) => eis.move_to(x, y).map(|()| Reply::Done),
+                    Command::Button(code, down) => eis.button(code, down).map(|()| Reply::Done),
+                    Command::Wheel(dx, dy) => eis.wheel(dx, dy).map(|()| Reply::Done),
+                    Command::Key(keysym, down) => eis.key(keysym, down).map(|()| Reply::Done),
+                    Command::Text(text) => eis.text(&text).map(|()| Reply::Done),
+                };
+                let _ = reply.send(done);
+            }
+        })?;
+        started.recv().map_err(|_| EisError::Disconnected("the input thread ended".into()))??;
+        Ok(Self { requests })
+    }
+
+    fn ask(&self, command: Command) -> Result<Reply, EisError> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        let gone = || EisError::Disconnected("the input thread ended".into());
+        self.requests.send((command, reply)).map_err(|_| gone())?;
+        answer.recv().map_err(|_| gone())?
+    }
+
+    /// The regions the absolute pointer reaches.
+    pub fn regions(&self) -> Result<Vec<Region>, EisError> {
+        match self.ask(Command::Regions)? {
+            Reply::Regions(regions) => Ok(regions),
+            Reply::Done => Ok(Vec::new()),
+        }
+    }
+
+    /// Moves the pointer to `x`, `y` in the compositor's logical space.
+    pub fn move_to(&self, x: f64, y: f64) -> Result<(), EisError> {
+        self.ask(Command::MoveTo(x, y)).map(drop)
+    }
+
+    pub fn button(&self, code: u32, down: bool) -> Result<(), EisError> {
+        self.ask(Command::Button(code, down)).map(drop)
+    }
+
+    /// Wheel notches: positive `dy` down, positive `dx` right.
+    pub fn wheel(&self, dx: i32, dy: i32) -> Result<(), EisError> {
+        self.ask(Command::Wheel(dx, dy)).map(drop)
+    }
+
+    /// Presses or releases the key that types `keysym` with no modifiers.
+    pub fn key(&self, keysym: u32, down: bool) -> Result<(), EisError> {
+        self.ask(Command::Key(keysym, down)).map(drop)
+    }
+
+    /// Types `text`, through the text device where there is one, else key
+    /// by key on the person's layout.
+    pub fn text(&self, text: &str) -> Result<(), EisError> {
+        self.ask(Command::Text(text.to_owned())).map(drop)
+    }
 }

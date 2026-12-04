@@ -3,7 +3,8 @@
 //! The person grants it app by app, by window class, to one run; one run at
 //! a time drives it on this machine; other windows are blacked out in its
 //! captures and refuse its input; and Stop, or Escape held on a real
-//! keyboard, ends it at once.
+//! keyboard, ends it at once. A Wayland session is driven through its
+//! portal instead, under rules of its own (`computer_wayland`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -66,8 +67,8 @@ pub(crate) fn run_ref(thread: silt_types::ThreadId, token: &str) -> RunRef {
 pub(crate) struct HostDesktop(Arc<tokio::sync::Mutex<Host>>);
 
 impl HostDesktop {
-    pub(crate) fn new(bus: broadcast::Sender<BusEvent>) -> Self {
-        Self(Arc::new(tokio::sync::Mutex::new(Host { bus: Some(bus), ..Host::default() })))
+    pub(crate) fn new(bus: broadcast::Sender<BusEvent>, data_dir: &std::path::Path) -> Self {
+        Self(Arc::new(tokio::sync::Mutex::new(Host { bus: Some(bus), data_dir: data_dir.to_owned(), ..Host::default() })))
     }
 }
 
@@ -82,6 +83,7 @@ struct Host {
     asks: Vec<Ask>,
     next_ask: u64,
     bus: Option<broadcast::Sender<BusEvent>>,
+    data_dir: std::path::PathBuf,
 }
 
 struct Ask {
@@ -295,9 +297,36 @@ impl HostDesktop {
             )));
         }
         if host.driver.is_none() {
-            let driver = Driver::start(run.clone(), self.clone()).await.map_err(CoreError::Invalid)?;
+            let apps: Vec<App> = grants
+                .iter()
+                .filter_map(|grant| match &grant.request.granted {
+                    Granted::HostApp { app } => Some(app.clone()),
+                    Granted::Virtual => None,
+                })
+                .collect();
+            let data_dir = host.data_dir.clone();
+            // A Wayland portal's dialog waits for the person: other calls
+            // mustn't wait behind it.
+            drop(host);
+            let driver = Driver::start(run.clone(), self.clone(), &data_dir, &apps).await.map_err(CoreError::Invalid)?;
+            host = self.0.lock().await;
+            if host.driver.is_some() {
+                driver.stop();
+                return Err(CoreError::Invalid("another run took this desktop meanwhile".into()));
+            }
+            let at = host.asks.iter().position(|ask| ask.view.id == id);
+            let Some(at) = at else {
+                driver.stop();
+                return Err(CoreError::Invalid(format!("card {id} was answered or withdrawn meanwhile")));
+            };
             host.driver = Some(Arc::new(driver));
+            return Ok(self.granted(&mut host, at, run, grants));
         }
+        Ok(self.granted(&mut host, at, run, grants))
+    }
+
+    /// Records the person's grants for card `at`, whose run drives now.
+    fn granted(&self, host: &mut Host, at: usize, run: RunRef, grants: Vec<Grant>) -> &'static str {
         let apps: Vec<String> = grants
             .iter()
             .filter_map(|grant| match &grant.request.granted {
@@ -313,7 +342,7 @@ impl HostDesktop {
         let ask = host.asks.remove(at);
         ask.answered.send_replace(Some(Answer::Granted(apps)));
         host.announce();
-        Ok("granted")
+        "granted"
     }
 
     /// Stop: ends the thread's runs' use of the desktop at once.
@@ -348,11 +377,19 @@ impl HostDesktop {
     /// Escape was held: whoever drives stops.
     #[cfg(target_os = "linux")]
     fn held_escape(&self) {
+        self.stop_driving("they held Escape", None);
+    }
+
+    /// Whoever drives stops, for `why`; only `only` when given, so an old
+    /// session's end never stops a later run.
+    #[cfg(target_os = "linux")]
+    fn stop_driving(&self, why: &'static str, only: Option<RunRef>) {
         let host = self.clone();
         tokio::spawn(async move {
             let mut held = host.0.lock().await;
-            if let Some(run) = held.driver.as_ref().map(|driver| driver.run.clone()) {
-                held.stop_run(&run, "they held Escape");
+            let driving = held.driver.as_ref().map(|driver| driver.run.clone());
+            if let Some(run) = driving.filter(|run| only.as_ref().is_none_or(|only| only == run)) {
+                held.stop_run(&run, why);
                 held.announce();
             }
         });
@@ -400,6 +437,9 @@ fn ask_view(id: u64, from: &HostRun, why: Option<String>, wanted: &[App], open: 
 /// their windows' titles.
 #[cfg(target_os = "linux")]
 async fn open_apps() -> Result<Vec<(String, Vec<String>)>, String> {
+    if silt_os::wayland::is_session() {
+        return tokio::task::spawn_blocking(crate::computer_wayland::open_apps).await.map_err(|error| error.to_string());
+    }
     tokio::task::spawn_blocking(|| {
         let display = silt_os::x11::Display::open(None).map_err(|error| unreachable_display(&error))?;
         let titled = display.windows().map_err(|error| error.to_string())?;
@@ -431,9 +471,9 @@ async fn open_apps() -> Result<Vec<(String, Vec<String>)>, String> {
 #[cfg(target_os = "linux")]
 fn unreachable_display(error: &silt_os::x11::X11Error) -> String {
     match std::env::var_os("DISPLAY") {
-        None => {
-            "Silt's daemon has no DISPLAY, so it can't reach this machine's desktop; start it from your desktop session".into()
-        }
+        None => "Silt's daemon has no DISPLAY or WAYLAND_DISPLAY, so it can't reach this machine's desktop; start it from \
+                 your desktop session"
+            .into(),
         Some(display) => format!("can't reach this machine's desktop ({}): {error}", display.to_string_lossy()),
     }
 }
@@ -445,18 +485,29 @@ pub(crate) struct Driver {
     stopped: Arc<std::sync::atomic::AtomicBool>,
     last_call: std::sync::Mutex<std::time::Instant>,
     #[cfg(target_os = "linux")]
-    display: std::sync::Mutex<silt_os::x11::Display>,
+    screen: Screen,
     #[cfg(target_os = "linux")]
     sessions: std::sync::Mutex<HashMap<silt_computer::Profile, silt_computer::Session>>,
     #[cfg(target_os = "linux")]
     _lock: std::fs::File,
-    #[cfg(target_os = "linux")]
-    _watch: silt_os::x11::EscapeWatch,
+}
+
+/// What a driver reads and drives: an X11 display, or a Wayland session's
+/// portal.
+#[cfg(target_os = "linux")]
+enum Screen {
+    X11 { display: Box<std::sync::Mutex<silt_os::x11::Display>>, _watch: silt_os::x11::EscapeWatch },
+    Wayland(Arc<crate::computer_wayland::Wayland>),
 }
 
 impl Driver {
     fn stop(&self) {
         self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(target_os = "linux")]
+        if let Screen::Wayland(wayland) = &self.screen {
+            let wayland = wayland.clone();
+            tokio::spawn(async move { wayland.close().await });
+        }
     }
 
     fn idle(&self) -> Duration {
@@ -471,7 +522,10 @@ impl Driver {
     }
 
     #[cfg(target_os = "linux")]
-    async fn start(run: RunRef, host: HostDesktop) -> Result<Self, String> {
+    async fn start(run: RunRef, host: HostDesktop, data_dir: &std::path::Path, apps: &[App]) -> Result<Self, String> {
+        if silt_os::wayland::is_session() {
+            return Self::start_wayland(run, host, data_dir, apps).await;
+        }
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let on_escape = stopped.clone();
         let handle = tokio::runtime::Handle::current();
@@ -488,18 +542,57 @@ impl Driver {
                 run,
                 stopped,
                 last_call: std::sync::Mutex::new(std::time::Instant::now()),
-                display: std::sync::Mutex::new(display),
+                screen: Screen::X11 { display: Box::new(std::sync::Mutex::new(display)), _watch: watch },
                 sessions: std::sync::Mutex::default(),
                 _lock: lock,
-                _watch: watch,
             })
         })
         .await
         .map_err(|error| error.to_string())?
     }
 
+    /// On Wayland: the portal's session, whose dialog asks the person to
+    /// pick the windows to share unless a token from the last session for
+    /// these apps restores it.
+    #[cfg(target_os = "linux")]
+    async fn start_wayland(run: RunRef, host: HostDesktop, data_dir: &std::path::Path, apps: &[App]) -> Result<Self, String> {
+        use crate::computer_wayland::{STOP_SHORTCUT, Wayland, remember_token, restore_token};
+        let lock = tokio::task::spawn_blocking(machine_lock).await.map_err(|error| error.to_string())??;
+        let token = restore_token(data_dir, apps);
+        let shared = silt_os::wayland::portal::share(token.as_deref()).await.map_err(|error| error.to_string())?;
+        remember_token(data_dir, apps, shared.restore_token.as_deref());
+        let wayland = Arc::new(Wayland::open(shared).await?);
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (closed, on_close, stopping, this_run) = (wayland.clone(), stopped.clone(), host.clone(), run.clone());
+        tokio::spawn(async move {
+            closed.closed().await;
+            on_close.store(true, std::sync::atomic::Ordering::SeqCst);
+            stopping.stop_driving("they stopped sharing their screen", Some(this_run));
+        });
+        let shortcut =
+            STOP_SHORTCUT.get_or_init(|| async { silt_os::wayland::portal::stop_shortcut().await.map(Arc::new) }).await;
+        if let Some(shortcut) = shortcut.clone()
+            && STOP_SHORTCUT_WATCHED.set(()).is_ok()
+        {
+            tokio::spawn(async move {
+                loop {
+                    shortcut.pressed().await;
+                    host.stop_driving("they pressed the stop shortcut", None);
+                }
+            });
+        }
+        Ok(Self {
+            run,
+            stopped,
+            last_call: std::sync::Mutex::new(std::time::Instant::now()),
+            screen: Screen::Wayland(wayland),
+            sessions: std::sync::Mutex::default(),
+            _lock: lock,
+        })
+    }
+
     #[cfg(not(target_os = "linux"))]
-    async fn start(_: RunRef, _: HostDesktop) -> Result<Self, String> {
+    async fn start(_: RunRef, _: HostDesktop, _: &std::path::Path, _: &[App]) -> Result<Self, String> {
         Err("only Linux's X11 desktop can be driven so far".into())
     }
 }
@@ -507,8 +600,12 @@ impl Driver {
 /// One run at a time on this machine, across every Silt on it: a lock on a
 /// file named for the display, held while the run drives it.
 #[cfg(target_os = "linux")]
+static STOP_SHORTCUT_WATCHED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
 fn machine_lock() -> Result<std::fs::File, String> {
-    let display = std::env::var("DISPLAY").unwrap_or_default();
+    let variable = if silt_os::wayland::is_session() { "WAYLAND_DISPLAY" } else { "DISPLAY" };
+    let display = std::env::var(variable).unwrap_or_default();
     let name: String = display.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
     let path = dir.join(format!("silt-desktop{name}.lock"));
@@ -544,35 +641,56 @@ pub(crate) async fn call(
     let tool = tool.to_owned();
     driver.called();
     tokio::task::spawn_blocking(move || {
-        let mut display = driver.display.lock().map_err(|_| CoreError::Invalid("the desktop's display broke".into()))?;
-        let mut computer = HostComputer {
-            x11: crate::computer::X11Computer::new(
-                &mut display,
-                // The person's own accessibility bus reaches every app of theirs, granted or not.
-                Err("the person's desktop is driven by screenshots"),
-            ),
-            apps: &apps,
-            stopped: &driver.stopped,
-        };
         let mut sessions = driver.sessions.lock().map_err(|_| CoreError::Invalid("the desktop's session broke".into()))?;
-        let session = sessions.entry(profile).or_insert_with(|| {
-            silt_computer::Session::new(
-                silt_computer::Computer::display(&computer),
-                silt_computer::DEFAULT_CANVAS,
-                profile.grid(),
-            )
-        });
-        let result = match profile.parse(&tool, &arguments, session.frame(), silt_computer::Target::Desktop) {
-            Ok(call) => {
-                let outcome = session.run(&mut computer, &call.actions, profile.lists_windows(&tool));
-                profile.answer(&call, &outcome, session.frame())
+        let result = match &driver.screen {
+            Screen::X11 { display, .. } => {
+                let mut display = display.lock().map_err(|_| CoreError::Invalid("the desktop's display broke".into()))?;
+                let mut computer = HostComputer {
+                    x11: crate::computer::X11Computer::new(
+                        &mut display,
+                        // The person's own accessibility bus reaches every app of theirs, granted or not.
+                        Err("the person's desktop is driven by screenshots"),
+                    ),
+                    apps: &apps,
+                    stopped: &driver.stopped,
+                };
+                run_call(&mut computer, &mut sessions, profile, &tool, &arguments)
             }
-            Err(error) => profile.invalid(&tool, &error),
+            Screen::Wayland(wayland) => {
+                let mut computer = wayland.computer(&apps, &driver.stopped).map_err(CoreError::Invalid)?;
+                run_call(&mut computer, &mut sessions, profile, &tool, &arguments)
+            }
         };
         serde_json::to_value(result).map_err(|error| CoreError::Invalid(error.to_string()))
     })
     .await
     .map_err(|error| CoreError::Invalid(error.to_string()))?
+}
+
+/// One call through the run's session for `profile`. A screen whose size
+/// changed, as a shared Wayland window's does, starts a new session, which
+/// wants a fresh look before input.
+#[cfg(target_os = "linux")]
+fn run_call<C: silt_computer::Computer>(
+    computer: &mut C,
+    sessions: &mut HashMap<silt_computer::Profile, silt_computer::Session>,
+    profile: silt_computer::Profile,
+    tool: &str,
+    arguments: &Value,
+) -> silt_computer::ToolResult {
+    let display = computer.display();
+    let fresh = || silt_computer::Session::new(display, silt_computer::DEFAULT_CANVAS, profile.grid());
+    let session = sessions.entry(profile).or_insert_with(fresh);
+    if session.frame().display() != display {
+        *session = fresh();
+    }
+    match profile.parse(tool, arguments, session.frame(), silt_computer::Target::Desktop) {
+        Ok(call) => {
+            let outcome = session.run(computer, &call.actions, profile.lists_windows(tool));
+            profile.answer(&call, &outcome, session.frame())
+        }
+        Err(error) => profile.invalid(tool, &error),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

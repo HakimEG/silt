@@ -413,7 +413,7 @@ fn os_unit(value: f64) -> i16 {
 }
 
 /// The X keysym a key presses.
-fn keysym(key: silt_computer::Key) -> u32 {
+pub(crate) fn keysym(key: silt_computer::Key) -> u32 {
     use silt_computer::Key;
     match key {
         Key::Ctrl => 0xffe3,

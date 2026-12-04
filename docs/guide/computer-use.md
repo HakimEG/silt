@@ -55,7 +55,7 @@ An agent can also use apps on your own screen, when the virtual desktop isn't en
 silt workspace policy Work --computer host
 ```
 
-This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux with X11; Silt's daemon reaches the display `DISPLAY` names, so start it from your desktop session.
+This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux, with X11 or [Wayland](#on-wayland); Silt's daemon reaches the display `DISPLAY` or `WAYLAND_DISPLAY` names, so start it from your desktop session.
 
 - **You choose the apps.** The agent asks for the apps it needs, and a card in the thread lists the apps open on your screen, with those it asked for ticked. You allow them for that run only. Terminals and Silt itself are never offered.
 - **Nothing else.** Windows of apps you didn't allow are black in its screenshots, as is any part of an allowed window that another covers, and they refuse its input. It types only into an allowed app's window that has the focus.
@@ -63,6 +63,18 @@ This reaches only agents that run outside Silt's sandbox. A run in the sandbox n
 - **You can take it back.** Press Stop in the thread's Computer tab, which shows the apps it may use, or hold Esc for a second on your keyboard. Silt's own key presses can't set it off or hold it back. Its next call is refused, and it has to ask you again.
 
 The agent can't start programs on your desktop: ask it to tell you what to open.
+
+### On Wayland
+A Wayland desktop lets no program read other windows or send them input, so Silt asks your desktop's screen-sharing portal (xdg-desktop-portal) instead ([ADR 0165](../adr/0165-your-own-wayland-desktop-through-the-portal.md)). Once you allow apps on the card, the portal's own dialog asks you to **pick the windows to share** and to allow remote control. Pick the windows of the apps you allowed. Silt remembers that choice for the same apps, so the dialog doesn't ask again until you allow a different set, or revoke it in your desktop's settings.
+
+It works where the portal offers remote control with single windows and input over EIS: GNOME 46 or later, and KDE Plasma 6. Sway, Hyprland and other wlroots desktops don't offer remote control through the portal yet. It also needs PipeWire's library (`libpipewire-0.3`), which every desktop that shares screens has; Silt loads it only when it needs it.
+
+The rules differ from X11's, because Wayland tells Silt less:
+- **Only the windows you picked.** The agent's screenshots show those windows side by side and nothing else: not your desktop, other windows, or a window lying over a picked one.
+- **Clicks only on a picked window,** but Silt can't see a window that lies over it there, such as a popup of another app, which would take the click. When a click makes another app's window active, Silt stops the agent's input until it looks again, and tells it why.
+- **Keys only to an allowed app,** when your desktop's accessibility tree says its window is active. Apps that publish no tree leave Silt unable to tell, and then it sends no keys: on GNOME, `gsettings set org.gnome.desktop.interface toolkit-accessibility true` turns the trees on. It types the characters your keyboard layout has keys for, and on desktops with EIS's text input, any text.
+- **A locked screen blocks it.** While your screen is locked, Silt neither reads nor types, so nothing reaches the unlock prompt. The agent is told to wait.
+- **Taking it back.** Stop in the thread's Computer tab works as on X11, and so does stopping the share from your desktop's own indicator (GNOME's top bar, Plasma's tray). Holding Esc doesn't: Wayland doesn't let Silt see your keys. Where the portal offers global shortcuts (Plasma 6, GNOME 48), Silt asks to bind **Ctrl+Alt+Esc** to stop the agent, and your desktop may let you pick other keys.
 
 ## Each model's own format
 Models are trained on their makers' computer-use tools, so Silt offers each family's format under a server of its own, `computer`:

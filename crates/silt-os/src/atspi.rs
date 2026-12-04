@@ -134,6 +134,15 @@ pub enum Acted {
     ClickAt(i32, i32),
 }
 
+/// A program on the accessibility bus that has windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct App {
+    /// Its name as it publishes it, such as `Firefox`.
+    pub name: String,
+    pub windows: Vec<String>,
+    pub active: bool,
+}
+
 /// A connection to a desktop's accessibility bus.
 pub struct Accessibility {
     conn: Connection,
@@ -144,6 +153,53 @@ impl Accessibility {
         let stream = UnixStream::connect(socket)?;
         let conn = zbus::blocking::connection::Builder::async_io_unix_stream(stream).method_timeout(CALL_TIMEOUT).build()?;
         Ok(Self { conn })
+    }
+
+    /// The accessibility bus of the session this process runs in, as the
+    /// session bus's `org.a11y.Bus` names it: the person's own, where every
+    /// program they run publishes its tree.
+    pub fn session() -> Result<Self, AtspiError> {
+        let session = zbus::blocking::connection::Builder::session()?.method_timeout(CALL_TIMEOUT).build()?;
+        let reply = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.a11y.Bus"), "GetAddress", &())?;
+        let address: String = reply.body().deserialize()?;
+        let conn = zbus::blocking::connection::Builder::address(address.as_str())?.method_timeout(CALL_TIMEOUT).build()?;
+        Ok(Self { conn })
+    }
+
+    /// The programs with windows, each with its windows' titles and
+    /// whether one of them is the active window. A program that doesn't
+    /// answer is left out.
+    pub fn apps(&self) -> Result<Vec<App>, AtspiError> {
+        let deadline = Instant::now() + READ_DEADLINE;
+        let root: AccessibleProxyBlocking<'static> = self.proxy(&self.registry()?)?;
+        let mut apps = Vec::new();
+        for app in root.get_children()? {
+            if Instant::now() > deadline {
+                break;
+            }
+            let Some(app) = handle_of(&app) else { continue };
+            let Ok(proxy) = self.proxy::<AccessibleProxyBlocking<'static>>(&app) else { continue };
+            let (Ok(name), Ok(windows)) = (proxy.name(), proxy.get_children()) else { continue };
+            let (mut titles, mut active) = (Vec::new(), false);
+            for window in windows.iter().filter_map(handle_of) {
+                let Ok(window) = self.proxy::<AccessibleProxyBlocking<'static>>(&window) else { continue };
+                let Ok(states) = window.get_state() else { continue };
+                if states.contains(State::Defunct) {
+                    continue;
+                }
+                active |= states.contains(State::Active);
+                titles.extend(window.name().ok().filter(|title| !title.is_empty()));
+            }
+            if !name.is_empty() && (active || !titles.is_empty()) {
+                apps.push(App { name, windows: titles, active });
+            }
+        }
+        Ok(apps)
+    }
+
+    /// The program whose window is active, as far as the tree tells.
+    pub fn active_app(&self) -> Result<Option<String>, AtspiError> {
+        Ok(self.apps()?.into_iter().find(|app| app.active).map(|app| app.name))
     }
 
     fn proxy<P>(&self, handle: &Handle) -> Result<P, AtspiError>

@@ -814,7 +814,7 @@ impl Core {
             next_token: 0,
             approvals: crate::plugins::Approvals::default(),
             desktops: crate::computer_calls::Desktops::default(),
-            host_desktop: crate::computer_host::HostDesktop::new(bus.clone()),
+            host_desktop: crate::computer_host::HostDesktop::new(bus.clone(), data_dir),
             #[cfg(unix)]
             relays: crate::devices::Relays::default(),
             change_noticed: None,

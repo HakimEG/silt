@@ -109,7 +109,7 @@ impl Desktop {
     pub fn move_to(&mut self, at: OsPoint) -> Result<(), WaylandError> {
         self.unlocked()?;
         let hit = tiles::hit(&self.sizes(), at).ok_or(WaylandError::Outside)?;
-        let regions = self.input.regions();
+        let regions = self.input.regions()?;
         let window = &self.windows[hit.tile];
         let region = match &window.mapping_id {
             Some(id) => regions.iter().find(|region| region.mapping_id.as_deref() == Some(id)),

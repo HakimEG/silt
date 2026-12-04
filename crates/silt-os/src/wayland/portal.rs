@@ -6,6 +6,7 @@
 
 use std::os::fd::OwnedFd;
 
+use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use ashpd::desktop::remote_desktop::{ConnectToEISOptions, DeviceType, RemoteDesktop, SelectDevicesOptions};
 use ashpd::desktop::screencast::{CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, Session};
@@ -117,5 +118,45 @@ impl Shared {
 
     pub async fn close(&self) {
         let _ = self.session.close().await;
+    }
+}
+
+/// A global shortcut that stops whatever drives the desktop, through the
+/// GlobalShortcuts portal, so the person can stop it from the keyboard
+/// without taking Escape or any other key from their apps.
+pub struct StopShortcut {
+    portal: GlobalShortcuts,
+    _session: Session<GlobalShortcuts>,
+    /// The keys the person or the compositor chose, as it describes them.
+    pub trigger: Option<String>,
+}
+
+/// The trigger Silt asks for: one no app uses for itself.
+pub const STOP_TRIGGER: &str = "CTRL+ALT+Escape";
+const STOP_ID: &str = "silt-stop";
+
+/// Binds the stop shortcut, which the compositor may confirm with the
+/// person first; none where the portal lacks GlobalShortcuts or the person
+/// declined.
+pub async fn stop_shortcut() -> Option<StopShortcut> {
+    let portal = GlobalShortcuts::new().await.ok()?;
+    let session = portal.create_session(Default::default()).await.ok()?;
+    let shortcut = NewShortcut::new(STOP_ID, "Stop the agent using this desktop").preferred_trigger(STOP_TRIGGER);
+    let bound = portal.bind_shortcuts(&session, &[shortcut], None, Default::default()).await.ok()?.response().ok()?;
+    let ours = bound.shortcuts().iter().find(|shortcut| shortcut.id() == STOP_ID)?;
+    let trigger = Some(ours.trigger_description().to_owned()).filter(|trigger| !trigger.is_empty());
+    Some(StopShortcut { portal, _session: session, trigger })
+}
+
+impl StopShortcut {
+    /// Resolves each time the person presses it.
+    pub async fn pressed(&self) {
+        let Ok(mut activated) = self.portal.receive_activated().await else { return std::future::pending().await };
+        while let Some(activation) = activated.next().await {
+            if activation.shortcut_id() == STOP_ID {
+                return;
+            }
+        }
+        std::future::pending().await
     }
 }
