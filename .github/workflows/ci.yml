@@ -56,7 +56,9 @@ jobs:
       - name: The sandbox's tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap passt
+          # Xvfb is the virtual desktop computer use drives (ADR 0161).
+          sudo apt-get install -y -q bubblewrap passt xvfb
+          echo SILT_REQUIRE_XVFB=1 >> "$GITHUB_ENV"
           # Ubuntu 24.04 keeps unprivileged user namespaces, which bubblewrap needs, from programs without an AppArmor profile.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Builds on the larger disk

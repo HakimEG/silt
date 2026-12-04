@@ -18,6 +18,8 @@ pub mod sandbox;
 pub mod seatbelt;
 #[cfg(unix)]
 pub mod serial;
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 #[cfg(unix)]
 mod unix;

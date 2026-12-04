@@ -82,12 +82,14 @@ PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= pnpm -C web exec playwright install chromium
 # System packages, in one apt run: Tauri's libraries, for the desktop app
 # (ADR 0041), and bubblewrap and pasta, which Silt's sandbox runs agents and
 # builds third parties' plugins in (ADR 0093, ADR 0104); the tests that
-# build a plugin from git fail without them.
+# build a plugin from git fail without them. And Xvfb, the virtual desktop
+# computer use drives (ADR 0161).
 packages=
 pkg-config --exists webkit2gtk-4.1 2>/dev/null ||
     packages="pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev"
 command -v bwrap >/dev/null || packages="$packages bubblewrap"
 command -v pasta >/dev/null || packages="$packages passt"
+command -v Xvfb >/dev/null || packages="$packages xvfb"
 if [ -n "$packages" ]; then
     step "system packages:$packages"
     sudo=
