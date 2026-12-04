@@ -90,25 +90,25 @@ update:
     #!/usr/bin/env sh
     set -eu
     just="{{just_executable()}}"
-    # Restart the daemon only once the desktop app is installed too, so it
-    # never asks for a relaunch before the new binary is on disk.
+    "$just" install-cli-bin
+    # The daemon restarts on the way out, once the desktop app is installed
+    # too, so it never asks for a relaunch before the new binary is on disk.
+    # It restarts when a later step fails as well: its old binary is gone,
+    # and it can't start agents from it.
+    trap '"$just" restart-daemon' EXIT
     if [ -n "${WSL_DISTRO_NAME:-}" ]; then
-        "$just" install-cli-bin
         "$just" try-install-voice
         if command -v powershell.exe > /dev/null && powershell.exe -NoProfile -NonInteractive -Command 'Test-Path (Join-Path $env:LOCALAPPDATA "Silt\silt.exe")' | grep -q True; then
             "$just" install-windows
         fi
-        "$just" restart-daemon
         exit 0
     fi
-    "$just" install-cli-bin
     if pkg-config --exists webkit2gtk-4.1 2> /dev/null; then
         "$just" install-desktop
     else
         echo "Skipped the desktop app, which needs WebKitGTK 4.1 (see docs/contributing.md)" >&2
     fi
     "$just" try-install-voice
-    "$just" restart-daemon
 
 # Remove what `just install` installed
 uninstall:

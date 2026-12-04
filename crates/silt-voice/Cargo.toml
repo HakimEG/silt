@@ -37,7 +37,7 @@ sherpa-onnx = "=2.0.3"
 # The static library needs the static CRT and the MSVC STL it was built with;
 # the DLLs keep both behind a C API, whatever Visual Studio is installed.
 [target.'cfg(windows)'.dependencies]
-sherpa-onnx = { version = "=2.0.2", default-features = false, features = ["shared"] }
+sherpa-onnx = { version = "=2.0.3", default-features = false, features = ["shared"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
