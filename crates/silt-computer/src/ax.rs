@@ -45,17 +45,14 @@ fn line(node: &AxNode) -> String {
     out
 }
 
-/// The shown nodes in document order, each with its depth among shown
-/// nodes and the handle of its nearest shown ancestor, at most
-/// [`MAX_NODES`]; and whether any were left out for that limit.
-fn flatten(root: &AxNode) -> (Vec<(&AxNode, usize, Option<&str>)>, bool) {
-    fn walk<'a>(
-        node: &'a AxNode,
-        depth: usize,
-        parent: Option<&'a str>,
-        out: &mut Vec<(&'a AxNode, usize, Option<&'a str>)>,
-        cut: &mut bool,
-    ) {
+/// A shown node, with its depth among shown nodes and the handle of its
+/// nearest shown ancestor.
+type Listed<'a> = (&'a AxNode, usize, Option<&'a str>);
+
+/// The shown nodes in document order, at most [`MAX_NODES`]; and whether
+/// any were left out for that limit.
+fn flatten(root: &AxNode) -> (Vec<Listed<'_>>, bool) {
+    fn walk<'a>(node: &'a AxNode, depth: usize, parent: Option<&'a str>, out: &mut Vec<Listed<'a>>, cut: &mut bool) {
         if out.len() >= MAX_NODES {
             *cut = true;
             return;

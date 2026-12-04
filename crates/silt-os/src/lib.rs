@@ -20,6 +20,8 @@ pub mod seatbelt;
 pub mod serial;
 #[cfg(target_os = "linux")]
 pub mod x11;
+#[cfg(target_os = "linux")]
+pub mod atspi;
 
 #[cfg(unix)]
 mod unix;

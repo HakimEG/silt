@@ -31,6 +31,9 @@ rustix = { version = "1.1.5", features = ["fs", "process", "net", "pty", "termio
 seccompiler = "0.5.0"
 # The virtual desktop's screen, input and windows (ADR 0161).
 x11rb = { version = "0.14.0", features = ["xtest"] }
+# The virtual desktop's accessibility tree, over AT-SPI2 (ADR 0161).
+atspi = { version = "0.30.0", default-features = false, features = ["proxies"] }
+zbus = "5.19.0"
 
 [target.'cfg(windows)'.dependencies]
 junction = "2.1.0"
