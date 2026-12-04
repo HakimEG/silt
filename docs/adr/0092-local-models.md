@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-11-14
 - Amends: [ADR 0017](0017-acp-agents-only.md) (Silt has its own agent again, for local models only), [ADR 0065](0065-workspaces.md) (a Local only rule, and a model among a workspace's defaults)
+- Amended by: [ADR 0166](0166-llama-cpp-fits-local-models.md): llama.cpp's `--fit` places models and sizes their context, a q8_0 KV cache, and sampling from the model's makers
 
 ## Context
 People want two things an online model can't give them:
@@ -64,7 +65,7 @@ The harness had its own namespace sandbox, which was Linux only, and the 2026-10
   - **choosing one:** a repository's quantizations (`silt model files`), each with its size, whether it fits here, tight, or doesn't, and the context it would start with; a split model's parts are one;
   - **any GGUF** as `owner/repo:file.gguf`, or a file the person has, such as an abliterated model.
 - **Checked:** every file against the size and SHA-256 Hugging Face keeps for it; a file without one isn't offered.
-- **Its context is sized to fit:** the most, as a power of two up to 131k and no more than the model was trained for, that fits beside its weights by the KV cache size its header gives.
+- **Its context is sized to fit:** the most, as a power of two up to 131k and no more than the model was trained for, that fits beside its weights by the KV cache size its header gives. *ADR 0166 replaced this: llama.cpp's `--fit` sizes it, and `llama-fit-params` says how beforehand.*
 - **What to try first on each machine** is advice in the guide, dated, with its research in `docs/research/local-models.md`, not code.
 - **Where to manage them:** `silt model list|search|files|pull|rm|runtime` and Settings › Local models.
 

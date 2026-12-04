@@ -6,7 +6,7 @@ Nothing runs in the background until you use it. Silt starts the model on the fi
 
 ## What you need
 - **llama.cpp's `llama-server`.** Silt uses one on the `PATH`, or the one `SILT_LLAMA_SERVER` names when you start Silt. Without one, Settings › Local models offers **Download llama.cpp**, and `silt model runtime` does the same: Silt fetches llama.cpp's latest release for this machine, Metal on macOS and Vulkan on Linux, and checks it against the SHA-256 GitHub publishes for it. On an NVIDIA GPU, a CUDA build of your own on the `PATH` is faster.
-- **Memory for the model.** `silt model list` shows the GPU memory `llama-server` finds, and each model shows whether it fits.
+- **Memory for the model.** `silt model list` shows the GPU memory `llama-server` finds, and each model shows whether it fits and where it runs.
 
 ### Your machine
 - **NVIDIA RTX 5090 (32 GB in a desktop, 24 GB in a laptop):** a CUDA build needs CUDA 12.8 or later and driver 570 or later for Blackwell; build llama.cpp with `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120`, from a recent release.
@@ -22,7 +22,19 @@ silt model pull unsloth/Qwen3.6-27B-GGUF:Qwen3.6-27B-Q4_K_M.gguf
 ```
 `silt model pull` takes a GGUF on Hugging Face as `owner/repo:file.gguf`, fetching every part of a model split into several, or a GGUF file you have, which is used where it is. Abliterated models are found and pulled like any other.
 
-A download resumes where it stopped, and every file is checked against the size and SHA-256 Hugging Face keeps for it before it's used. A model starts with the most context that fits beside it here, up to 131k tokens. `silt model rm <name>` removes a model; a file of your own stays where it is.
+A download resumes where it stopped, and every file is checked against the size and SHA-256 Hugging Face keeps for it before it's used. `silt model rm <name>` removes a model; a file of your own stays where it is.
+
+### How a model runs
+- **llama.cpp fits it to the memory that's free.** When it loads, llama.cpp's `--fit` gives the model the most context that fits beside it, at least 8k tokens, and moves a mixture-of-experts model's experts to the CPU when it's larger than the GPU. Before then, Silt asks `llama-fit-params`, which comes with llama.cpp, so `silt model list` shows the context a model gets, whether it fits, and where it runs: on the GPU, or partly on the CPU, which is slower. Without `llama-fit-params`, Silt estimates from the model's file, less exactly. While you're looking at a model to download, Silt's estimate is all there is.
+- **A quantized KV cache.** Models run with a q8_0 KV cache, which takes about half the memory of f16 and so leaves room for twice the context, for little loss.
+- **The model makers' sampling.** When you download a model, Silt reads the sampling its makers publish for it (temperature, top-p, top-k, min-p) from the model it was made from on Hugging Face, and runs it with that. Sampling that doesn't suit a model shows as loops, rambling or broken tool calls.
+
+`silt model set` changes these for one model; what you don't give stays as it is, and a model that's loaded restarts with the change:
+```bash
+silt model set qwen3.6-27b-q4_k_m --context 65536   # or --context auto, for llama.cpp's choice
+silt model set qwen3.6-27b-q4_k_m --kv-cache f16    # for a model that does worse with q8_0
+silt model set qwen3.6-27b-q4_k_m --temperature 0.6 --top-k 20 --min-p default
+```
 
 ### What to try first (November 2026)
 These date quickly; [the research behind them](../research/local-models.md) has the sources.
@@ -40,7 +52,7 @@ In a new chat or thread, pick **Silt (local model)** and its model. Its modes:
 - **Chat:** it only talks.
 - **Ask for everything**, **Ask before commands** and **Full access:** it also reads, lists, finds and searches files, edits and writes them, and runs commands in the project, asking as the mode and Silt's preset say. Before it touches a path outside the project, it asks.
 
-Its conversations pick up again where they left off, and a long one is summarized as it nears the model's context.
+Its conversations pick up again where they left off. As one nears the model's context, even partway through a long run of tool calls, it first cuts old tool results down to their beginning and end, then summarizes what came before the last few messages. It keeps the model's reasoning between tool calls, for models that plan across them.
 
 ## Claude Code on a local model
 Choose a `local:<name>` model in Claude Code's model setting in the web UI, or in a terminal:
@@ -49,7 +61,7 @@ silt claude --model local:qwen3.6-27b-q4_k_m
 ```
 Silt points Claude Code at the model through its daemon, with a key for that run only, turns off Claude Code's other traffic and its Bedrock, Vertex and Foundry settings, and keeps a proxy you've set out of the way. Your claude.ai sign-in isn't needed. Once Claude Code runs on a local model, its model can't be switched while it runs; start it again for another.
 
-Silt tells Claude Code the model's context, so it compacts in time. Some Claude Code releases don't compact by themselves against a model that isn't Anthropic's; `/compact` then does it by hand. An `env` block in Claude Code's own settings files can override the variables Silt sets, so don't point `ANTHROPIC_BASE_URL` anywhere there.
+Silt tells Claude Code the model's context, so it compacts in time, and turns off the attribution line Claude Code puts at the start of each request, which would otherwise keep llama.cpp from reusing the prompt it has already read. Some Claude Code releases don't compact by themselves against a model that isn't Anthropic's; `/compact` then does it by hand. An `env` block in Claude Code's own settings files can override the variables Silt sets, so don't point `ANTHROPIC_BASE_URL` anywhere there.
 
 ## Local only workspaces
 For data that mustn't reach an online model, make a Local only workspace for its projects:
