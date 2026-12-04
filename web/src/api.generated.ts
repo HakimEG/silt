@@ -281,6 +281,11 @@ stoppable: Array<string>,
  */
 sandbox: Reach | null, 
 /**
+ * Whether its thread had added computer use when it started, which it
+ * keeps until it starts again (ADR 0161).
+ */
+computer: boolean, 
+/**
  * Who checks its commands on Auto, for an agent without an auto mode of
  * its own (ADR 0132).
  */
@@ -1513,7 +1518,8 @@ copilot: CopilotMemoryView | null, };
 
 export type ComputerView = { 
 /**
- * Whether the thread's workspace allows computer use.
+ * Whether the thread has computer use: it added it, and its
+ * workspace allows it (ADR 0161).
  */
 allowed: boolean, state: DesktopState, 
 /**
@@ -2018,7 +2024,11 @@ preset: Preset,
  * The thread's own choice of Silt's sandbox for its next start; its
  * workspace's rules when unset (ADR 0140).
  */
-sandbox: SandboxChoice | null, };
+sandbox: SandboxChoice | null, 
+/**
+ * Whether the thread added computer use, for its next start (ADR 0161).
+ */
+computer: boolean, };
 
 export type Mine = { pinned: boolean, snoozed_until: number | null, 
 /**
@@ -2360,7 +2370,12 @@ workspace: string | null,
  * what it chose before, else its workspace's rules, when unset
  * (ADR 0140).
  */
-sandbox: SandboxChoice | null, };
+sandbox: SandboxChoice | null, 
+/**
+ * Whether the thread has computer use, kept for its later runs; what
+ * it chose before, else none, when unset (ADR 0161).
+ */
+computer: boolean | null, };
 
 export type ChatSettings = { 
 /**
@@ -2871,7 +2886,13 @@ terminal: boolean,
  * The settings the agent the web UI last ran in it here ran with, for
  * it to start again with; none from a server.
  */
-agent_settings: KeptSettings | null, };
+agent_settings: KeptSettings | null, 
+/**
+ * It added computer use, which its agent gets at its next start when
+ * its workspace's rules allow it (ADR 0161); a server never runs
+ * agents, so it says no.
+ */
+computer: boolean, };
 
 export type KeptSettings = { 
 /**

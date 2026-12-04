@@ -192,6 +192,19 @@ impl ComputerRules {
         }
     }
 
+    /// Whether a thread may add computer use: the rules say what threads
+    /// may turn on, and only a thread's own choice turns it on (ADR 0161).
+    pub fn allows_adding(&self) -> bool {
+        self.computer != Computer::Off || self.builtin
+    }
+
+    /// The rules for a run in a thread that has, or hasn't, added computer
+    /// use: without it, nothing, whatever the workspace allows.
+    #[must_use]
+    pub fn for_thread(self, added: bool) -> Self {
+        if added { self } else { Self { computer: Computer::Off, builtin: false, ..self } }
+    }
+
     /// What one run gets. A sandboxed run never reaches the person's own
     /// desktop, nor a CLI's own computer use, which drives it (ADR 0161).
     pub fn for_run(&self, agent: &AgentKey, model: Option<&str>, sandboxed: bool) -> RunComputer {
@@ -278,6 +291,22 @@ mod tests {
         let org = Policy { computer_profile: Some(ComputerProfile::Agnostic), ..Policy::default() };
         assert_eq!(mine.stricter(&org).computer_profile, Some(ComputerProfile::Agnostic));
         assert_eq!(mine.stricter(&Policy::default()).computer_profile, Some(ComputerProfile::Claude));
+    }
+
+    #[test]
+    fn a_thread_gets_nothing_until_it_adds_it() {
+        let rules = ComputerRules::of(&Policy { computer: Some(Computer::Host), computer_builtin: true, ..Policy::default() });
+        assert!(rules.allows_adding());
+        assert_eq!(rules.for_thread(false).for_run(&agent("claude"), None, false), RunComputer::Off);
+        assert_eq!(rules.for_thread(true).for_run(&agent("claude"), None, false), RunComputer::Builtin);
+        let virtual_ = ComputerRules::of(&Policy { computer: Some(Computer::Virtual), ..Policy::default() });
+        assert_eq!(
+            virtual_.for_thread(true).for_run(&agent("codex"), None, false),
+            RunComputer::Silt { most: Desktop::Virtual, profile: ComputerProfile::OpenAi }
+        );
+        let off = ComputerRules::of(&Policy::default());
+        assert!(!off.allows_adding());
+        assert_eq!(off.for_thread(true).for_run(&agent("claude"), None, false), RunComputer::Off, "the rules still hold");
     }
 
     #[test]

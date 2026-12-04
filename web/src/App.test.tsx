@@ -154,6 +154,7 @@ test('threads are grouped by project, newest first', () => {
     machine: null,
     terminal: false,
     agent_settings: null,
+    computer: false,
   })
   const grouped = projects([thread('a', 'github.com/u/b', 1), thread('b', '', 2), thread('c', 'github.com/u/b', 3)])
   expect(grouped.map(([repo, threads]) => [repo, threads.map((each) => each.id)])).toEqual([
@@ -199,6 +200,7 @@ test('the sidebar names the workspace at its top, and at its bottom the machine,
     },
     machine: null,
     agent_settings: null,
+    computer: false,
     ...overrides,
   })
   vi.stubGlobal(

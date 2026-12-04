@@ -21,7 +21,8 @@ pub struct RunKey(pub String);
 #[serde(transparent)]
 pub struct ThreadKey(pub String);
 
-/// An app on the person's desktop, by its window class, such as `firefox`.
+/// An app on the person's desktop, by its window class on Linux and its
+/// executable without `.exe` on Windows, such as `firefox`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(transparent)]
@@ -44,14 +45,37 @@ impl App {
     }
 }
 
-/// Window classes, lower-cased, of terminals and of Silt itself, and the
-/// names terminals give their accessibility trees, which name apps on a
-/// Wayland session.
+/// Window classes, and app names or executables, lower-cased, of
+/// terminals, shells and Silt itself, on macOS what grants an agent more
+/// reach, and the names terminals give their accessibility trees, which
+/// name apps on a Wayland session.
 const NEVER: &[&str] = &[
     "silt",
-    "terminal",
     "console",
     "dev.silt.desktop",
+    // macOS, by app name and by bundle id. Script Editor and Automator run
+    // anything as a terminal does, and System Settings grants the privacy
+    // permissions an agent's reach rests on.
+    "terminal",
+    "com.apple.terminal",
+    "iterm2",
+    "com.googlecode.iterm2",
+    "warp",
+    "dev.warp.warp-stable",
+    "net.kovidgoyal.kitty",
+    "io.alacritty",
+    "com.github.wez.wezterm",
+    "hyper",
+    "co.zeit.hyper",
+    "tabby",
+    "org.tabby",
+    "script editor",
+    "com.apple.scripteditor2",
+    "automator",
+    "com.apple.automator",
+    "system settings",
+    "system preferences",
+    "com.apple.systempreferences",
     "gnome-terminal",
     "gnome-terminal-server",
     "org.gnome.terminal",
@@ -93,6 +117,23 @@ const NEVER: &[&str] = &[
     "blackbox",
     "com.raggesilver.blackbox",
     "x-terminal-emulator",
+    // Windows names apps by executable. Explorer is its shell: the taskbar,
+    // Start and Run reach every program.
+    "silt-desktop",
+    "windowsterminal",
+    "wt",
+    "openconsole",
+    "conhost",
+    "cmd",
+    "powershell",
+    "powershell_ise",
+    "pwsh",
+    "mintty",
+    "wezterm-gui",
+    "explorer",
+    "searchhost",
+    "startmenuexperiencehost",
+    "shellexperiencehost",
 ];
 
 /// Whom a grant is for.
@@ -410,7 +451,20 @@ mod tests {
     #[test]
     fn terminals_and_silt_are_never_granted() {
         let one = run("t1", "r1");
-        for class in ["Alacritty", "gnome-terminal-server", "Silt", "dev.silt.desktop", "XTerm"] {
+        for class in [
+            "Alacritty",
+            "gnome-terminal-server",
+            "Silt",
+            "dev.silt.desktop",
+            "XTerm",
+            "Terminal",
+            "com.apple.Terminal",
+            "iTerm2",
+            "System Settings",
+            "WindowsTerminal",
+            "pwsh",
+            "explorer",
+        ] {
             let app = App::new(class);
             assert!(app.never(), "{class}");
             assert_eq!(Request::new(Granted::HostApp { app: app.clone() }, for_run(&one)), Err(NotGrantable::Never(app.clone())));
@@ -421,7 +475,8 @@ mod tests {
             assert!(grants.apps(&one).is_empty(), "{class} kept from before holds nothing");
         }
         assert!(!App::new("firefox").never());
-        assert!(App::new("Terminal").never(), "a terminal's name in an accessibility tree");
+        assert!(!App::new("Safari").never() && !App::new("com.apple.Safari").never());
+        assert!(App::new("Console").never(), "a terminal's name in an accessibility tree");
     }
 
     #[test]
@@ -442,9 +497,9 @@ mod tests {
         let one = run("t1", "r1");
         let mut grants = Grants::default();
         let mut changed = grant(Granted::HostApp { app: App::new("firefox") }, for_run(&one));
-        changed.request.granted = Granted::HostApp { app: App::new("gimp") };
+        changed.request.granted = Granted::HostApp { app: App::new("thunderbird") };
         grants.add(changed);
-        assert!(matches!(grants.decide(&one, &Target::HostApp(App::new("gimp")), Act::Input), Decision::Ask(_)));
+        assert!(matches!(grants.decide(&one, &Target::HostApp(App::new("thunderbird")), Act::Input), Decision::Ask(_)));
         assert!(grants.apps(&one).is_empty());
     }
 

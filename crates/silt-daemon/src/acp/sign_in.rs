@@ -335,6 +335,7 @@ impl Core {
             self.workspace_policy(workspace.id.as_str()).as_ref(),
             &run.info.id,
             run.sandbox.is_some(),
+            run.computer,
         ));
         let started_as = RunStart {
             agent: &run.info.id,

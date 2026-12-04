@@ -2,13 +2,30 @@
 
 An agent can work with a desktop as you would: take screenshots, move the pointer, click, scroll and type. It can check that the app it built opens and works, or use a program that has no command line. Each thread gets a virtual desktop of its own, so the agent works on your screen only if you let it, [app by app](#your-own-desktop) ([ADR 0161](../adr/0161-computer-use.md)).
 
-Computer use is off until a workspace's rules turn it on:
+Computer use is off in each thread until you add it, and only a workspace whose rules allow it lets its threads add it:
 
 ```sh
 silt workspace policy Work --computer virtual
 ```
 
-The next agent started in the workspace gets the computer tools. For now, the virtual desktop runs on Linux, which needs Xvfb (the `xvfb` package on Debian and Ubuntu) and bubblewrap. For the accessibility tree (below), it also needs D-Bus and AT-SPI2 (`dbus-daemon` and `at-spi2-core`).
+For now, the virtual desktop runs on Linux, which needs Xvfb (the `xvfb` package on Debian and Ubuntu) and bubblewrap. For the accessibility tree (below), it also needs D-Bus and AT-SPI2 (`dbus-daemon` and `at-spi2-core`).
+
+## Adding it to a thread
+In a thread's composer, or New thread's, open the **+** menu and pick **Add computer use**. Where the workspace's rules keep it off, the item is greyed out and says so; an owner of the workspace allows it in Settings › Workspaces.
+
+Once added, a pointer icon shows in the composer's row, beside the sandbox shield. Its menu says what the agent gets, opens the thread's Computer tab, and has **Remove computer use**. The Computer tab shows only on threads that have computer use.
+
+The agent gets the computer tools when it starts. Added or removed while it runs, it keeps the tools it started with: the icon shows a dot, and its menu offers to **Restart** the agent now or leave it for its next start. A restart resumes its session, so the thread keeps everything. Removing it refuses the agent's computer calls at once.
+
+From a terminal:
+
+```sh
+silt claude --computer            # a new thread, with computer use
+silt thread computer <thread>     # add it to a thread, for its next start
+silt thread computer <thread> --remove
+```
+
+`silt resume <thread>` follows the thread's choice.
 
 ## The desktop
 The desktop starts on the agent's first computer call. It is a 1280×800 screen in a sandbox of its own:
@@ -55,12 +72,12 @@ An agent can also use apps on your own screen, when the virtual desktop isn't en
 silt workspace policy Work --computer host
 ```
 
-This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux, with X11 or [Wayland](#on-wayland); Silt's daemon reaches the display `DISPLAY` or `WAYLAND_DISPLAY` names, so start it from your desktop session.
+A thread still adds computer use to get it. This reaches only agents that run outside Silt's sandbox. A run in the sandbox never gets your desktop, and Silt refuses it if it asks. For now it works on Linux, with X11 or [Wayland](#on-wayland), where Silt's daemon reaches the display `DISPLAY` or `WAYLAND_DISPLAY` names, so start it from your desktop session. Apps there go by window class, such as `firefox`, or on Wayland by the name their accessibility tree gives. It also works on macOS ([below](#on-a-mac)) and on Windows ([below](#on-windows)).
 
-- **You choose the apps.** The agent asks for the apps it needs, and a card in the thread lists the apps open on your screen, with those it asked for ticked. You allow them for that run only. Terminals and Silt itself are never offered.
+- **You choose the apps.** The agent asks for the apps it needs, and a card in the thread lists the apps open on your screen, with those it asked for ticked. You allow them for that run only. Terminals and Silt itself are never offered, nor, on Windows, PowerShell, Explorer or the Start menu, from which any program can be started.
 - **Nothing else.** Windows of apps you didn't allow are black in its screenshots, as is any part of an allowed window that another covers, and they refuse its input. It types only into an allowed app's window that has the focus.
 - **One run at a time.** While one run drives your desktop, another that asks is told to wait, on every Silt on the machine.
-- **You can take it back.** Press Stop in the thread's Computer tab, which shows the apps it may use, or hold Esc for a second on your keyboard. Silt's own key presses can't set it off or hold it back. Its next call is refused, and it has to ask you again.
+- **You can take it back.** Press Stop in the thread's Computer tab, which shows the apps it may use, or hold Esc for a second on your keyboard. Silt's own key presses can't set it off or hold it back; on Windows, neither can any program's. Its next call is refused, and it has to ask you again.
 
 The agent can't start programs on your desktop: ask it to tell you what to open.
 
@@ -76,6 +93,23 @@ The rules differ from X11's, because Wayland tells Silt less:
 - **A locked screen blocks it.** While your screen is locked, Silt neither reads nor types, so nothing reaches the unlock prompt. The agent is told to wait.
 - **Taking it back.** Stop in the thread's Computer tab works as on X11, and so does stopping the share from your desktop's own indicator (GNOME's top bar, Plasma's tray). Holding Esc doesn't: Wayland doesn't let Silt see your keys. Where the portal offers global shortcuts (Plasma 6, GNOME 48), Silt asks to bind **Ctrl+Alt+Esc** to stop the agent, and your desktop may let you pick other keys.
 
+### On a Mac
+On macOS 14 or later, your own desktop is the only one: there's no virtual desktop on a Mac yet, so agents there get the computer tools only when a workspace allows `host` and the thread adds computer use.
+
+- **Two permissions.** macOS asks, the first time an agent asks for your desktop, for **Screen & System Audio Recording** (to see the screen) and **Accessibility** (to click and type, read apps' accessibility trees, and see Esc held). Until both are on, the agent is told which are missing. Allow them in System Settings → Privacy & Security, for the app that started Silt's daemon: Silt, or your terminal if you started `silt` in one. macOS applies Screen & System Audio Recording only after that app is quit and opened again.
+- **Apps by name or bundle id.** The card lists apps by name, such as Safari; an agent may also ask by bundle id, such as `com.apple.Safari`. Terminals, Script Editor, Automator, System Settings and Silt are never offered.
+- **Only allowed apps are captured.** The screen is captured with only the allowed apps' windows in it, so other windows never leave macOS, and the parts of them another window covers are black as on Linux.
+- **Accessibility, app by app.** On a Mac the agent can also read the accessibility tree of the allowed app that has the focus, and act on it.
+- **The main display.** Only the display with the menu bar is captured and driven.
+
+### On Windows
+Silt's daemon must run in your desktop session, as it does when you start `silt` or the app yourself. Windows 10 version 1703 or later is needed.
+
+- **Apps by executable.** The card lists apps by their executable without `.exe`, such as `firefox` or `notepad`. Terminals, PowerShell, Explorer, the Start menu and Silt are never offered.
+- **What Windows keeps out of reach.** Windows doesn't let Silt's input reach an app run as administrator, the lock screen, or a User Account Control prompt. Silt tells the agent so instead of clicking into nothing: do those steps yourself.
+- **Accessibility, app by app.** The agent can also read the accessibility trees of the allowed apps' windows, and act on them.
+- **The main display.** Only the primary monitor is captured and driven. Windows draws a yellow border around it while Silt captures it.
+
 ## Each model's own format
 Models are trained on their makers' computer-use tools, so Silt offers each family's format under a server of its own, `computer`:
 - **Claude** gets Claude's computer toolset: `screenshot`, `left_click`, `type`, `key` and the rest, in screenshot pixels.
@@ -84,6 +118,14 @@ Models are trained on their makers' computer-use tools, so Silt offers each fami
 - **Every other model** gets Silt's own format, which offers the same.
 
 Silt picks the format from the agent: Claude Code gets Claude's, Codex OpenAI's, Gemini CLI and Antigravity Gemini's, and the rest Silt's. To choose one for every agent in a workspace, use `silt workspace policy Work --computer-profile agnostic`, or `claude`, `openai` or `gemini`, or `auto` to go back to Silt's choice.
+
+### Silt's own agent on a local model
+Silt (local model) builds its own requests, so it gets the computer tools as the model's own function calls rather than through a server, when its model can see. In a vision model's format:
+- **Qwen3-VL** gets Qwen's `computer_use` function on its 0 to 1000 grid.
+- **Qwen2.5-VL and UI-TARS-1.5** get the same function in screenshot pixels.
+- **Any other model that can see** gets Silt's own format.
+
+A model sees when it came with its projector: see [Local models](local-models.md#models-that-see). The workspace's `--computer-profile`, when it names one, applies to it as to any agent. Starting a program with `launch` asks as a command does in its mode; everything else on the desktop doesn't ask.
 
 ## The rules every call follows
 - **Look before acting.** The agent's first input waits for a screenshot. If the screen changed since it last looked, its input is refused until it looks again, so it never clicks on something that has moved.

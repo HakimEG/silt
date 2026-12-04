@@ -154,6 +154,17 @@ impl Models {
         }
     }
 
+    /// The vision projector `llama-server` loads beside the weights, for a
+    /// model that came with one.
+    pub fn projector(&self, model: &Installed) -> Option<PathBuf> {
+        model
+            .files
+            .iter()
+            .skip(1)
+            .find(|file| crate::is_projector(&file.path))
+            .map(|file| self.model_dir(&model.id).join(&file.path))
+    }
+
     /// Sets the context a model starts with, as fits this machine.
     pub async fn set_context(&self, id: &ModelId, context: u32) -> Result<Installed, LlmError> {
         let mut model = self.get(id).await.ok_or_else(|| LlmError::NotOnHub(id.to_string()))?;
@@ -390,6 +401,38 @@ mod tests {
         assert_eq!(std::fs::read(models.weights(&model)).expect("read"), bytes);
         assert!(!dir.path().join("tiny-q4.partial").exists());
         assert_eq!(models.pull(&client, plan, &mut |_| ()).await.expect("kept"), model, "a second pull finds it there");
+    }
+
+    #[tokio::test]
+    async fn a_vision_models_projector_comes_with_it() {
+        use axum::Router;
+        use axum::routing::get;
+        use sha2::{Digest, Sha256};
+
+        let sha = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let (weights, projector) = (model_bytes(), b"a projector".to_vec());
+        let listing = serde_json::json!({"siblings": [
+            {"rfilename": "Seer-Q4.gguf", "size": weights.len(), "lfs": {"sha256": sha(&weights), "size": weights.len()}},
+            {"rfilename": "mmproj-F16.gguf", "size": projector.len(), "lfs": {"sha256": sha(&projector), "size": projector.len()}},
+        ]});
+        let (served, seen) = (weights.clone(), projector.clone());
+        let app = Router::new()
+            .route("/api/models/owner/seer", get(move || async move { axum::Json(listing) }))
+            .route("/owner/seer/resolve/main/Seer-Q4.gguf", get(move || async move { served }))
+            .route("/owner/seer/resolve/main/mmproj-F16.gguf", get(move || async move { seen }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let hub = Hub::new(format!("http://{}", listener.local_addr().expect("address")));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = tempfile::tempdir().expect("temp");
+        let models = Models::new(dir.path().to_owned());
+        let client = reqwest::Client::new();
+        let plan = Plan::remote(&client, &hub, Remote::parse("owner/seer:Seer-Q4.gguf").expect("remote")).await.expect("planned");
+        assert_eq!(plan.size(), (weights.len() + projector.len()) as u64, "the size asked about counts it");
+        let model = models.pull(&client, plan, &mut |_| ()).await.expect("pulled");
+        assert_eq!(model.name, "Tiny Llama", "named by the weights' header, not the projector's");
+        assert_eq!(std::fs::read(models.weights(&model)).expect("weights"), weights);
+        assert_eq!(std::fs::read(models.projector(&model).expect("a projector")).expect("read"), projector);
     }
 
     #[test]

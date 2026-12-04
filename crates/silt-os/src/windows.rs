@@ -1,3 +1,5 @@
+pub(crate) mod desktop;
+
 use std::ffi::{OsStr, OsString, c_void};
 use std::fs;
 use std::io::{self, Write as _};

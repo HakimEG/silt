@@ -2173,6 +2173,11 @@ function ThreadBody({
     // oxlint-disable-next-line react/set-state-in-effect
     if (before === false && desktopUp && desktop) setTab('computer')
   }, [computer, desktopUp, desktop])
+  const openComputer = useCallback(() => {
+    setTab('computer')
+    if (window.matchMedia('(max-width: 1023px)').matches) setSheet(true)
+    else setPanel(true)
+  }, [])
   const openArtifact = useCallback(
     (id: string, version: number | null = null) => {
       const group = groups.find((candidate) => candidate.id === id)
@@ -2623,6 +2628,7 @@ function ThreadBody({
                                 onPeople={setPeople}
                                 onSent={() => list.current?.follow()}
                                 onSending={(text, files) => addSending(thread, text, files, total)}
+                                onOpenComputer={openComputer}
                               />
                             </div>
                           </div>

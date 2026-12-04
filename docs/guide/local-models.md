@@ -33,6 +33,9 @@ These date quickly; [the research behind them](../research/local-models.md) has 
 | Mac, 64–96 GB | Qwen3-Coder-Next (`unsloth/Qwen3-Coder-Next-GGUF`), Q4 | gpt-oss-120b (`ggml-org/gpt-oss-120b-GGUF`) on 96 GB and up |
 | Strix Halo, 128 GB | Qwen 3.5 122B-A10B (`unsloth/Qwen3.5-122B-A10B-GGUF`), UD-Q4_K_XL | gpt-oss-120b; Qwen3-Coder-Next or Qwen 3.6 35B-A3B for speed |
 
+### Models that see
+A vision model's repository holds a projector beside its weights, such as `mmproj-F16.gguf`. Silt downloads it with whichever quantization you pull, counted in its size and whether it fits, and starts `llama-server` with it (`--mmproj`). Such a model sees the images you attach to a prompt and, in a workspace that allows [computer use](computer-use.md), the desktop. A GGUF file of your own is used without one.
+
 Tool calls depend on the model's chat template, which llama.cpp renders with `--jinja`. If an agent's tool calls fail to parse, a newer llama.cpp or a fixed template for that model is usually the cure.
 
 ## Silt's own agent
@@ -40,7 +43,7 @@ In a new chat or thread, pick **Silt (local model)** and its model. Its modes:
 - **Chat:** it only talks.
 - **Ask for everything**, **Ask before commands** and **Full access:** it also reads, lists, finds and searches files, edits and writes them, and runs commands in the project, asking as the mode and Silt's preset say. Before it touches a path outside the project, it asks.
 
-Its conversations pick up again where they left off, and a long one is summarized as it nears the model's context.
+Its conversations pick up again where they left off, and a long one is summarized as it nears the model's context. On a model that sees, in a workspace that allows computer use, it can also see and drive the thread's desktop, in its model's own format ([Computer use](computer-use.md#silts-own-agent-on-a-local-model)).
 
 ## Claude Code on a local model
 Choose a `local:<name>` model in Claude Code's model setting in the web UI, or in a terminal:

@@ -1,0 +1,3 @@
+- [Computer use](docs/guide/computer-use.md) is off in each thread until you add it, from the composer's **+** menu (**Add computer use**), with `silt thread computer <thread>`, or with `silt claude --computer` for a new one. A workspace's `computer` rule now says what its threads may turn on rather than giving every agent in it the computer tools.
+  - Once added, an icon in the composer's row says what the agent gets, opens the Computer tab, and removes it. Added or removed while the agent runs, it applies when the agent restarts, which resumes its session.
+  - The Computer tab shows only on threads that have computer use.

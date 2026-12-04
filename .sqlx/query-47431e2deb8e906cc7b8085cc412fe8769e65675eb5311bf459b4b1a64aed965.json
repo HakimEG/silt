@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT thread_id, agent, state, error, preset, mode, settings, sandbox, updated_ms FROM agent_runs",
+  "query": "SELECT thread_id, agent, state, error, preset, mode, settings, sandbox, computer, updated_ms FROM agent_runs",
   "describe": {
     "columns": [
       {
@@ -92,8 +92,19 @@
         }
       },
       {
-        "name": "updated_ms",
+        "name": "computer",
         "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agent_runs",
+            "name": "computer"
+          }
+        }
+      },
+      {
+        "name": "updated_ms",
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,8 +126,9 @@
       true,
       false,
       true,
+      false,
       false
     ]
   },
-  "hash": "ce9c3c407377fdb4d8d197abda8d979dfe864612557932d8c030a97f5ff493a6"
+  "hash": "47431e2deb8e906cc7b8085cc412fe8769e65675eb5311bf459b4b1a64aed965"
 }

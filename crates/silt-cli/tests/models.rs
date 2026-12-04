@@ -139,8 +139,8 @@ fn serve(app: Router) -> String {
     url
 }
 
-/// Hugging Face, with one repository: a model split in two, and a
-/// projector beside it that isn't one.
+/// Hugging Face, with one repository: a model split in two, and the
+/// projector that lets it see, which isn't a model of its own.
 fn hub() -> String {
     let first = gguf("Split Model");
     let second = vec![7u8; 4096];
@@ -163,7 +163,13 @@ fn hub() -> String {
             .route(
                 "/{owner}/{name}/resolve/main/{*file}",
                 get(move |UrlPath((_, _, file)): UrlPath<(String, String, String)>| async move {
-                    if file.ends_with("00001-of-00002.gguf") { first } else { second }
+                    if file.ends_with("00001-of-00002.gguf") {
+                        first
+                    } else if file == "mmproj-F16.gguf" {
+                        b"x".to_vec()
+                    } else {
+                        second
+                    }
                 }),
             ),
     )
@@ -185,6 +191,7 @@ fn a_model_found_on_hugging_face_is_chosen_by_its_quantization_and_pulled_whole(
     assert!(pulled.starts_with("split-q4_k_m is ready: Split Model"), "{pulled}");
     let kept = here.dir().join("silt/models/llm/split-q4_k_m/Q4_K_M");
     assert!(kept.join("Split-Q4_K_M-00002-of-00002.gguf").is_file(), "every part came");
+    assert!(kept.parent().expect("the model's folder").join("mmproj-F16.gguf").is_file(), "and the projector, to see with");
     let listed = here.stdout(&["model", "list"]);
     assert!(listed.contains("16384 context"), "sized to what it was trained for, as it fits: {listed}");
 }

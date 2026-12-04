@@ -457,7 +457,10 @@ export function ComposerBox({
           },
         ]
       : []),
-    ...menu.map((item, index) => ({ ...item, divided: index === 0 && (Boolean(onFiles && attach) || commands.length > 0) })),
+    ...menu.map((item, index) => ({
+      ...item,
+      divided: item.divided || (index === 0 && (Boolean(onFiles && attach) || commands.length > 0)),
+    })),
   ]
   const heard = [...dictation.phrases, dictation.partial].filter(Boolean).join(' ')
   const left =

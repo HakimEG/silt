@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 serde_json = "1.0.154"
+silt-computer = { path = "../silt-computer" }
 silt-workspace = { path = "../silt-workspace" }
 thiserror = "2.0.21"
 # The Keychain on macOS, the Credential Manager on Windows, a Secret Service on Linux.
@@ -29,7 +30,6 @@ rustix = { version = "1.1.5", features = ["fs", "process", "pty", "termios"] }
 libc = "0.2.191"
 rustix = { version = "1.1.5", features = ["event", "fs", "process", "net", "pty", "termios", "time"] }
 seccompiler = "0.5.0"
-silt-computer = { path = "../silt-computer" }
 # The desktops' screens, input and windows (ADR 0161); XInput2 tells the
 # person's keyboard from Silt's own input.
 x11rb = { version = "0.14.0", features = ["xtest", "xinput"] }
@@ -45,6 +45,19 @@ reis = "0.7.1"
 kbvm = { version = "0.2.0", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+silt-computer = { path = "../silt-computer" }
+# The person's own desktop (ADR 0161): ScreenCaptureKit for its screen,
+# Quartz events for input and the kill switch, AXUIElement for its apps.
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
+objc2-application-services = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-screen-capture-kit = "0.3.2"
+
 [target.'cfg(windows)'.dependencies]
 junction = "2.1.0"
 windows-sys = { version = "0.61.2", features = [
@@ -56,6 +69,37 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Threading",
+] }
+# The person's own desktop (ADR 0161): Windows.Graphics.Capture and UI
+# Automation are WinRT and COM, which windows-sys doesn't cover.
+windows = { version = "0.101.0", features = [
+    "Foundation",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

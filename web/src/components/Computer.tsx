@@ -423,7 +423,7 @@ export function ComputerPanel({
     <div className="flex flex-col gap-6 px-5 py-5">
       <div className="flex justify-center rounded-md border border-line px-4 py-12">
         <span className="flex max-w-xs flex-col items-center gap-2 text-center text-xs text-fg-2">
-          <Icon name="monitor" className="h-4 w-4" />
+          <Icon name="pointer" className="h-4 w-4" />
           <strong className="text-sm font-medium text-fg-1">No desktop yet</strong>
           {view.allowed ? (
             <>
@@ -436,7 +436,9 @@ export function ComputerPanel({
               </Button>
             </>
           ) : (
-            <span>This thread’s workspace doesn’t allow computer use now.</span>
+            <span>
+              This thread doesn’t have computer use now; add it from the composer’s + menu, where its workspace’s rules allow it.
+            </span>
           )}
         </span>
       </div>
