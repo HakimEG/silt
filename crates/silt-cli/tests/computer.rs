@@ -136,12 +136,13 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
     let computer = args(&servers(&laptop)["computer"]);
     let after = |flag: &str| computer.iter().skip_while(|arg| *arg != flag).nth(1).cloned().expect(flag);
     let (thread, token) = (after("--thread"), after("--token"));
-    let mcp = |tool: &str, arguments: Value| -> Value {
-        let args = ["mcp", "--thread", &thread, "--computer", "claude", "--token", &token];
+    let call_as = |profile: &str, tool: &str, arguments: Value| -> Value {
+        let args = ["mcp", "--thread", &thread, "--computer", profile, "--token", &token];
         let replies =
             exchange(&laptop, &args, &[json!({"method": "tools/call", "params": {"name": tool, "arguments": arguments}})]);
         replies[0]["result"].clone()
     };
+    let mcp = |tool: &str, arguments: Value| call_as("claude", tool, arguments);
 
     // The desktop's home, where the window logs, is the thread's own.
     let home = laptop.silt_home.join("desktops").join(&thread).join("home");
@@ -176,6 +177,51 @@ fn an_agent_drives_a_window_on_its_thread_s_desktop() {
     wait_for(&log, "key 0x69");
     let said = fs::read_to_string(&log).expect("log");
     assert!(said.contains("key 0x68\nkey 0x69"), "h then i: {said}");
+
+    // Each family's format drives it too, each in its own coordinates.
+    let clicks = || fs::read_to_string(&log).unwrap_or_default().lines().filter(|line| line.starts_with("click ")).count();
+    let pixels = |x: u32, y: u32| (x * width / 1280, y * height / 800);
+    let (x, y) = pixels(400, 300);
+    for (profile, look, look_arguments, click, click_arguments) in [
+        (
+            "openai",
+            "computer",
+            json!({"actions": [{"type": "screenshot"}]}),
+            "computer",
+            json!({"actions": [{"type": "click", "x": x, "y": y, "button": "left"}]}),
+        ),
+        (
+            "gemini",
+            "take_screenshot",
+            json!({"intent": "Look."}),
+            "click",
+            json!({"intent": "Click the window.", "x": 400 * 1000 / 1280, "y": 300 * 1000 / 800}),
+        ),
+        (
+            "agnostic",
+            "gui",
+            json!({"actions": [{"type": "screenshot"}]}),
+            "gui",
+            json!({"actions": [{"type": "click", "x": x, "y": y}]}),
+        ),
+    ] {
+        let before = clicks();
+        let looked = call_as(profile, look, look_arguments);
+        assert_eq!(looked["isError"], false, "{profile}: {looked}");
+        let clicked = call_as(profile, click, click_arguments);
+        assert_eq!(clicked["isError"], false, "{profile}: {clicked}");
+        wait_for(&log, "click ");
+        let began = std::time::Instant::now();
+        while clicks() == before {
+            assert!(began.elapsed() < std::time::Duration::from_secs(10), "{profile}'s click arrives");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let last =
+            fs::read_to_string(&log).expect("log").lines().filter(|line| line.starts_with("click ")).last().map(str::to_owned);
+        let parts: Vec<i32> =
+            last.expect("a click").split_whitespace().skip(1).map(|part| part.parse().expect("a number")).collect();
+        assert!((parts[0] - 300).abs() <= 3 && (parts[1] - 200).abs() <= 3, "{profile} clicks where it meant: {parts:?}");
+    }
 
     // The person watches it, takes it over and hands it back, and stops it.
     let panel = format!("/api/threads/{thread}/computer");
