@@ -769,7 +769,7 @@ export function AgentDock({
   }
   // Another agent takes the thread over: this one stops, keeping all it did, and the other starts here.
   const switchAgent = (chosen: string) => {
-    if (live && chosen !== status.agent_id) act(api.stopAgent(thread).then(() => api.startAgent(chosen, { thread }, { preset })))
+    if (live && chosen !== status.agent_id) act(api.restartAgent(thread, chosen, { preset }))
   }
   const turning = working(status)
   const sandbox = useSandboxChoice(thread)
@@ -998,7 +998,7 @@ export function AgentDock({
               ? {
                   name: status.agent,
                   reach: status.sandbox ?? null,
-                  onRestart: () => act(api.stopAgent(thread).then(() => api.startAgent(runningId, { thread }, { preset }))),
+                  onRestart: () => act(api.restartAgent(thread, runningId, { preset })),
                 }
               : null
           }
@@ -1014,7 +1014,7 @@ export function AgentDock({
               ? {
                   name: status.agent,
                   computer: status.computer ?? false,
-                  onRestart: () => act(api.stopAgent(thread).then(() => api.startAgent(runningId, { thread }, { preset }))),
+                  onRestart: () => act(api.restartAgent(thread, runningId, { preset })),
                 }
               : null
           }

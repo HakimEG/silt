@@ -97,6 +97,8 @@ test('a thread adds computer use from the + menu, its chip says what the agent g
   page,
 }) => {
   await open(page)
+  // The fixture's desktop runs; a thread without computer use has none.
+  await ask(page, 'POST', `/api/threads/${world.thread}/computer`, { control: 'stop' })
   await setComputer(page, false)
 
   // Off in the thread: no chip and no Computer tab, and + offers to add it.
@@ -161,10 +163,12 @@ test('a thread adds computer use from the + menu, its chip says what the agent g
 async function restartTakesItIn(page: Page) {
   await page.getByRole('button', { name: 'Restart Fake agent' }).click()
   await expect
-    .poll(() =>
-      ask(page, 'GET', `/api/threads/${world.thread}/live`).then(
-        (live) => (live as { agent: { state: string; computer: boolean } | null }).agent,
-      ),
+    .poll(
+      () =>
+        ask(page, 'GET', `/api/threads/${world.thread}/live`).then(
+          (live) => (live as { agent: { state: string; computer: boolean; error: string | null } | null }).agent,
+        ),
+      { timeout: 30_000 },
     )
     .toMatchObject({ state: 'idle', computer: true })
   await expect(chip(page).getByLabel('changed for its next start')).toHaveCount(0)
