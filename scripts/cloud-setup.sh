@@ -83,13 +83,17 @@ PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= pnpm -C web exec playwright install chromium
 # (ADR 0041), and bubblewrap and pasta, which Silt's sandbox runs agents and
 # builds third parties' plugins in (ADR 0093, ADR 0104); the tests that
 # build a plugin from git fail without them. And Xvfb, the virtual desktop
-# computer use drives (ADR 0161).
+# computer use drives, at-spi2-core, its accessibility bus, and GTK's Python
+# bindings, which run the window the accessibility tests read (ADR 0161).
 packages=
 pkg-config --exists webkit2gtk-4.1 2>/dev/null ||
     packages="pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev"
 command -v bwrap >/dev/null || packages="$packages bubblewrap"
 command -v pasta >/dev/null || packages="$packages passt"
 command -v Xvfb >/dev/null || packages="$packages xvfb"
+command -v dbus-daemon >/dev/null || packages="$packages dbus-daemon"
+[ -x /usr/libexec/at-spi2-registryd ] || packages="$packages at-spi2-core"
+dpkg -s python3-gi gir1.2-gtk-3.0 >/dev/null 2>&1 || packages="$packages python3-gi gir1.2-gtk-3.0"
 if [ -n "$packages" ]; then
     step "system packages:$packages"
     sudo=
