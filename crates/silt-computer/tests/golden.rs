@@ -12,9 +12,24 @@ fn path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name)
 }
 
+/// `value` with every object's keys sorted, so the files read the same
+/// whether or not serde_json keeps insertion order, which a workspace
+/// build can turn on through another crate.
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<_> = map.keys().collect();
+            keys.sort();
+            Value::Object(keys.into_iter().map(|k| (k.clone(), sorted(&map[k]))).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
+}
+
 fn check(name: &str, actual: &Value) {
     let path = path(name);
-    let text = serde_json::to_string_pretty(actual).unwrap() + "\n";
+    let text = serde_json::to_string_pretty(&sorted(actual)).unwrap() + "\n";
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::write(&path, text).unwrap();
         return;
