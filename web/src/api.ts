@@ -107,6 +107,9 @@ import type {
   BlobState,
   WaitingFile,
   HandoffView,
+  ComputerView,
+  ComputerControl,
+  ComputerInput,
   StorageView,
   StorageKept,
   Eviction,
@@ -515,6 +518,11 @@ export const api = {
   handoff: (id: string) => request<HandoffView>('GET', `${thread(id)}/handoff`),
   handOff: (id: string) => request<HandoffView>('POST', `${thread(id)}/handoff`),
   stopHandoff: (id: string) => request<HandoffView>('POST', `${thread(id)}/handoff/stop`),
+  /** The thread's virtual desktop (ADR 0161); a daemon's only. */
+  computer: (id: string) => request<ComputerView>('GET', `${thread(id)}/computer`),
+  computerFrame: (id: string) => requestBlob(`${thread(id)}/computer/frame`),
+  computerControl: (id: string, control: ComputerControl) => request<string>('POST', `${thread(id)}/computer`, { control }),
+  computerInput: (id: string, input: ComputerInput) => request<string>('POST', `${thread(id)}/computer/input`, input),
   fileAt: (id: string, path: string, at?: string) =>
     request<FileAt>('GET', `${thread(id)}/files/at?path=${encodeURIComponent(path)}${at ? `&at=${encodeURIComponent(at)}` : ''}`),
   graph: (query: GraphQuery) => {
