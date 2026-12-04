@@ -7,10 +7,12 @@
 //!   last looked, or since its own last action settled: a dialog that
 //!   opened on its own moves what the model would click.
 //! - **Loops.** Clicks near one spot that leave the screen as it was earn a
-//!   hint to try something else.
+//!   hint to try something else, as do accessibility actions on one ref
+//!   that change neither the screen nor the accessibility tree.
 
 use std::time::Duration;
 
+use crate::action::AxRef;
 use crate::frame::Point;
 use crate::image::DHash;
 
@@ -55,6 +57,8 @@ impl Halt {
 pub enum Hint {
     /// Clicks near one spot haven't changed the screen.
     Loop,
+    /// Actions on one ref changed neither the screen nor the tree.
+    AxLoop,
 }
 
 impl Hint {
@@ -62,6 +66,9 @@ impl Hint {
         match self {
             Hint::Loop => {
                 "The last clicks near this spot left the screen unchanged. Look again and try something else: another target, a key, or the accessibility tree."
+            }
+            Hint::AxLoop => {
+                "The last actions on this ref changed neither the screen nor the accessibility tree. Look again and try something else: another node, another action, a key, or a screenshot."
             }
         }
     }
@@ -75,11 +82,13 @@ pub struct Rules {
     known: Option<DHash>,
     /// Recent clicks that left the screen unchanged.
     idle_clicks: Vec<Point>,
+    /// Recent accessibility actions that changed nothing.
+    idle_acts: Vec<AxRef>,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        Self { halt: Some(Halt::Unseen), known: None, idle_clicks: Vec::new() }
+        Self { halt: Some(Halt::Unseen), known: None, idle_clicks: Vec::new(), idle_acts: Vec::new() }
     }
 }
 
@@ -108,6 +117,7 @@ impl Rules {
         self.halt = None;
         self.known = Some(now);
         self.idle_clicks.clear();
+        self.idle_acts.clear();
     }
 
     /// The model's own action settled with the screen as `now`.
@@ -128,6 +138,18 @@ impl Rules {
         self.idle_clicks.retain(|p| p.distance(at) <= LOOP_RADIUS);
         self.idle_clicks.push(at);
         (self.idle_clicks.len() >= LOOP_CLICKS).then_some(Hint::Loop)
+    }
+
+    /// An accessibility action on `target`; `idle` when it left both the
+    /// screen and the tree as they were.
+    pub fn ax_acted(&mut self, target: &AxRef, idle: bool) -> Option<Hint> {
+        if !idle {
+            self.idle_acts.clear();
+            return None;
+        }
+        self.idle_acts.retain(|r| r == target);
+        self.idle_acts.push(target.clone());
+        (self.idle_acts.len() >= LOOP_CLICKS).then_some(Hint::AxLoop)
     }
 }
 
@@ -239,6 +261,18 @@ mod tests {
         assert_eq!(r.clicked(Point::new(405, 420), A, A), Some(Hint::Loop));
         assert_eq!(r.clicked(Point::new(405, 420), A, B), None, "it changed");
         assert_eq!(r.clicked(Point::new(405, 420), B, B), None);
+    }
+
+    #[test]
+    fn loops_of_idle_ax_actions() {
+        let mut r = Rules::default();
+        let (r2, r3) = (AxRef::new(2), AxRef::new(3));
+        assert_eq!(r.ax_acted(&r2, true), None);
+        assert_eq!(r.ax_acted(&r3, true), None, "another ref");
+        assert_eq!(r.ax_acted(&r3, true), None);
+        assert_eq!(r.ax_acted(&r3, true), Some(Hint::AxLoop));
+        assert_eq!(r.ax_acted(&r3, false), None, "it changed something");
+        assert_eq!(r.ax_acted(&r3, true), None);
     }
 
     #[test]

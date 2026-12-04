@@ -242,10 +242,14 @@ pub(super) fn answer(outcome: &Outcome) -> ToolResult {
         }),
     };
     let mut content = vec![Content::text(serde_json::to_string(&envelope).unwrap_or_default())];
-    match outcome.done.last() {
-        Some(Done::Seen(Seen::Image(shot))) => content.push(Content::png(shot)),
-        Some(Done::Seen(Seen::Ax(text))) => content.push(Content::text(text.clone())),
-        _ => {}
+    // Every snapshot and diff, as each act's diff is news; only the last
+    // image, as an earlier one is already out of date.
+    content.extend(outcome.done.iter().filter_map(|d| match d {
+        Done::Seen(Seen::Ax(text)) => Some(Content::text(text.clone())),
+        _ => None,
+    }));
+    if let Some(Done::Seen(Seen::Image(shot))) = outcome.done.last() {
+        content.push(Content::png(shot));
     }
     ToolResult { content, is_error: error.is_some() }
 }

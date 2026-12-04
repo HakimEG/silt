@@ -56,8 +56,8 @@ jobs:
       - name: The sandbox's tools
         run: |
           sudo apt-get update -q
-          # Xvfb is the virtual desktop computer use drives (ADR 0161).
-          sudo apt-get install -y -q bubblewrap passt xvfb
+          # Xvfb is the virtual desktop computer use drives, at-spi2-core its accessibility bus, and GTK's Python bindings run the window its tests read (ADR 0161).
+          sudo apt-get install -y -q bubblewrap passt xvfb dbus-daemon at-spi2-core python3-gi gir1.2-gtk-3.0
           echo SILT_REQUIRE_XVFB=1 >> "$GITHUB_ENV"
           # Ubuntu 24.04 keeps unprivileged user namespaces, which bubblewrap needs, from programs without an AppArmor profile.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

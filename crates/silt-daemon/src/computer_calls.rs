@@ -292,8 +292,8 @@ async fn frame_of(driven: Arc<Driven>) -> Result<Value, CoreError> {
     tokio::task::spawn_blocking(move || {
         let display = driven.desktop.display();
         let mut display = display.lock().map_err(|_| CoreError::Invalid("the desktop's display broke".into()))?;
-        let capture =
-            silt_computer::Computer::capture(&mut crate::computer::X11Computer(&mut display)).map_err(CoreError::Invalid)?;
+        let capture = silt_computer::Computer::capture(&mut crate::computer::X11Computer::new(&mut display, Err("")))
+            .map_err(CoreError::Invalid)?;
         let shot = silt_computer::image::shot(&capture, silt_computer::image::whole(&capture), capture.size)
             .map_err(|error| CoreError::Invalid(error.to_string()))?;
         Ok(json!(base64::engine::general_purpose::STANDARD.encode(&shot.png)))
@@ -346,7 +346,7 @@ async fn person_input(driven: Arc<Driven>, input: crate::protocol::ComputerInput
     tokio::task::spawn_blocking(move || {
         let display = driven.desktop.display();
         let mut display = display.lock().map_err(|_| CoreError::Invalid("the desktop's display broke".into()))?;
-        let mut computer = crate::computer::X11Computer(&mut display);
+        let mut computer = crate::computer::X11Computer::new(&mut display, Err(""));
         for event in inputs_of(input, &silt_computer::Computer::display(&computer))? {
             silt_computer::Computer::inject(&mut computer, &event).map_err(CoreError::Invalid)?;
         }
@@ -412,7 +412,7 @@ async fn call(driven: Arc<Driven>, profile: &str, tool: &str, arguments: Value) 
     tokio::task::spawn_blocking(move || {
         let display = driven.desktop.display();
         let mut display = display.lock().map_err(|_| CoreError::Invalid("the desktop's display broke".into()))?;
-        let mut computer = crate::computer::X11Computer(&mut display);
+        let mut computer = crate::computer::X11Computer::new(&mut display, driven.desktop.accessibility());
         let mut sessions = driven.sessions.lock().map_err(|_| CoreError::Invalid("the desktop's session broke".into()))?;
         let session = sessions.entry(profile).or_insert_with(|| {
             silt_computer::Session::new(

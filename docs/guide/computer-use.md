@@ -8,7 +8,7 @@ Computer use is off until a workspace's rules turn it on:
 silt workspace policy Work --computer virtual
 ```
 
-The next agent started in the workspace gets the computer tools. For now, the virtual desktop runs on Linux, which needs Xvfb (the `xvfb` package on Debian and Ubuntu) and bubblewrap.
+The next agent started in the workspace gets the computer tools. For now, the virtual desktop runs on Linux, which needs Xvfb (the `xvfb` package on Debian and Ubuntu) and bubblewrap. For the accessibility tree (below), it also needs D-Bus and AT-SPI2 (`dbus-daemon` and `at-spi2-core`).
 
 ## The desktop
 The desktop starts on the agent's first computer call. It is a 1280×800 screen in a sandbox of its own:
@@ -19,6 +19,26 @@ The desktop starts on the agent's first computer call. It is a 1280×800 screen 
 The agent's own sandbox never gets the desktop's display. It reaches the desktop only through the computer tools, which Silt runs outside both sandboxes.
 
 To start a program on the desktop, such as a browser or the app it built, the agent uses the `launch` tool, then takes a screenshot to see its window.
+
+## The accessibility tree
+Besides pixels, every agent gets the `ax` tool, whatever its format. It reads the window as screen readers do: the buttons, fields, labels and check boxes the program publishes, each on a line with a short ref.
+
+```text
+- frame "Counter" [r1]
+  - text "Note" value="draft" (editable) [r2]
+  - button "Count" [r3]
+  - label "clicks: 0" [r4]
+```
+
+The agent acts on a ref instead of a point: `click`, `focus`, `set_value`, `select`, `expand` or `collapse`. Each action answers with what it changed, so the agent rarely needs another screenshot:
+
+```text
+~ label "clicks: 1" [r4], was label "clicks: 0"
+```
+
+- **Refs are checked first.** Before acting, Silt finds the ref in the window as it is now. If the node is gone, nothing is done and the agent is told to look again.
+- **A click when there's no other way.** When a node offers no action for what's asked, Silt clicks its centre.
+- **Toolkits publish trees on the desktop's own bus.** GTK, Qt, Firefox, Chromium and Electron programs launched on the desktop are told to publish theirs. A program that publishes none can still be driven by screenshots.
 
 ## Watching and stepping in
 A thread's **Computer** tab, beside Changes and Details, shows its desktop live while it runs, and the agent's computer steps in its latest turn that used them.
@@ -39,6 +59,7 @@ Silt picks the format from the agent: Claude Code gets Claude's, Codex OpenAI's,
 
 ## The rules every call follows
 - **Look before acting.** The agent's first input waits for a screenshot. If the screen changed since it last looked, its input is refused until it looks again, so it never clicks on something that has moved.
+- **Loops are pointed out.** Clicks near one spot that leave the screen unchanged, or `ax` actions on one ref that change neither the screen nor the tree, earn a hint to try something else.
 - **A failure stops the rest.** When one action in a call fails, the input after it isn't sent, and the agent is told so.
 - **You can take over.** While you have control of the desktop, the agent's input is refused, and it's told to wait. Its screenshots still work.
 - **Stopping ends everything on it.** Stopping the desktop ends every program on it. The agent's next computer call starts a fresh one.
