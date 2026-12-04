@@ -432,7 +432,7 @@ fn task(subagent: &str, call: &str, status: TaskStatus, summary: Option<String>)
 /// the session's instructions, and the global skills, which add the given
 /// ones. Its conversations still land in the real one.
 fn overlay(plan: &LaunchPlan) -> Result<PathBuf, AgentError> {
-    let real = gemini_dir().ok_or(AgentError::NoHome)?;
+    let real = plan.given("HOME").map(|home| home.join(".gemini")).or_else(gemini_dir).ok_or(AgentError::NoHome)?;
     fs::create_dir_all(app_dir(&real))?;
     fs::create_dir_all(real.join("config"))?;
     let overlay = plan.scratch.join("antigravity-gemini");

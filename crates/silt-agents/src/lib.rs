@@ -220,6 +220,11 @@ pub struct LaunchPlan {
 }
 
 impl LaunchPlan {
+    /// A variable the run's workspace gives it, such as its own agent home.
+    pub fn given(&self, name: &str) -> Option<PathBuf> {
+        self.env.iter().rev().find(|(key, _)| key == name).map(|(_, value)| PathBuf::from(value))
+    }
+
     /// The MCP servers to write into the agent's configuration, by name.
     pub fn servers(&self) -> impl Iterator<Item = (&'static str, &McpServer)> {
         std::iter::once((SILT_SERVER, &self.mcp)).chain(self.computer.iter().map(|server| (COMPUTER_SERVER, server)))
@@ -877,6 +882,7 @@ mod tests {
             }
         }
         for agent in AGENTS {
+            let home = tempfile::tempdir().expect("temp home");
             let scratch = tempfile::tempdir().expect("temp dir");
             let plan = |computer: Option<McpServer>| LaunchPlan {
                 start: Start::New { id: None },
@@ -890,7 +896,11 @@ mod tests {
                 skills: Vec::new(),
                 args: Vec::new(),
                 locks: Locks::default(),
-                env: Vec::new(),
+                // Each adapter's home of its own: the real one is shared by tests
+                // running in parallel, and isn't a test's to write into.
+                env: ["HOME", "GEMINI_CLI_HOME", "CODEX_HOME", "COPILOT_HOME", "CLAUDE_CONFIG_DIR"]
+                    .map(|name| (name.to_owned(), home.path().to_string_lossy().into_owned()))
+                    .to_vec(),
                 memory: None,
             };
             let seen = |plan: &LaunchPlan| {
