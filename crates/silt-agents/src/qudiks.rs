@@ -180,6 +180,7 @@ mod tests {
             locks: crate::Locks { no_bypass, ..crate::Locks::default() },
             env: Vec::new(),
             memory: None,
+            own_computer: false,
         };
         let args = |no_bypass| -> Vec<String> {
             let launch = Qudiks.launch(&plan(no_bypass)).expect("launches");
@@ -208,6 +209,7 @@ mod tests {
             locks: crate::Locks::default(),
             env: Vec::new(),
             memory: None,
+            own_computer: false,
         };
         let words =
             |launch: crate::Launch| -> Vec<String> { launch.args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect() };

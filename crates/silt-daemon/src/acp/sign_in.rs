@@ -331,11 +331,11 @@ impl Core {
             Some(model) => Some(self.models.installed(model).await?),
             None => None,
         };
-        let computer = crate::workspaces::computer_profile(
+        let computer = crate::workspaces::computer_profile(crate::workspaces::acp_computer(
             self.workspace_policy(workspace.id.as_str()).as_ref(),
             &run.info.id,
             run.sandbox.is_some(),
-        );
+        ));
         let started_as = RunStart {
             agent: &run.info.id,
             token: &run.token,

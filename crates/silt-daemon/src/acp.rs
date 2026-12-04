@@ -826,8 +826,9 @@ impl Core {
         let project = self.threads.get(&thread).map(|record| record.repo.clone());
         let token = self.mint_run_token(thread, &workspace.id, project.as_deref()).await?;
         let run_token = token.clone();
+        let policy = self.workspace_policy(workspace.id.as_str());
         let computer =
-            crate::workspaces::computer_profile(self.workspace_policy(workspace.id.as_str()).as_ref(), &info.id, reach.is_some());
+            crate::workspaces::computer_profile(crate::workspaces::acp_computer(policy.as_ref(), &info.id, reach.is_some()));
         let started_as =
             RunStart { agent: &info.id, token: &token, workspace: &workspace, local_model: local_model.as_ref(), computer };
         let start = self.agent_start(thread, &checkout, load.as_ref().map(|(_, native)| native.clone()), started_as).await?;
