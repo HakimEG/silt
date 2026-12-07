@@ -649,9 +649,16 @@ impl Store {
     }
 
     /// A number that changes whenever this process writes a thread's or a
-    /// checkout's row, for whoever else in it keeps them in memory.
+    /// checkout's row, a clone, or where a family or a project is kept, for
+    /// whoever else in it keeps them in memory.
     pub fn records_written(&self) -> u64 {
         self.records.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Counts a change to what this process keeps beside those rows, such
+    /// as its workspaces' file, as one of them.
+    pub fn records_changed(&self) {
+        self.wrote_records();
     }
 
     fn wrote_records(&self) {
@@ -923,6 +930,7 @@ impl Store {
     }
 
     pub async fn remember_clone(&self, repo: &str, path: &Path) -> Result<(), StoreError> {
+        self.wrote_records();
         let path = path_text(path);
         sqlx::query!(
             "INSERT INTO clones (repo, path) VALUES (?, ?) ON CONFLICT (repo) DO UPDATE SET path = excluded.path",
@@ -979,6 +987,7 @@ impl Store {
     }
 
     pub async fn set_family_home(&self, family: FamilyId, home: &str) -> Result<(), StoreError> {
+        self.wrote_records();
         let id = id_bytes(family.0);
         sqlx::query!(
             "INSERT INTO family_homes (family_id, home) VALUES (?, ?) ON CONFLICT (family_id) DO UPDATE SET home = excluded.home",
@@ -1001,6 +1010,7 @@ impl Store {
     }
 
     pub async fn set_project_home(&self, repo: &str, home: &str) -> Result<(), StoreError> {
+        self.wrote_records();
         sqlx::query!(
             "INSERT INTO project_homes (repo, home) VALUES (?, ?) ON CONFLICT (repo) DO UPDATE SET home = excluded.home",
             repo,
@@ -1023,6 +1033,7 @@ impl Store {
 
     /// Puts a project in a workspace, or with `None` back to the rules.
     pub async fn set_project_workspace(&self, repo: &str, workspace: Option<&str>) -> Result<(), StoreError> {
+        self.wrote_records();
         match workspace {
             Some(workspace) => {
                 sqlx::query!(
@@ -1051,6 +1062,7 @@ impl Store {
     }
 
     pub async fn set_family_workspace(&self, family: FamilyId, workspace: &str) -> Result<(), StoreError> {
+        self.wrote_records();
         let id = id_bytes(family.0);
         sqlx::query!(
             "INSERT INTO family_workspaces (family_id, workspace) VALUES (?, ?) ON CONFLICT (family_id) DO UPDATE SET workspace = excluded.workspace",
@@ -1106,6 +1118,7 @@ impl Store {
     /// Forgets where a family syncs and which workspace it's in, once it
     /// has no thread left.
     pub async fn forget_family(&self, family: FamilyId) -> Result<(), StoreError> {
+        self.wrote_records();
         let family = id_bytes(family.0);
         let mut tx = self.write_transaction().await?;
         sqlx::query!("DELETE FROM family_homes WHERE family_id = ?", family).execute(&mut *tx).await?;

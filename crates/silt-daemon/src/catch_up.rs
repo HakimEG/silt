@@ -14,6 +14,7 @@ use silt_types::{DeltaId, FamilyId, ThreadId};
 use tracing::warn;
 
 use crate::core::{Core, CoreError, RepoBases, stored_entries};
+use crate::homes::Home;
 use crate::load;
 use crate::log_hub::Side;
 use crate::sessions::read_recorded;
@@ -106,6 +107,22 @@ impl Core {
         let written = self.store.records_written();
         if std::mem::replace(&mut self.records_seen, written) == written {
             return Ok(());
+        }
+        self.clones = self
+            .store
+            .clones()
+            .await?
+            .into_iter()
+            .filter(|(_, path)| path.join(".git").exists() || silt_git::is_recorded_folder(path))
+            .collect();
+        self.homes =
+            self.store.family_homes().await?.into_iter().map(|(family, home)| (family, Home::from_stored(home))).collect();
+        self.project_homes =
+            self.store.project_homes().await?.into_iter().map(|(repo, home)| (repo, Home::from_stored(home))).collect();
+        self.load_workspaces().await?;
+        self.deleted = self.store.deleted_threads().await?.into_iter().collect();
+        if self.side == Some(Side::Files) {
+            self.remotes = crate::remote::load_sign_ins(&self.data_dir).into_iter().map(crate::remote::Remote::new).collect();
         }
         let stored: HashMap<ThreadId, silt_store::ThreadRecord> =
             self.store.threads().await?.into_iter().map(|record| (record.id, record)).collect();

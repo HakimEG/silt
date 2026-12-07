@@ -1716,6 +1716,8 @@ impl Core {
                     self.replace_sync(family, sync);
                 }
                 self.drive_sync();
+                // The daemon's other side reads who is signed in again too.
+                self.store.records_changed();
                 Response::ok("reloaded")
             }
             Request::Status => Response::ok(crate::protocol::DaemonStatus {

@@ -34,6 +34,10 @@ impl Request {
             | Self::StopRecording { .. }
             | Self::Unwritten { .. }
             | Self::Waiting { .. }
+            // What a checkout waits for is known where it's written.
+            | Self::Handoff { .. }
+            | Self::HandOff { .. }
+            | Self::StopHandoff { .. }
             | Self::LargeScans
             | Self::IgnoreLargeScan { .. }
             | Self::DismissLargeScan { .. }
