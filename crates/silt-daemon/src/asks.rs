@@ -228,6 +228,31 @@ fn answer_when_done(view: watch::Receiver<AskView>, waiting: Arc<AtomicUsize>, r
     });
 }
 
+/// An ask as the agent's side began it: answered already, as a follow-up
+/// is, or with its thread forked and its checkout still to make.
+pub(crate) enum Begun {
+    Followed(String),
+    Asking(Box<Asking>),
+}
+
+/// An ask between the agent's side's two parts of starting it (ADR 0169).
+pub(crate) struct Asking {
+    caller: ThreadId,
+    pub(crate) asked: ThreadId,
+    input: AskInput,
+    agent_id: String,
+    agent_name: String,
+    model: Option<String>,
+    effort: Option<String>,
+    settings: Vec<(String, String)>,
+    preset: crate::protocol::Preset,
+    /// The caller's checkout, which the asked agent works in unless it
+    /// gets its own.
+    pub(crate) caller_checkout: PathBuf,
+    /// The clone to make the asked agent's own checkout from.
+    pub(crate) own: Option<PathBuf>,
+}
+
 impl Core {
     /// What the agent of `caller` may ask, by its workspace's rules.
     pub(crate) fn askable(&mut self, caller: ThreadId) -> Result<Vec<Askable>, CoreError> {
@@ -283,7 +308,52 @@ impl Core {
     /// the wait runs out, or at once without a wait.
     pub(crate) async fn ask(&mut self, caller: ThreadId, input: AskInput, reply: oneshot::Sender<Response>) {
         let wait = input.wait;
-        match self.start_ask(caller, input).await {
+        let (Some(crate::log_hub::Side::Agent), Some(files)) = (self.side, self.other.clone()) else {
+            let started = self.start_ask(caller, input).await;
+            return self.ask_answered(caller, wait, started, reply);
+        };
+        // With two sides, the asked thread's checkout is the files' side's
+        // to make: a task carries the ask there and back, and this side
+        // goes on meanwhile (ADR 0169).
+        let agents = crate::sides::Reach::new(self.events.clone());
+        tokio::spawn(async move {
+            // The asked thread forks from its caller's, whose files are
+            // recorded first.
+            let _ = files.call(move |core| Box::pin(core.files_recorded(caller))).await;
+            let begun = agents.call(move |core| Box::pin(core.ask_begin(caller, input))).await;
+            let asking = match begun {
+                Ok(Ok(Begun::Asking(asking))) => asking,
+                Ok(Ok(Begun::Followed(id))) => {
+                    return agents.send(move |core| Box::pin(async move { core.ask_answered(caller, wait, Ok(id), reply) }));
+                }
+                Ok(Err(error)) | Err(error) => {
+                    return agents.send(move |core| Box::pin(async move { core.ask_answered(caller, wait, Err(error), reply) }));
+                }
+            };
+            let (asked, own, callers) = (asking.asked, asking.own.clone(), asking.caller_checkout.clone());
+            let made = files.call(move |core| Box::pin(core.ask_checkout(asked, own, callers))).await;
+            agents.send(move |core| {
+                Box::pin(async move {
+                    let started = match made {
+                        Ok(Ok(())) => core.ask_start(*asking).await,
+                        Ok(Err(error)) | Err(error) => Err(error),
+                    };
+                    core.ask_answered(caller, wait, started, reply);
+                })
+            });
+        });
+    }
+
+    /// Answers whoever asked: with the ask once it ends or the wait runs
+    /// out, or at once without a wait.
+    fn ask_answered(
+        &mut self,
+        caller: ThreadId,
+        wait: bool,
+        started: Result<String, CoreError>,
+        reply: oneshot::Sender<Response>,
+    ) {
+        match started {
             Ok(id) if wait => self.wait_on_ask(Some(caller), &id, reply),
             Ok(id) => {
                 let view = self.asks.of(None, &id).cloned();
@@ -310,6 +380,18 @@ impl Core {
     }
 
     async fn start_ask(&mut self, caller: ThreadId, input: AskInput) -> Result<String, CoreError> {
+        match self.ask_begin(caller, input).await? {
+            Begun::Followed(id) => Ok(id),
+            Begun::Asking(asking) => {
+                self.ask_checkout(asking.asked, asking.own.clone(), asking.caller_checkout.clone()).await?;
+                self.ask_start(*asking).await
+            }
+        }
+    }
+
+    /// The agent's side's first part of an ask: what's asked is checked,
+    /// and the asked agent's thread is forked from its caller's (ADR 0169).
+    async fn ask_begin(&mut self, caller: ThreadId, input: AskInput) -> Result<Begun, CoreError> {
         if input.prompt.trim().is_empty() {
             return Err(CoreError::Invalid("say what to do in `prompt`".into()));
         }
@@ -317,7 +399,7 @@ impl Core {
             return Err(CoreError::Invalid(format!("the prompt is longer than {PROMPT_CHARS} characters")));
         }
         if let Some(to) = input.to.clone() {
-            return self.follow_up(caller, &to, &input).await;
+            return self.follow_up(caller, &to, &input).await.map(Begun::Followed);
         }
         let named = input
             .agent
@@ -358,6 +440,7 @@ impl Core {
         let settings: Vec<(String, String)> = model_pick.into_iter().chain(effort_pick).collect();
         let caller_checkout =
             self.checkout_of(caller).ok_or_else(|| CoreError::Invalid("your thread has no checkout on this machine".into()))?;
+        let preset = rules.asks.preset_for(self.preset(caller));
 
         let asked = self.fork_thread_at(caller, None, None).await?;
         // Named for what it was asked, not for its first prompt, which says who asks.
@@ -365,19 +448,54 @@ impl Core {
         self.append_conv(family, asked, silt_log::Author::User, silt_log::ConvOp::Title(title_of(&input))).await?;
         self.register_thread_now(asked).await?;
         self.take_lease(asked).await?;
-        match input.checkout {
+        let own = match input.checkout {
             AskCheckout::Own => {
                 let clone = self.threads[&caller].repo_root.clone();
-                let clone = if clone.as_os_str().is_empty() { caller_checkout.clone() } else { clone };
+                Some(if clone.as_os_str().is_empty() { caller_checkout.clone() } else { clone })
+            }
+            AskCheckout::Here => None,
+        };
+        let (agent_id, agent_name) = (agent.id.clone(), agent.name.clone());
+        Ok(Begun::Asking(Box::new(Asking {
+            caller,
+            asked,
+            input,
+            agent_id,
+            agent_name,
+            model,
+            effort,
+            settings,
+            preset,
+            caller_checkout,
+            own,
+        })))
+    }
+
+    /// The files' side's part: the asked thread's checkout, its own made
+    /// from `own`, or its caller's.
+    pub(crate) async fn ask_checkout(
+        &mut self,
+        asked: ThreadId,
+        own: Option<PathBuf>,
+        callers: PathBuf,
+    ) -> Result<(), CoreError> {
+        match own {
+            Some(clone) => {
                 self.check_out_managed(asked, &clone).await?;
             }
-            AskCheckout::Here => {
-                let record = self.bind_checkout(asked, &caller_checkout, false).await?;
+            None => {
+                let record = self.bind_checkout(asked, &callers, false).await?;
                 self.start_checkout(record, BTreeMap::new())?;
             }
         }
+        Ok(())
+    }
+
+    /// The agent's side's second part: the ask, known before its agent
+    /// starts, and the agent started in its thread's checkout.
+    pub(crate) async fn ask_start(&mut self, asking: Asking) -> Result<String, CoreError> {
+        let Asking { caller, asked, input, agent_id, agent_name, model, effort, settings, preset, .. } = asking;
         let (caller_agent_id, caller_agent) = self.agent_in(caller);
-        let preset = rules.asks.preset_for(self.preset(caller));
         // Random, unlike a v7 id's start, which two asks a minute apart share.
         let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
         let view = AskView {
@@ -386,8 +504,8 @@ impl Core {
             caller_agent: caller_agent.clone(),
             caller_agent_id,
             asked: asked.to_string(),
-            agent: agent.id.clone(),
-            agent_name: agent.name.clone(),
+            agent: agent_id.clone(),
+            agent_name: agent_name.clone(),
             model,
             effort,
             mode: input.mode,
@@ -410,8 +528,8 @@ impl Core {
             prompt: Some(asked_prompt(&caller_agent, caller, &input)),
             ..crate::protocol::StartOptions::default()
         };
-        if let Err(error) = self.acp_start(Some(&asked.to_string()), None, &agent.id, options).await {
-            self.end_ask(&id, AskState::Failed, None, Some(format!("{} couldn't start: {error}", agent.name))).await;
+        if let Err(error) = self.acp_start(Some(&asked.to_string()), None, &agent_id, options).await {
+            self.end_ask(&id, AskState::Failed, None, Some(format!("{agent_name} couldn't start: {error}"))).await;
             return Err(error);
         }
         self.first_from(asked, format!("{caller_agent}, from thread {}", caller.short()));

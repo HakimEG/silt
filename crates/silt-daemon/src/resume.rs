@@ -68,6 +68,8 @@ impl Core {
         let (cwd, here) = chat_folder.as_deref().map_or((cwd, here), |folder| (folder, true));
         let (repo, base) = self.prepare_thread(source, cwd, here).await?;
         let here = here || repo.is_folder();
+        // A fork starts from the source's files as they are.
+        self.files_recorded(source).await;
         let at = turn
             .map(|turn| self.turn_point(source, turn).ok_or_else(|| CoreError::Invalid(format!("the thread has no turn {turn}"))))
             .transpose()?;

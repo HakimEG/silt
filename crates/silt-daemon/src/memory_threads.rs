@@ -30,6 +30,15 @@ impl MemoryThreads {
 }
 
 impl Core {
+    /// Has the stores of memory looked at again at the next tick, on the
+    /// files' side, which keeps their threads.
+    pub(crate) fn wake_memory_threads(&mut self) {
+        self.memory_threads.wake();
+        if let (Some(crate::log_hub::Side::Agent), Some(files)) = (self.side, &self.other) {
+            files.send(|files| Box::pin(async move { files.memory_threads.wake() }));
+        }
+    }
+
     /// Gives each store of memory here its thread, while agents share
     /// memory: adopting the one a server lists, else making one once the
     /// server that would hold it has listed what it holds, so two machines
@@ -103,6 +112,10 @@ impl Core {
             None => self.workspace_home(self.workspaces().default_workspace()),
         };
         match home {
+            // Listings are the agent's side's to ask for and hear.
+            Some(Home::Server(server)) if self.side == Some(crate::log_hub::Side::Files) => {
+                self.told.now().listed_from.contains(&server)
+            }
             Some(Home::Server(server)) => self.listed_from.contains(&server),
             Some(Home::Local) => true,
             None => self.remotes.is_empty(),

@@ -2096,8 +2096,9 @@ impl Core {
             self.drive_memory_threads().await;
         }
         if self.side.is_some() {
-            // With one side, syncing drives these.
+            // With one side, the agent's side's tick does these.
             self.drive_blob_fetches();
+            self.drive_notes_settings();
         }
         if let Err(error) = self.check_commits().await {
             warn!(%error, "could not record new commits");
@@ -2214,6 +2215,11 @@ impl Core {
     /// it, as the person's, before an agent starts there and its edits begin.
     pub(crate) async fn take_in_what_changed_meanwhile(&mut self, checkout: CheckoutId) -> Result<(), CoreError> {
         match self.checkouts.get(&checkout) {
+            // The agent's side of a daemon asks, with the person as who made
+            // them settled now, and goes on (ADR 0169).
+            Some(held) if self.left_alone(&held.record) && self.side == Some(crate::log_hub::Side::Agent) => {
+                self.scan_ended_here(checkout).await
+            }
             Some(held) if self.left_alone(&held.record) => self.rescan(checkout).await,
             _ => Ok(()),
         }

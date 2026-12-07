@@ -43,6 +43,8 @@ pub(crate) struct Activity {
     pub(crate) pending: Vec<Starting>,
     /// The threads an agent works in.
     pub(crate) at_work: HashSet<ThreadId>,
+    /// The servers that have answered a listing since the daemon started.
+    pub(crate) listed_from: HashSet<String>,
 }
 
 impl Activity {
@@ -138,6 +140,6 @@ impl Core {
             .chain(self.pending.iter().map(|pending| pending.thread))
             .chain(self.sessions.iter().filter(|session| session.live).map(|session| session.record.thread))
             .collect();
-        self.told.tell(Activity { sessions, pending, at_work });
+        self.told.tell(Activity { sessions, pending, at_work, listed_from: self.listed_from.clone() });
     }
 }

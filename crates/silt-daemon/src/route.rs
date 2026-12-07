@@ -166,8 +166,24 @@ async fn carry(agents: &Reach, files: &Reach, request: Request) -> Response {
                         Box::pin(async move { core.acp_start_plan(thread.as_deref(), clone.as_deref(), &agent, options) })
                     })
                     .await??;
-                let place = plan.place.clone();
-                let placed = files.call(move |core| Box::pin(core.place_agent(place))).await??;
+                // A thread with a checkout here starts on the agent's side
+                // alone; another's place is made ready by the files' side.
+                let (plan, placed) = agents
+                    .call(move |core| {
+                        Box::pin(async move {
+                            let plan = plan;
+                            let placed = core.placed_already(&plan.place).await?;
+                            Ok::<_, crate::core::CoreError>((plan, placed))
+                        })
+                    })
+                    .await??;
+                let placed = match placed {
+                    Some(placed) => placed,
+                    None => {
+                        let place = plan.place.clone();
+                        files.call(move |core| Box::pin(core.place_agent(place))).await??
+                    }
+                };
                 agents.call(move |core| Box::pin(core.acp_start_placed(plan, placed))).await?
             }
             .await;

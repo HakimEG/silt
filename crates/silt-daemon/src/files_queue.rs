@@ -117,6 +117,18 @@ impl Core {
         failed.map_or(Ok(()), Err)
     }
 
+    /// Records all that was asked of the thread's checkouts so far, a large
+    /// change still queued too: for what needs the thread's files as they
+    /// are, such as a fork of it (ADR 0169).
+    pub(crate) async fn files_recorded(&mut self, thread: ThreadId) {
+        let checkouts: Vec<CheckoutId> =
+            self.checkouts.iter().filter(|(_, checkout)| checkout.record.thread == thread).map(|(id, _)| *id).collect();
+        for checkout in checkouts {
+            self.finish_large_change(checkout).await;
+        }
+        let _ = self.work_through_files().await;
+    }
+
     async fn do_work(&mut self, checkout: CheckoutId, work: Work) -> Result<(), CoreError> {
         match work {
             // A checkout let go of since has nothing left to compare.

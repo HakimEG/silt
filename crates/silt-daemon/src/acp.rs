@@ -706,7 +706,10 @@ impl Core {
         options: StartOptions,
     ) -> Result<String, CoreError> {
         let plan = self.acp_start_plan(thread, clone, agent, options)?;
-        let placed = self.place_agent(plan.place.clone()).await?;
+        let placed = match self.placed_already(&plan.place).await? {
+            Some(placed) => placed,
+            None => self.place_agent(plan.place.clone()).await?,
+        };
         self.acp_start_placed(plan, placed).await
     }
 
@@ -787,6 +790,7 @@ impl Core {
     /// The files' side's part of starting an agent: the thread's checkout,
     /// with what changed in it meanwhile taken in, or a new thread's.
     pub(crate) async fn place_agent(&mut self, place: Place) -> Result<AgentPlaced, CoreError> {
+        self.files_side()?;
         let (thread, checkout_id, checkout) = match place {
             Place::Thread(thread) => {
                 let (checkout_id, checkout) = self.checkout_for_agent(thread).await?;
@@ -807,6 +811,20 @@ impl Core {
             }
         };
         Ok(AgentPlaced { thread, checkout_id, checkout })
+    }
+
+    /// The agent's place when it's a checkout the thread already has here,
+    /// which the agent's side of a daemon knows of and asks no one for.
+    pub(crate) async fn placed_already(&mut self, place: &Place) -> Result<Option<AgentPlaced>, CoreError> {
+        let Place::Thread(thread) = place else {
+            return Ok(None);
+        };
+        let Some(checkout) = self.checkouts.values().find(|checkout| checkout.record.thread == *thread) else {
+            return Ok(None);
+        };
+        let (checkout_id, checkout) = (checkout.record.id, checkout.record.path.clone());
+        self.take_in_what_changed_meanwhile(checkout_id).await?;
+        Ok(Some(AgentPlaced { thread: *thread, checkout_id, checkout }))
     }
 
     /// The agent's side's second part: the agent started where the files'
