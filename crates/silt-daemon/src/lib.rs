@@ -22,6 +22,7 @@ mod design_pages;
 mod design_sync;
 #[cfg(unix)]
 pub mod devices;
+mod dictation;
 mod digest;
 mod disk;
 mod edited;
@@ -72,6 +73,7 @@ mod room_mux;
 mod rooms;
 mod sample;
 pub mod sandbox;
+mod scribe;
 mod server;
 mod sessions;
 mod spool;

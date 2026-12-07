@@ -364,6 +364,7 @@ Set the org's policy for agents started in its projects on members' machines (ow
 - `--hide-other-workspaces`: The sandbox also keeps agents out of Silt's data and other workspaces' folders
 - `--home-locked`: Projects keep this server: no other, and not one machine only
 - `--connectors <CONNECTORS>`: The page connectors its projects' pages may call, comma-separated
+- `--dictation <DICTATION>`: Where members' dictation in its projects may go: local, elevenlabs, or both comma-separated
 - `--network <NETWORK>`: The most network its sandboxes get: none, gateway, full or host
 - `--devices <DEVICES>`: The most devices its sandboxes get: none, relayed, named or all_usb
 - `--refuse <REFUSE>`: What members may never hand a sandbox, comma-separated: ranges, ports, paths, gpu, docker, ssh_agent
@@ -535,6 +536,7 @@ Change a workspace's rules; those its org sets apply as well
 - `--local-only <LOCAL_ONLY>`: Nothing Silt holds of its threads leaves this machine, and only local models answer: on or off
 - `--wide-history <WIDE_HISTORY>`: In a Local only workspace, agents' history tools read every project in it, not only their own: on or off
 - `--connectors <CONNECTORS>`: The page connectors its pages may call, comma-separated, or `any`
+- `--dictation <DICTATION>`: Where dictation may go: local, elevenlabs, both comma-separated, or `any`
 - `--network <NETWORK>`: What its sandboxes connect to: none, gateway, full (the default) or host
 - `--hosts <HOSTS>`: The hosts "through Silt only" reaches, comma-separated, such as `*.github.com`, or `any`
 - `--devices <DEVICES>`: Which devices its sandboxes get: none, relayed, named or all_usb

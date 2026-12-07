@@ -738,6 +738,9 @@ enum OrgCommand {
         /// The page connectors its projects' pages may call, comma-separated
         #[arg(long)]
         connectors: Option<String>,
+        /// Where members' dictation in its projects may go: local, elevenlabs, or both comma-separated
+        #[arg(long, value_parser = workspace::parse_dictation)]
+        dictation: Option<workspace::Dictation>,
         /// The most network its sandboxes get: none, gateway, full or host
         #[arg(long)]
         network: Option<String>,
@@ -1101,6 +1104,7 @@ fn run() -> Result<(), Exn<CliError>> {
                 isolated,
                 home_locked,
                 connectors,
+                dictation,
                 network,
                 devices,
                 refuse,
@@ -1141,6 +1145,7 @@ fn run() -> Result<(), Exn<CliError>> {
                     home_locked,
                     connectors: connectors
                         .map(|list| list.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect()),
+                    dictation: dictation.and_then(|workspace::Dictation(engines)| engines),
                     network: reach.network,
                     devices: reach.devices,
                     refuse: reach.refuse,

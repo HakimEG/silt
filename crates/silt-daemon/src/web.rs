@@ -21,7 +21,9 @@ use serde_json::json;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::core::Event;
-use crate::protocol::{BusEvent, BusSubscription, CommentOn, Request, Response, SearchFilters};
+use crate::protocol::{
+    BusEvent, BusSubscription, CommentOn, DictationPlan, Request, Response, ScribeTake, SearchFilters, VoiceSettings, VoiceWhere,
+};
 use crate::voice::{self, Voice};
 
 #[derive(Clone)]
@@ -386,6 +388,9 @@ fn api_routes() -> Router<Web> {
         .route("/api/voice", get(voice_status))
         .route("/api/voice/model", post(voice_model))
         .route("/api/voice/dictate", get(voice_dictate))
+        .route("/api/voice/token", post(voice_token))
+        .route("/api/voice/settings", get(voice_settings).put(set_voice_settings))
+        .route("/api/voice/key", put(set_voice_key))
         .route("/api/lan", get(lan_status).put(lan_turn))
         .route("/api/lan/pair", post(lan_pair))
         .route("/api/lan/asks/{id}", post(lan_answer))
@@ -785,18 +790,112 @@ async fn status(State(web): State<Web>) -> HttpResponse {
     ask(&web, Request::Status).await
 }
 
-// The voice routes don't become socket `Request`s: streamed audio has no CLI
-// caller (ADR 0061).
-async fn voice_status(State(web): State<Web>) -> HttpResponse {
-    Json(web.voice.status()).into_response()
+// Audio never becomes a socket `Request`: streamed audio has no CLI caller
+// (ADR 0061). What a take may do is asked of the core, under the rules of
+// its workspace (ADR 0168).
+async fn dictation_plan(web: &Web, at: VoiceWhere, take: bool) -> Result<DictationPlan, Failed> {
+    let plan = answer(web, Request::DictationPlan { thread: at.thread, workspace: at.workspace, take }).await?;
+    serde_json::from_value(plan).map_err(|error| Failed { status: StatusCode::INTERNAL_SERVER_ERROR, message: error.to_string() })
 }
 
-async fn voice_model(State(web): State<Web>) -> HttpResponse {
-    Json(web.voice.start_download()).into_response()
+async fn voice_status(State(web): State<Web>, Query(at): Query<VoiceWhere>) -> HttpResponse {
+    match dictation_plan(&web, at, false).await {
+        Ok(plan) => Json(web.voice.status(plan)).into_response(),
+        Err(failed) => failed.into_response(),
+    }
 }
 
-async fn voice_dictate(State(web): State<Web>, upgrade: WebSocketUpgrade) -> HttpResponse {
+async fn voice_model(State(web): State<Web>, Query(at): Query<VoiceWhere>) -> HttpResponse {
+    web.voice.start_download();
+    voice_status(State(web), Query(at)).await
+}
+
+async fn voice_dictate(State(web): State<Web>, Query(at): Query<VoiceWhere>, upgrade: WebSocketUpgrade) -> HttpResponse {
+    let plan = match dictation_plan(&web, at, true).await {
+        Ok(plan) => plan,
+        Err(failed) => return failed.into_response(),
+    };
+    if let Some(why) = plan.refused_local {
+        return Failed { status: StatusCode::FORBIDDEN, message: why }.into_response();
+    }
     upgrade.max_message_size(voice::MOST_FRAME_BYTES).on_upgrade(move |socket| voice::dictate(socket, web.voice))
+}
+
+/// A take through Scribe: a token that works once, minted with the key that
+/// applies where the take is, in the URL the browser opens.
+async fn voice_token(State(web): State<Web>, Json(at): Json<VoiceWhere>) -> HttpResponse {
+    match scribe_take(&web, at).await {
+        Ok(take) => Json(take).into_response(),
+        Err(failed) => failed.into_response(),
+    }
+}
+
+async fn scribe_take(web: &Web, at: VoiceWhere) -> Result<ScribeTake, Failed> {
+    let plan = dictation_plan(web, at, true).await?;
+    let conflict = |message: &str| Failed { status: StatusCode::CONFLICT, message: message.to_owned() };
+    if let Some(why) = plan.refused_elevenlabs {
+        return Err(Failed { status: StatusCode::FORBIDDEN, message: why });
+    }
+    if plan.offline {
+        return Err(conflict("offline: dictation through ElevenLabs is off while this machine is offline"));
+    }
+    let workspace = plan.own_key.then(|| silt_workspace::WorkspaceId::new(&plan.workspace).ok()).flatten();
+    let key = tokio::task::spawn_blocking(move || crate::dictation::key(workspace.as_ref())).await.ok().flatten();
+    let Some(key) = key else {
+        return Err(conflict(if plan.own_key {
+            "no key: add one for this workspace in Settings › Workspaces"
+        } else {
+            "no key: add your ElevenLabs key in Settings › Dictation"
+        }));
+    };
+    let api = crate::scribe::api();
+    let token = crate::scribe::mint(&api, &key).await.map_err(minting_failed)?;
+    let language = crate::dictation::settings(&crate::paths::data_dir()).language;
+    let url = crate::scribe::realtime_url(&api, &token, language.as_deref())
+        .map_err(|message| Failed { status: StatusCode::INTERNAL_SERVER_ERROR, message })?;
+    Ok(ScribeTake { url })
+}
+
+fn minting_failed(error: crate::scribe::MintError) -> Failed {
+    let status = match error {
+        crate::scribe::MintError::Refused => StatusCode::UNPROCESSABLE_ENTITY,
+        crate::scribe::MintError::Unreachable(_) | crate::scribe::MintError::Other { .. } => StatusCode::BAD_GATEWAY,
+    };
+    Failed { status, message: error.to_string() }
+}
+
+async fn voice_settings(State(web): State<Web>) -> HttpResponse {
+    ask(&web, Request::VoiceSettings).await
+}
+
+async fn set_voice_settings(State(web): State<Web>, Json(settings): Json<VoiceSettings>) -> HttpResponse {
+    ask(&web, Request::SetVoiceSettings { settings }).await
+}
+
+#[derive(Deserialize)]
+struct VoiceKeyBody {
+    #[serde(default)]
+    workspace: Option<String>,
+    /// Forgets the key when unset.
+    #[serde(default)]
+    key: Option<String>,
+}
+
+/// Keeps a key once ElevenLabs takes it, or forgets one.
+async fn set_voice_key(State(web): State<Web>, Json(body): Json<VoiceKeyBody>) -> HttpResponse {
+    let key = body.key.map(|key| key.trim().to_owned()).filter(|key| !key.is_empty());
+    let request = Request::SetVoiceKey { workspace: body.workspace, key: key.clone() };
+    if let Some(lan) = &web.lan
+        && let Err(failed) = allowed_for_phone(lan, &request)
+    {
+        return failed.into_response();
+    }
+    if let Some(key) = &key
+        && let Err(error) = crate::scribe::mint(&crate::scribe::api(), key).await
+    {
+        return minting_failed(error).into_response();
+    }
+    ask(&web, request).await
 }
 
 async fn threads(State(web): State<Web>) -> HttpResponse {

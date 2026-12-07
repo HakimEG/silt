@@ -16,7 +16,7 @@ use tokio::process::Command;
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::paths::data_dir;
-use crate::protocol::{VoiceDownload, VoiceEvent, VoiceStatus};
+use crate::protocol::{DictationPlan, VoiceDownload, VoiceEvent, VoiceStatus};
 
 const MODEL_DIR: &str = "zipformer-en-2023-06-26";
 const SAMPLE_BYTES: usize = 4;
@@ -47,18 +47,20 @@ impl Voice {
         Self { taking: Semaphore::new(1), fetching: Mutex::default() }
     }
 
-    pub(crate) fn status(&self) -> VoiceStatus {
+    /// What the button can do, where a take would go as `plan` says.
+    pub(crate) fn status(&self, plan: DictationPlan) -> VoiceStatus {
         let fetching = self.fetching.lock().expect("lock");
         VoiceStatus {
             helper: helper().is_some(),
             model: model_dir().is_dir(),
             download: fetching.progress.clone(),
             failed: fetching.failed.clone(),
+            plan,
         }
     }
 
     /// Starts fetching the model, unless that's under way or done.
-    pub(crate) fn start_download(self: &Arc<Self>) -> VoiceStatus {
+    pub(crate) fn start_download(self: &Arc<Self>) {
         let should_run = {
             let mut fetching = self.fetching.lock().expect("lock");
             let idle = !fetching.running && !model_dir().is_dir();
@@ -79,7 +81,6 @@ impl Voice {
                 fetching.failed = result.err();
             });
         }
-        self.status()
     }
 
     async fn download(&self) -> Result<(), String> {

@@ -1573,6 +1573,14 @@ impl Core {
                 let models = self.models.clone();
                 return answer_later(reply, Ok(async move { models.remove(&model).await }));
             }
+            Request::VoiceSettings => Response::ok(self.voice_settings_view()),
+            Request::SetVoiceSettings { settings } => {
+                to_response(crate::dictation::set_settings(&self.data_dir, settings).map(|()| "dictation settings saved"))
+            }
+            Request::SetVoiceKey { workspace, key } => to_response(self.set_voice_key(workspace.as_deref(), key.as_deref())),
+            Request::DictationPlan { thread, workspace, take: _ } => {
+                to_response(self.dictation_plan(thread.as_deref(), workspace.as_deref()))
+            }
             Request::ChatSettings => to_response(Ok::<_, CoreError>(crate::chats::settings(&self.data_dir))),
             Request::SetChatSettings { settings } => {
                 to_response(crate::chats::save_settings(&self.data_dir, &settings).map(|()| "chat settings saved"))

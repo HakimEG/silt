@@ -2409,7 +2409,11 @@ server: ServerBinding | null, rules: Array<MatchRule>, defaults: Defaults,
  * Given to every agent started in it, such as its own
  * `CLAUDE_CONFIG_DIR`.
  */
-env: { [key in string]: string }, policy: Policy, };
+env: { [key in string]: string }, policy: Policy, 
+/**
+ * Its own dictation, where it doesn't take the machine's (ADR 0168).
+ */
+dictation?: WorkspaceDictation, };
 
 export type FolderRule = { 
 /**
@@ -2570,6 +2574,11 @@ wide_history?: boolean,
  * when unset (ADR 0080).
  */
 connectors?: Array<string> | null, 
+/**
+ * The engines dictation may use here; any when unset, and on this
+ * machine only where Local only (ADR 0168).
+ */
+dictation?: Array<DictationEngine> | null, 
 /**
  * The hosts a sandbox reaches "through Silt only"; any public host
  * when unset (ADR 0093).
@@ -2837,7 +2846,77 @@ model: boolean, download: VoiceDownload | null,
 /**
  * Why the last download failed.
  */
-failed: string | null, };
+failed: string | null, plan: DictationPlan, };
+
+export type DictationPlan = { workspace: string, workspace_name: string, 
+/**
+ * The workspace's own, else the machine's.
+ */
+engine: DictationEngine, 
+/**
+ * Why its rules refuse each engine they refuse.
+ */
+refused_local: string | null, refused_elevenlabs: string | null, 
+/**
+ * Offline stops Scribe (ADR 0134).
+ */
+offline: boolean, 
+/**
+ * Scribe uses the workspace's own key rather than the machine's.
+ */
+own_key: boolean, 
+/**
+ * Whether the key Scribe would use is kept.
+ */
+key: boolean, };
+
+export type VoiceSettings = { engine: DictationEngine, 
+/**
+ * What Scribe listens for, as an ISO 639 code; detected when unset.
+ */
+language: string | null, };
+
+export type VoiceSettingsView = { settings: VoiceSettings, 
+/**
+ * The machine's key, when one is kept.
+ */
+key: KeptKey | null, 
+/**
+ * `SILT_ELEVENLABS_KEY` is set, and is the machine's key.
+ */
+key_env: boolean, offline: boolean, 
+/**
+ * Each workspace's own choices, and what its rules refuse.
+ */
+workspaces: Array<WorkspaceVoice>, };
+
+export type KeptKey = { tail: string, 
+/**
+ * Seconds since the Unix epoch.
+ */
+checked: number, };
+
+export type WorkspaceVoice = { id: string, name: string, dictation: WorkspaceDictation, 
+/**
+ * Its own key, when it keeps one.
+ */
+key: KeptKey | null, refused_local: string | null, refused_elevenlabs: string | null, };
+
+export type VoiceWhere = { thread?: string, workspace?: string, };
+
+export type ScribeTake = { url: string, };
+
+export type DictationEngine = "local" | "elevenlabs";
+
+export type WorkspaceDictation = { 
+/**
+ * The machine's when unset.
+ */
+engine?: DictationEngine | null, 
+/**
+ * Scribe uses a key kept for this workspace, rather than the machine's.
+ */
+own_key?: boolean, };
 
 export type LocalModels = { 
 /**

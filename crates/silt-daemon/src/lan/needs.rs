@@ -81,6 +81,8 @@ impl Request {
             | Self::ThemeCss { .. }
             | Self::ArtifactSettings { .. }
             | Self::NetworkSettings { .. }
+            | Self::VoiceSettings
+            | Self::DictationPlan { take: false, .. }
             | Self::Storage
             | Self::LargeScans
             | Self::StorageKept
@@ -161,6 +163,8 @@ impl Request {
             | Self::PublishArtifact { .. }
             | Self::SaveEditedVersion { .. } => SendPrompts,
             // What a sandbox hands over, Docker's root included, is this machine's to give.
+            // A take turns speech into a draft's words, for sending.
+            Self::DictationPlan { take: true, .. } => SendPrompts,
             Self::AgentSandbox { .. } => Machine,
             Self::AcpStart { options, .. } if options.sandbox.is_some() => Machine,
             Self::AcpStart { .. }
@@ -242,6 +246,8 @@ impl Request {
             | Self::DuplicateTheme { .. }
             | Self::SetArtifactSettings { .. }
             | Self::SetNetworkSettings { .. }
+            | Self::SetVoiceSettings { .. }
+            | Self::SetVoiceKey { .. }
             | Self::SetMemory { .. }
             | Self::ForgetMemory { .. }
             | Self::MoveMemory { .. }

@@ -37,6 +37,8 @@ impl Request {
                 | Request::MrList { .. }
                 | Request::Projects
                 | Request::Workspaces
+                | Request::VoiceSettings
+                | Request::DictationPlan { take: false, .. }
                 | Request::Graph { .. }
                 | Request::ThreadDesignSystem { .. }
                 | Request::ArtifactListing
@@ -139,6 +141,28 @@ pub enum Request {
     /// daemon restarts.
     UpdateWaiting,
     /// This machine's settings for chats (ADR 0059).
+    /// Settings › Dictation (ADR 0168).
+    VoiceSettings,
+    SetVoiceSettings {
+        settings: VoiceSettings,
+    },
+    /// Keeps Scribe's key for the machine, or a workspace, or forgets it.
+    /// The web UI checks it with ElevenLabs first.
+    SetVoiceKey {
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        key: Option<String>,
+    },
+    /// How a take would go where it is; `take` when one is starting.
+    DictationPlan {
+        #[serde(default)]
+        thread: Option<String>,
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        take: bool,
+    },
     ChatSettings,
     SetChatSettings {
         settings: ChatSettings,
@@ -2422,7 +2446,8 @@ pub struct ModelFailure {
     pub reason: String,
 }
 
-/// What the web UI's voice button can do on this machine.
+/// What the web UI's voice button can do on this machine, where a take
+/// would be.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct VoiceStatus {
@@ -2433,6 +2458,104 @@ pub struct VoiceStatus {
     pub download: Option<VoiceDownload>,
     /// Why the last download failed.
     pub failed: Option<String>,
+    pub plan: DictationPlan,
+}
+
+/// How a take in one workspace would go (ADR 0168).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DictationPlan {
+    pub workspace: String,
+    pub workspace_name: String,
+    /// The workspace's own, else the machine's.
+    pub engine: silt_workspace::DictationEngine,
+    /// Why its rules refuse each engine they refuse.
+    pub refused_local: Option<String>,
+    pub refused_elevenlabs: Option<String>,
+    /// Offline stops Scribe (ADR 0134).
+    pub offline: bool,
+    /// Scribe uses the workspace's own key rather than the machine's.
+    pub own_key: bool,
+    /// Whether the key Scribe would use is kept.
+    pub key: bool,
+}
+
+impl DictationPlan {
+    /// Why the rules refuse `engine` here.
+    pub fn refused(&self, engine: silt_workspace::DictationEngine) -> Option<&str> {
+        match engine {
+            silt_workspace::DictationEngine::Local => self.refused_local.as_deref(),
+            silt_workspace::DictationEngine::Elevenlabs => self.refused_elevenlabs.as_deref(),
+        }
+    }
+}
+
+/// This machine's dictation, in Settings › Dictation (ADR 0168).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VoiceSettings {
+    #[serde(default)]
+    pub engine: silt_workspace::DictationEngine,
+    /// What Scribe listens for, as an ISO 639 code; detected when unset.
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+/// A key kept for Scribe: its last characters, to tell keys apart, and when
+/// ElevenLabs last took it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct KeptKey {
+    pub tail: String,
+    /// Seconds since the Unix epoch.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub checked: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VoiceSettingsView {
+    pub settings: VoiceSettings,
+    /// The machine's key, when one is kept.
+    pub key: Option<KeptKey>,
+    /// `SILT_ELEVENLABS_KEY` is set, and is the machine's key.
+    pub key_env: bool,
+    pub offline: bool,
+    /// Each workspace's own choices, and what its rules refuse.
+    pub workspaces: Vec<WorkspaceVoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorkspaceVoice {
+    pub id: String,
+    pub name: String,
+    pub dictation: silt_workspace::WorkspaceDictation,
+    /// Its own key, when it keeps one.
+    pub key: Option<KeptKey>,
+    pub refused_local: Option<String>,
+    pub refused_elevenlabs: Option<String>,
+}
+
+/// Where a take is: a thread's, or a workspace's composer; the default
+/// workspace with neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VoiceWhere {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub thread: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub workspace: Option<String>,
+}
+
+/// What a take through Scribe opens: the whole WebSocket URL, with a token
+/// that works once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ScribeTake {
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3618,6 +3741,15 @@ mod tests {
             VoiceDownload::decl(&config),
             VoiceEvent::decl(&config),
             VoiceStatus::decl(&config),
+            DictationPlan::decl(&config),
+            VoiceSettings::decl(&config),
+            VoiceSettingsView::decl(&config),
+            KeptKey::decl(&config),
+            WorkspaceVoice::decl(&config),
+            VoiceWhere::decl(&config),
+            ScribeTake::decl(&config),
+            silt_workspace::DictationEngine::decl(&config),
+            silt_workspace::WorkspaceDictation::decl(&config),
             LocalModels::decl(&config),
             AgentUsage::decl(&config),
             UsageLimit::decl(&config),
