@@ -98,7 +98,7 @@ impl Core {
         let family = self.threads.get(&to).map(|record| record.family);
         // The checkouts are the files' side's to move, once it has read the
         // family as the server had it.
-        self.to_files(move |files| {
+        self.send_files(move |files| {
             Box::pin(async move {
                 if let Err(error) = files.move_checkouts(family, from, to).await {
                     warn!(%error, %from, %to, "could not move a thread's checkouts to its recovery");

@@ -18,7 +18,7 @@ use crate::front::FrontDoor;
 use crate::log_hub::{LogHub, Side};
 use crate::protocol::{Request, Response};
 use crate::route::{Door, Doors};
-use crate::sides::{Reach, Role};
+use crate::sides::Role;
 
 const TAIL_INTERVAL: Duration = Duration::from_millis(300);
 /// How often a daemon with nothing going on looks for new commits and for
@@ -121,7 +121,6 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
         log.join(Side::Agent).await;
         log.join(Side::Files).await;
     }
-    let files_reach = files.as_ref().map(|((events, _), _)| Reach::new(events.clone()));
     let queues = Queues { doors: doors(true), front: Some(front.clone()) };
     let (answered, mut answered_rx) = mpsc::unbounded_channel();
     listen(socket, queues, answered)?;
@@ -130,16 +129,13 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     listen_for_agents(&crate::paths::agents_socket_in(data_dir), doors(false))?;
     // Without a turn, so hooks capturing meanwhile don't wait on a long
     // load; what they store is taken in at the first turn.
-    let (told, behind) = (crate::activity::Told::default(), crate::activity::Behind::default());
-    let asked = crate::files_queue::FilesQueues::default();
-    let role = files_reach.clone().map(|other| Role {
-        side: Side::Agent,
-        other,
-        log: log.clone(),
-        told: told.clone(),
-        behind: behind.clone(),
-        files: asked.clone(),
-    });
+    let (role, files_role) = match &files {
+        Some(((files_events, _), _)) => {
+            let (agents, files) = Role::pair(&log, &events, files_events);
+            (Some(agents), Some(files))
+        }
+        None => (None, None),
+    };
     let mut core = match Core::load_behind(front.clone(), store.clone(), actor, data_dir, events.clone(), role).await {
         Ok(core) => core,
         Err(error) => {
@@ -159,7 +155,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     // The files' side loads once the agent's has, which does what's done
     // once for the daemon.
     let files_side = files.map(|((files_events, files_inbox), files_views)| {
-        let role = Role { side: Side::Files, other: Reach::new(events.clone()), log, told, behind, files: asked };
+        let role = files_role.expect("made with the agent's side's");
         let ticked = files_events.clone();
         let (store, data_dir) = (store.clone(), data_dir.to_owned());
         let runtime = tokio::runtime::Handle::current();
@@ -282,90 +278,8 @@ async fn turns(
         if let Some(idle) = idle {
             idle.store(core.idle(), Ordering::Relaxed);
         }
-        let _turn = lock.turn_of(core.side).await?;
-        // The agent's side's copy of a log is in the store's order: nothing
-        // else is committed during its turn.
-        let _order = match core.side {
-            Some(Side::Agent) => Some(core.log.order().await),
-            _ => None,
-        };
-        if let Err(error) = core.catch_up_with_store().await {
-            warn!(%error, "could not take in what was recorded elsewhere");
-        }
-        if core.is_agents()
-            && let Err(error) = core.capture_spooled().await
-        {
-            warn!(%error, "could not record a hook left for later");
-        }
-        let Some(event) = core.unless_loading(event) else {
-            continue;
-        };
-        match event {
-            Event::Request(Request::Shutdown, reply) => return Ok(Some(reply)),
-            Event::Request(request, reply) => core.request(request, reply).await,
-            Event::Changed { checkout, paths, noticed, settled } => core.changed(checkout, paths, noticed, settled).await,
-            Event::Loaded { family, result, size, histories } => {
-                core.loaded(family, *result, size, histories);
-                core.take_in_unapplied(family).await;
-            }
-            Event::HistoryRead { thread, whole, copy } => core.history_read(thread, whole.map(|whole| *whole), copy),
-            Event::Digests => core.take_stale_digest().await,
-            Event::FirstCapture { checkout } => core.capture_first(checkout).await,
-            Event::LargeChange { checkout } => core.record_large_change(checkout).await,
-            Event::Tick => {
-                core.tick().await;
-                if core.is_agents() {
-                    core.restart_if_idle();
-                }
-            }
-            Event::Discovered { token, found } => core.discovered(token, found).await,
-            Event::Importing { run, reply } => core.import_next(run, reply).await,
-            Event::Snapshotted { session_id, result } => core.snapshotted(&session_id, result).await,
-            Event::Drain { session_id } => core.drain(&session_id).await,
-            Event::Compact => {
-                core.finish_erasures().await;
-                core.compact_if_worth_it().await;
-            }
-            Event::IndexPending => {
-                if let Err(error) = core.index_pending().await {
-                    warn!(%error, "could not write the search rows of pulled deltas; they're written at the next start");
-                }
-            }
-            Event::Acp { thread, run, event } => core.acp_event(thread, run, event).await,
-            Event::AgentProbed { agent, offered } => core.agent_probed(agent, offered),
-            Event::Judged(judged) => core.judged(*judged).await,
-            Event::EscalationWaited { thread, id } => core.escalation_waited(thread, id),
-            Event::Pushed { family, epoch, generation, outcome, error } => {
-                core.pushed(family, epoch, generation, outcome, error).await
-            }
-            Event::Pulled { family, epoch, generation, outcome, error } => {
-                core.pulled(family, epoch, generation, outcome, error).await
-            }
-            Event::BlobFetched { hash, result } => core.blob_fetched(hash, result).await,
-            Event::Done(done) => core.done(*done).await,
-            Event::Listed { server, listing, requested } => core.listed(&server, listing, requested).await,
-            Event::OrgPolicies { server, policies } => core.org_policies_fetched(&server, policies).await,
-            Event::Personal(synced) => core.personal_synced(*synced).await,
-            Event::NotesSettings { server, projects } => core.notes_settings_read(&server, projects),
-            Event::Control(event) => core.control_event(event).await,
-            Event::RememberClone { cwd } => core.remember_clone(&cwd).await,
-            Event::Job(job) => job(core).await,
-        }
-        // What the event asked of checkouts: its own deltas are recorded
-        // and told already.
-        if core.is_files() {
-            let _ = core.work_through_files().await;
-        }
-        if core.is_agents() {
-            core.tell_front();
-        }
-        match core.side {
-            Some(Side::Agent) => core.tell_files(),
-            Some(Side::Files) => core.tell_agents(),
-            None => {}
-        }
-        if let Err(error) = core.end_turn().await {
-            warn!(%error, "could not note what the store holds");
+        if let Some(reply) = turn(core, event, lock).await? {
+            return Ok(Some(reply));
         }
         let took = began.elapsed();
         if took >= SLOW_EVENT {
@@ -377,6 +291,103 @@ async fn turns(
             warn!(event = %what, ms = took.as_millis(), side, "an event held its side; what else it had to do waited");
         }
     }
+}
+
+/// One event of a core, as a turn of its side: with its lock held, from
+/// what the store holds now, and with what it asked of checkouts done
+/// after it where this core does that. The reply to give once the caller
+/// has shut down, if the event asks for that.
+pub(crate) async fn turn(
+    core: &mut Core,
+    event: Event,
+    lock: &CaptureLock,
+) -> Result<Option<oneshot::Sender<Response>>, RunError> {
+    let _turn = lock.turn_of(core.side).await?;
+    // The agent's side's copy of a log is in the store's order: nothing
+    // else is committed during its turn.
+    let _order = match core.side {
+        Some(Side::Agent) => Some(core.log.order().await),
+        _ => None,
+    };
+    if let Err(error) = core.catch_up_with_store().await {
+        warn!(%error, "could not take in what was recorded elsewhere");
+    }
+    if core.is_agents()
+        && let Err(error) = core.capture_spooled().await
+    {
+        warn!(%error, "could not record a hook left for later");
+    }
+    let Some(event) = core.unless_loading(event) else {
+        return Ok(None);
+    };
+    match event {
+        Event::Request(Request::Shutdown, reply) => return Ok(Some(reply)),
+        Event::Request(request, reply) => core.request(request, reply).await,
+        Event::Changed { checkout, paths, noticed, settled } => core.changed(checkout, paths, noticed, settled).await,
+        Event::Loaded { family, result, size, histories } => {
+            core.loaded(family, *result, size, histories);
+            core.take_in_unapplied(family).await;
+        }
+        Event::HistoryRead { thread, whole, copy } => core.history_read(thread, whole.map(|whole| *whole), copy),
+        Event::Digests => core.take_stale_digest().await,
+        Event::FirstCapture { checkout } => core.capture_first(checkout).await,
+        Event::LargeChange { checkout } => core.record_large_change(checkout).await,
+        Event::Tick => {
+            core.tick().await;
+            if core.is_agents() {
+                core.restart_if_idle();
+            }
+        }
+        Event::Discovered { token, found } => core.discovered(token, found).await,
+        Event::Importing { run, reply } => core.import_next(run, reply).await,
+        Event::Snapshotted { session_id, result } => core.snapshotted(&session_id, result).await,
+        Event::Drain { session_id } => core.drain(&session_id).await,
+        Event::Compact => {
+            core.finish_erasures().await;
+            core.compact_if_worth_it().await;
+        }
+        Event::IndexPending => {
+            if let Err(error) = core.index_pending().await {
+                warn!(%error, "could not write the search rows of pulled deltas; they're written at the next start");
+            }
+        }
+        Event::Acp { thread, run, event } => core.acp_event(thread, run, event).await,
+        Event::AgentProbed { agent, offered } => core.agent_probed(agent, offered),
+        Event::Judged(judged) => core.judged(*judged).await,
+        Event::EscalationWaited { thread, id } => core.escalation_waited(thread, id),
+        Event::Pushed { family, epoch, generation, outcome, error } => {
+            core.pushed(family, epoch, generation, outcome, error).await
+        }
+        Event::Pulled { family, epoch, generation, outcome, error } => {
+            core.pulled(family, epoch, generation, outcome, error).await
+        }
+        Event::BlobFetched { hash, result } => core.blob_fetched(hash, result).await,
+        Event::Done(done) => core.done(*done).await,
+        Event::Listed { server, listing, requested } => core.listed(&server, listing, requested).await,
+        Event::OrgPolicies { server, policies } => core.org_policies_fetched(&server, policies).await,
+        Event::Personal(synced) => core.personal_synced(*synced).await,
+        Event::NotesSettings { server, projects } => core.notes_settings_read(&server, projects),
+        Event::Control(event) => core.control_event(event).await,
+        Event::RememberClone { cwd } => core.remember_clone(&cwd).await,
+        Event::Job(job) => job(core).await,
+    }
+    // What the event asked of checkouts: its own deltas are recorded
+    // and told already.
+    if core.is_files() {
+        let _ = core.work_through_files().await;
+    }
+    if core.is_agents() {
+        core.tell_front();
+    }
+    match core.side {
+        Some(Side::Agent) => core.tell_files(),
+        Some(Side::Files) => core.tell_agents(),
+        None => {}
+    }
+    if let Err(error) = core.end_turn().await {
+        warn!(%error, "could not note what the store holds");
+    }
+    Ok(None)
 }
 
 /// What kind of event it is, to log. Only a request's name: its fields

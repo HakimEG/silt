@@ -5,6 +5,7 @@
 
 use tokio::sync::{mpsc, oneshot};
 
+use crate::capture::PROMPT_WAIT;
 use crate::core::{CoreError, Event, to_response};
 use crate::protocol::{Request, Response};
 use crate::sides::Reach;
@@ -18,6 +19,9 @@ pub(crate) enum Routed {
     Files,
     /// Both, in order.
     Carried,
+    /// The agent's side, once the files' side has done what was asked of
+    /// it so far, or after as long as a prompt waits.
+    Prompt,
 }
 
 impl Request {
@@ -29,6 +33,7 @@ impl Request {
                 side => side,
             },
             Self::StartSession { .. } | Self::AcpStart { .. } | Self::DesignStart(_) => Routed::Carried,
+            Self::AcpPrompt { .. } => Routed::Prompt,
             Self::Record { .. }
             | Self::Recording { .. }
             | Self::StopRecording { .. }
@@ -109,6 +114,16 @@ impl Doors {
         match request.routed() {
             Routed::Agent => self.agent.send(request, reply),
             Routed::Files => files.send(request, reply),
+            Routed::Prompt => {
+                let (agent, files) = (self.agent.clone(), files.reach());
+                tokio::spawn(async move {
+                    // Its turn comes after those that did what was asked
+                    // before now.
+                    let _ = tokio::time::timeout(PROMPT_WAIT, files.call(|_| Box::pin(async {}))).await;
+                    agent.send(request, reply);
+                });
+                true
+            }
             Routed::Carried => {
                 let (agent, files) = (self.agent.reach(), files.reach());
                 tokio::spawn(async move {

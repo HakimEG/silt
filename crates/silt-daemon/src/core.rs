@@ -2032,7 +2032,7 @@ impl Core {
         }
         // The agent's side reads transcripts; with two sides it's nudged to,
         // and has told how its sessions stand.
-        self.to_agent(move |agents| Box::pin(agents.tail_marked_sessions(checkout))).await;
+        self.send_agent(move |agents| Box::pin(agents.tail_marked_sessions(checkout))).await;
         // What the marks just read asked of the checkout comes before what
         // the watcher heard, as it was theirs.
         if let Err(error) = self.work_through_files().await {
