@@ -41,7 +41,11 @@ impl Core {
         for mut taken in taken.grown {
             let (family, deltas) = (taken.family, std::mem::take(&mut taken.deltas));
             if !taken.elsewhere {
-                self.take_in_other_sides(family, taken.first, deltas).await?;
+                // The rest was handed out too, and is taken in whatever
+                // becomes of this.
+                if let Err(error) = self.take_in_other_sides(family, taken.first && taken.projected, deltas).await {
+                    warn!(%error, %family, "could not take in what the daemon's other side stored");
+                }
                 continue;
             }
             let fresh = match self.take_in(family, taken.first, deltas).await {
@@ -140,11 +144,11 @@ impl Core {
     /// that isn't held is read from the store, with these, when it's next
     /// used. The files' side then writes into its checkouts what the agent's
     /// took in from elsewhere, as pulling it did when there was one side.
-    async fn take_in_other_sides(&mut self, family_id: FamilyId, first: bool, deltas: Vec<Delta>) -> Result<(), CoreError> {
-        // A family the other side just made is held as it holds it: these
-        // are all of it, and a family with no clone can't be read back
-        // projected from the store.
-        if first && !self.families.is_loaded(&family_id) {
+    async fn take_in_other_sides(&mut self, family_id: FamilyId, made: bool, deltas: Vec<Delta>) -> Result<(), CoreError> {
+        // A family the other side just made, and holds projected, is held
+        // the same here: these are all of it, and a family with no clone
+        // can't be read back projected from the store.
+        if made && !self.families.is_loaded(&family_id) {
             let repo = self.family_repo(family_id).ok();
             let mut family = Family::new();
             let mut bases = RepoBases::maybe(repo.as_ref(), self.store.blobs());
@@ -170,7 +174,9 @@ impl Core {
             raw.extend(deltas.into_iter().filter(|delta| !held.contains(&delta.span.first())));
             return Ok(());
         }
-        let repo = self.family_repo(family_id)?;
+        // A family made with no clone, as an imported session's, has none
+        // to read git's texts from, and none it needs them for.
+        let repo = self.family_repo(family_id).ok();
         let mut heads_before = HashMap::new();
         for checkout in self.checkouts.values().filter(|checkout| checkout.family == family_id) {
             heads_before.insert(checkout.record.thread, self.families[&family_id].thread_head(checkout.record.thread));
@@ -178,7 +184,7 @@ impl Core {
         let family = self.families.get_mut(&family_id).expect("checked above");
         let mut fresh = Vec::new();
         for delta in deltas {
-            match family.apply(delta.clone(), &mut RepoBases::new(&repo, self.store.blobs())) {
+            match family.apply(delta.clone(), &mut RepoBases::maybe(repo.as_ref(), self.store.blobs())) {
                 Ok(Applied::New) => fresh.push(delta),
                 Ok(Applied::AlreadyKnown) => {}
                 Err(error) => {

@@ -32,13 +32,23 @@ pub(crate) enum Side {
     Files,
 }
 
+/// Who commits: a side of a daemon or a process with one, and whether it
+/// holds the family projected.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct By {
+    pub(crate) side: Option<Side>,
+    pub(crate) projected: bool,
+}
+
 /// What one commit added to a family.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Grown {
     pub(crate) family: FamilyId,
     pub(crate) deltas: Vec<Delta>,
-    /// The first this process hears of the family.
+    /// The first this process hears of the family, and whether who
+    /// committed it holds the family projected, not as its deltas alone.
     pub(crate) first: bool,
+    pub(crate) projected: bool,
     /// Where the family ended before these, for what another process stored.
     after: Option<i64>,
     /// Stored by another process, which wrote more than deltas: what this
@@ -111,10 +121,11 @@ impl LogHub {
     /// no other commit between it and noting where the family then ends,
     /// and leaves the deltas for every other side. The agent's side holds
     /// the log's order for its turn already; anyone else waits for it.
-    pub(crate) async fn commit<W>(&self, by: Option<Side>, family: FamilyId, deltas: &[Delta], write: W) -> Result<(), StoreError>
+    pub(crate) async fn commit<W>(&self, by: By, family: FamilyId, deltas: &[Delta], write: W) -> Result<(), StoreError>
     where
         W: Future<Output = Result<(), StoreError>>,
     {
+        let By { side: by, projected } = by;
         let _order = match by {
             Some(Side::Agent) => None,
             _ => Some(self.0.order.lock().await),
@@ -130,7 +141,7 @@ impl LogHub {
         }
         for (side, waiting) in &mut state.waiting {
             if *side != by {
-                waiting.push(Grown { family, deltas: deltas.to_vec(), first, after: None, elsewhere: false });
+                waiting.push(Grown { family, deltas: deltas.to_vec(), first, projected, after: None, elsewhere: false });
             }
         }
         Ok(())
@@ -165,7 +176,7 @@ impl LogHub {
                 }
                 let deltas = self.0.store.deltas_after(family, known.unwrap_or(-1)).await?;
                 state.positions.insert(family, position);
-                let grown = Grown { family, deltas, first: known.is_none(), after: known, elsewhere: true };
+                let grown = Grown { family, deltas, first: known.is_none(), projected: false, after: known, elsewhere: true };
                 state.waiting.values_mut().for_each(|waiting| waiting.push(grown.clone()));
             }
         }
@@ -259,9 +270,10 @@ mod tests {
         hub.join(Side::Agent).await;
         hub.join(Side::Files).await;
 
+        let by = |side| By { side: Some(side), projected: true };
         let said = next(&[], 1, "said");
         hub.commit(
-            Some(Side::Agent),
+            by(Side::Agent),
             FAMILY,
             std::slice::from_ref(&said),
             store.append_deltas(FAMILY, std::slice::from_ref(&said)),
@@ -270,7 +282,7 @@ mod tests {
         .expect("commits");
         let found = next(std::slice::from_ref(&said), 2, "found");
         hub.commit(
-            Some(Side::Files),
+            by(Side::Files),
             FAMILY,
             std::slice::from_ref(&found),
             store.append_deltas(FAMILY, std::slice::from_ref(&found)),

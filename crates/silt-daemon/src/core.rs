@@ -3019,7 +3019,7 @@ impl Core {
         let files: Vec<_> = paths.iter().map(|path| (path.as_str(), entries.get(path).map(stored_entry))).collect();
         let blobs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
         let write = self.store.append_captured(family_id, deltas, checkout_id, &files, &blobs);
-        let written = self.log.commit(self.side, family_id, deltas, write).await;
+        let written = self.log.commit(self.committing(family_id), family_id, deltas, write).await;
         self.persisted(family_id, deltas, written).await
     }
 
@@ -3480,7 +3480,7 @@ impl Core {
         read: Option<SessionRead<'_>>,
     ) -> Result<(), CoreError> {
         let write = self.store.append_deltas_with(family_id, deltas, rows, read);
-        let written = self.log.commit(self.side, family_id, deltas, write).await;
+        let written = self.log.commit(self.committing(family_id), family_id, deltas, write).await;
         self.persisted(family_id, deltas, written).await
     }
 
@@ -3488,7 +3488,7 @@ impl Core {
     /// rows are written afterwards, by [`Event::IndexPending`].
     pub(crate) async fn persist_unindexed(&mut self, family_id: FamilyId, deltas: &[Delta]) -> Result<(), CoreError> {
         let write = self.store.append_deltas_unindexed(family_id, deltas);
-        let written = self.log.commit(self.side, family_id, deltas, write).await;
+        let written = self.log.commit(self.committing(family_id), family_id, deltas, write).await;
         let persisted = self.persisted(family_id, deltas, written).await;
         self.queue_index_pending();
         persisted
@@ -3498,6 +3498,11 @@ impl Core {
         if !self.index_queued {
             self.index_queued = self.events.send(Event::IndexPending).is_ok();
         }
+    }
+
+    /// Who commits to the family here, for the log service.
+    pub(crate) fn committing(&self, family: FamilyId) -> crate::log_hub::By {
+        crate::log_hub::By { side: self.side, projected: self.families.contains_key(&family) }
     }
 
     /// What follows writing `deltas`: a snapshot when one is due and word to

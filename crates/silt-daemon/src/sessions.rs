@@ -484,7 +484,9 @@ impl Core {
         let mut family = Family::new();
         let deltas =
             import(&mut family, self.thread_actor(thread), thread, head.map(|commit| (commit, branch)), &files, now_ms())?;
-        self.log.commit(self.side, family_id, &deltas, self.store.append_deltas(family_id, &deltas)).await?;
+        // Held projected here from its first delta on.
+        let by = crate::log_hub::By { side: self.side, projected: true };
+        self.log.commit(by, family_id, &deltas, self.store.append_deltas(family_id, &deltas)).await?;
         self.families.insert(family_id, family);
         self.announce_family(family_id, &deltas);
 
