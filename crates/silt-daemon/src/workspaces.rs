@@ -273,6 +273,8 @@ impl Core {
         }
         save(&self.data_dir, &workspaces)?;
         self.workspaces = Some(workspaces);
+        // The daemon's other side reads them again.
+        self.store.records_changed();
         self.share_workspace_homes();
         // Fetches a newly bound org's policy now rather than with the next listing.
         self.last_listings.clear();
@@ -494,6 +496,7 @@ impl Core {
         }
         save_project_settings(&self.data_dir, &settings)?;
         self.project_settings = settings;
+        self.store.records_changed();
         Ok(self.record_limit_view(Some(repo)))
     }
 

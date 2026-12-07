@@ -406,8 +406,12 @@ impl Core {
         self.announce(crate::protocol::BusEvent::Inbox);
         self.syncs.entry(family_id).or_default().appended_from_server(at, fresh.len() as u64);
         if self.families.contains_key(&family_id) {
-            self.lease_changes(&fresh, &heads_before).await?;
-            self.update_checkouts(family_id, &fresh).await?;
+            // With two sides, the files' side does these as it takes the
+            // deltas in.
+            if self.is_files() {
+                self.lease_changes(&fresh, &heads_before).await?;
+                self.update_checkouts(family_id, &fresh).await?;
+            }
             self.announce_requests(family_id, &fresh).await;
         }
         Ok(stopped)
@@ -444,6 +448,7 @@ impl Core {
 
     /// Writes deltas made elsewhere into this family's checkouts.
     pub(crate) async fn update_checkouts(&mut self, family_id: FamilyId, deltas: &[Delta]) -> Result<(), CoreError> {
+        self.files_side()?;
         let ids: Vec<CheckoutId> =
             self.checkouts.iter().filter(|(_, checkout)| checkout.family == family_id).map(|(id, _)| *id).collect();
         for id in ids {
@@ -542,7 +547,7 @@ impl Core {
         };
         // A store waiting on this server's listing is looked at again now.
         if self.listed_from.insert(server.to_owned()) {
-            self.memory_threads.wake();
+            self.wake_memory_threads();
         }
         let home = Home::Server(server.to_owned());
         for family in listing.families.iter().map(|family| family.id).chain(listing.threads.iter().map(|info| info.family)) {
@@ -625,7 +630,7 @@ impl Core {
             // Another machine's memory thread, which a store here may need
             // to move to.
             if silt_types::is_memory(&record.repo) {
-                self.memory_threads.wake();
+                self.wake_memory_threads();
             }
             self.threads.insert(info.id, record);
         }

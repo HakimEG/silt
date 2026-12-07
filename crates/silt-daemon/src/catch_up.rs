@@ -4,31 +4,51 @@
 //! lock, so the daemon only has to look at the start of each turn, and only
 //! when the store changed since the end of its last one.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use silt_checkout::Bridge;
-use silt_log::{Applied, Delta};
+use silt_log::{Applied, Delta, Family};
+use silt_store::CheckoutId;
 use silt_sync::ClientSync;
 use silt_types::{DeltaId, FamilyId, ThreadId};
 use tracing::warn;
 
 use crate::core::{Core, CoreError, RepoBases, stored_entries};
+use crate::homes::Home;
 use crate::load;
+use crate::log_hub::Side;
 use crate::sessions::read_recorded;
 
 impl Core {
-    /// Takes in what others stored since this daemon's last turn.
+    /// Takes in what others stored since this core's last turn: the other
+    /// side of its daemon, and other processes.
     pub(crate) async fn catch_up_with_store(&mut self) -> Result<(), CoreError> {
         let taken = self.log.take(self.side, |family| self.follows(family)).await?;
-        if !taken.changed {
-            return Ok(());
+        if self.side.is_some() {
+            self.reread_records().await?;
         }
-        for record in self.store.threads().await? {
-            self.threads.entry(record.id).or_insert(record);
+        // A daemon's other side writes to the store all the time, so with
+        // two only what another process's deltas show counts as its writing.
+        let elsewhere = match self.side {
+            None => taken.changed,
+            Some(_) => taken.grown.iter().any(|grown| grown.elsewhere),
+        };
+        if elsewhere {
+            for record in self.store.threads().await? {
+                self.threads.entry(record.id).or_insert(record);
+            }
         }
         let mut grown = Vec::new();
         for mut taken in taken.grown {
             let (family, deltas) = (taken.family, std::mem::take(&mut taken.deltas));
+            if !taken.elsewhere {
+                // The rest was handed out too, and is taken in whatever
+                // becomes of this.
+                if let Err(error) = self.take_in_other_sides(family, taken.first && taken.projected, deltas).await {
+                    warn!(%error, %family, "could not take in what the daemon's other side stored");
+                }
+                continue;
+            }
             let fresh = match self.take_in(family, taken.first, deltas).await {
                 Ok(fresh) => fresh,
                 Err(error) => {
@@ -36,31 +56,40 @@ impl Core {
                     return Err(error);
                 }
             };
-            self.announce_family(family, &fresh);
+            if self.is_agents() {
+                self.announce_family(family, &fresh);
+            }
             grown.push((family, fresh));
+        }
+        if !elsewhere {
+            return Ok(());
         }
         // A checkout held already may have been given to another thread.
         for record in self.store.checkouts().await? {
             let held = self.checkouts.get(&record.id).map(|checkout| &checkout.record);
             if held != Some(&record) && record.path.exists() && self.follows_thread(record.thread) {
-                let entries = stored_entries(&self.store, record.id).await?;
+                let entries = if self.is_files() { stored_entries(&self.store, record.id).await? } else { BTreeMap::new() };
                 self.start_checkout(record, entries)?;
             }
         }
-        self.take_parked_writes().await?;
-        let known: HashSet<(String, String)> =
-            self.sessions.iter().map(|session| (session.record.agent.clone(), session.record.session_id.clone())).collect();
-        let new: Vec<_> = self
-            .store
-            .sessions()
-            .await?
-            .into_iter()
-            .filter(|record| {
-                !known.contains(&(record.agent.clone(), record.session_id.clone())) && self.follows_thread(record.thread)
-            })
-            .collect();
+        if self.is_files() {
+            self.take_parked_writes().await?;
+        }
         let taken = self.sessions.len();
-        self.take_sessions(new).await?;
+        if self.is_agents() {
+            let known: HashSet<(String, String)> =
+                self.sessions.iter().map(|session| (session.record.agent.clone(), session.record.session_id.clone())).collect();
+            let new: Vec<_> = self
+                .store
+                .sessions()
+                .await?
+                .into_iter()
+                .filter(|record| {
+                    !known.contains(&(record.agent.clone(), record.session_id.clone())) && self.follows_thread(record.thread)
+                })
+                .collect();
+            self.take_sessions(new).await?;
+        }
         for (family_id, deltas) in grown {
             self.refresh(family_id, &deltas, taken).await?;
         }
@@ -70,6 +99,136 @@ impl Core {
             self.redactor = self.redactor.clone().with(learned);
         }
         Ok(())
+    }
+
+    /// Reads thread and checkout records again when the daemon's other side
+    /// wrote any since this one last looked: it keeps them in memory too.
+    async fn reread_records(&mut self) -> Result<(), CoreError> {
+        let written = self.store.records_written();
+        if std::mem::replace(&mut self.records_seen, written) == written {
+            return Ok(());
+        }
+        self.clones = self
+            .store
+            .clones()
+            .await?
+            .into_iter()
+            .filter(|(_, path)| path.join(".git").exists() || silt_git::is_recorded_folder(path))
+            .collect();
+        self.homes =
+            self.store.family_homes().await?.into_iter().map(|(family, home)| (family, Home::from_stored(home))).collect();
+        self.project_homes =
+            self.store.project_homes().await?.into_iter().map(|(repo, home)| (repo, Home::from_stored(home))).collect();
+        self.load_workspaces().await?;
+        self.deleted = self.store.deleted_threads().await?.into_iter().collect();
+        if self.side == Some(Side::Files) {
+            self.remotes = crate::remote::load_sign_ins(&self.data_dir).into_iter().map(crate::remote::Remote::new).collect();
+        }
+        let stored: HashMap<ThreadId, silt_store::ThreadRecord> =
+            self.store.threads().await?.into_iter().map(|record| (record.id, record)).collect();
+        self.threads.retain(|thread, _| stored.contains_key(thread));
+        for (thread, record) in stored {
+            if !self.families.knows(&record.family) {
+                let root = (!record.repo_root.as_os_str().is_empty())
+                    .then(|| silt_git::Repo::discover(&record.repo_root).ok().map(|repo| repo.root().to_owned()))
+                    .flatten();
+                self.families.know(record.family, root);
+                if self.is_agents() && !self.syncs.contains_key(&record.family) {
+                    let state = self.store.sync_state(record.family).await?;
+                    let sync = ClientSync::new(state.generation, state.pushed, state.pulled, state.last_pulled, state.view);
+                    self.syncs.insert(record.family, sync);
+                }
+            }
+            self.threads.insert(thread, record);
+        }
+        // The files' side holds each checkout as it makes or moves it; the
+        // agent's side only keeps where they are.
+        if self.side == Some(Side::Agent) {
+            let stored: HashMap<CheckoutId, silt_store::CheckoutRecord> =
+                self.store.checkouts().await?.into_iter().map(|record| (record.id, record)).collect();
+            self.checkouts.retain(|id, _| stored.contains_key(id));
+            for (id, record) in stored {
+                let held = self.checkouts.get(&id).map(|checkout| &checkout.record);
+                if held != Some(&record) && record.path.exists() && self.threads.contains_key(&record.thread) {
+                    self.start_checkout(record, BTreeMap::new())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds what the daemon's other side committed to the family here. One
+    /// that isn't held is read from the store, with these, when it's next
+    /// used. The files' side then writes into its checkouts what the agent's
+    /// took in from elsewhere, as pulling it did when there was one side.
+    async fn take_in_other_sides(&mut self, family_id: FamilyId, made: bool, deltas: Vec<Delta>) -> Result<(), CoreError> {
+        // A family the other side just made, and holds projected, is held
+        // the same here: these are all of it, and a family with no clone
+        // can't be read back projected from the store.
+        if made && !self.families.is_loaded(&family_id) {
+            let repo = self.family_repo(family_id).ok();
+            let mut family = Family::new();
+            let mut bases = RepoBases::maybe(repo.as_ref(), self.store.blobs());
+            if deltas.iter().all(|delta| family.apply(delta.clone(), &mut bases).is_ok()) {
+                let root = repo.map(|repo| repo.root().to_owned());
+                let loaded = load::Loaded::Projected { family: Box::new(family), covered: 0, outdated: false };
+                self.families.hold(family_id, loaded, root);
+                if self.side == Some(Side::Agent) {
+                    self.announce_family(family_id, &deltas);
+                }
+                return Ok(());
+            }
+        }
+        if !self.families.is_loaded(&family_id) {
+            // A load on its way may have read the store before these.
+            if self.waiting.loads(&family_id) {
+                self.unapplied.entry(family_id).or_default().extend(deltas);
+            }
+            return Ok(());
+        }
+        if let Some(raw) = self.families.raw_mut(&family_id) {
+            let held: HashSet<DeltaId> = raw.iter().map(|delta| delta.span.first()).collect();
+            raw.extend(deltas.into_iter().filter(|delta| !held.contains(&delta.span.first())));
+            return Ok(());
+        }
+        // A family made with no clone, as an imported session's, has none
+        // to read git's texts from, and none it needs them for.
+        let repo = self.family_repo(family_id).ok();
+        let mut heads_before = HashMap::new();
+        for checkout in self.checkouts.values().filter(|checkout| checkout.family == family_id) {
+            heads_before.insert(checkout.record.thread, self.families[&family_id].thread_head(checkout.record.thread));
+        }
+        let family = self.families.get_mut(&family_id).expect("checked above");
+        let mut fresh = Vec::new();
+        for delta in deltas {
+            match family.apply(delta.clone(), &mut RepoBases::maybe(repo.as_ref(), self.store.blobs())) {
+                Ok(Applied::New) => fresh.push(delta),
+                Ok(Applied::AlreadyKnown) => {}
+                Err(error) => {
+                    warn!(%error, id = %delta.span.first(), "skipping a delta the daemon's other side stored that doesn't apply here")
+                }
+            }
+        }
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        if self.side == Some(Side::Files) {
+            self.lease_changes(&fresh, &heads_before).await?;
+            self.update_checkouts(family_id, &fresh).await?;
+        } else {
+            self.announce_family(family_id, &fresh);
+        }
+        Ok(())
+    }
+
+    /// What the other side committed while a family loaded is added to it
+    /// once it's held.
+    pub(crate) async fn take_in_unapplied(&mut self, family_id: FamilyId) {
+        if let Some(deltas) = self.unapplied.remove(&family_id)
+            && let Err(error) = Box::pin(self.take_in_other_sides(family_id, false, deltas)).await
+        {
+            warn!(%error, family = %family_id, "could not take in what the other side stored while the family loaded");
+        }
     }
 
     /// Whether this core takes in what others store of the family: the
@@ -85,7 +244,12 @@ impl Core {
     /// Remembers what the store holds at the end of this daemon's turn, so
     /// what it wrote itself isn't taken in again.
     pub(crate) async fn end_turn(&mut self) -> Result<(), CoreError> {
-        Ok(self.log.settle().await?)
+        // With two sides the store changes all the time; each is handed
+        // what the other committed instead.
+        if self.side.is_none() {
+            self.log.settle().await?;
+        }
+        Ok(())
     }
 
     /// Adds `deltas`, stored by another writer, to the family here, or loads

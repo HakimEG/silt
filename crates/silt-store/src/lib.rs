@@ -497,6 +497,9 @@ pub struct Store {
     /// ADR 0151).
     file_states: FileStates,
     watch: Arc<tokio::sync::Mutex<Watch>>,
+    /// How many times this process wrote a thread's or a checkout's row,
+    /// through any handle to this store.
+    records: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// A connection of its own for telling whether the database changed: what
@@ -554,6 +557,7 @@ impl Store {
             blobs: BlobStore::with_rows(dir.join("blobs"), dir.join("silt.sqlite")),
             file_states: FileStates::new(dir.join("silt.sqlite"), dir.join("files")),
             watch: Arc::new(tokio::sync::Mutex::new(watch)),
+            records: Arc::default(),
         })
     }
 
@@ -642,6 +646,23 @@ impl Store {
         // A pragma, which sqlx's macros can't describe.
         let version: i64 = sqlx::query_scalar("PRAGMA data_version").fetch_one(&mut watch.connection).await?;
         Ok(watch.seen.replace(version) != Some(version))
+    }
+
+    /// A number that changes whenever this process writes a thread's or a
+    /// checkout's row, a clone, or where a family or a project is kept, for
+    /// whoever else in it keeps them in memory.
+    pub fn records_written(&self) -> u64 {
+        self.records.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Counts a change to what this process keeps beside those rows, such
+    /// as its workspaces' file, as one of them.
+    pub fn records_changed(&self) {
+        self.wrote_records();
+    }
+
+    fn wrote_records(&self) {
+        self.records.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Has the next [`Self::changed`] say the database changed, for a
@@ -761,6 +782,7 @@ impl Store {
     }
 
     pub async fn create_thread(&self, thread: &ThreadRecord) -> Result<(), StoreError> {
+        self.wrote_records();
         let mut tx = self.write_transaction().await?;
         let (id, family) = (id_bytes(thread.id.0), id_bytes(thread.family.0));
         sqlx::query!("INSERT OR IGNORE INTO families (id, created_ms) VALUES (?, ?)", family, thread.created_ms)
@@ -884,6 +906,7 @@ impl Store {
 
     /// Marks a thread as in the trash (`Some`) or back out of it (`None`).
     pub async fn set_thread_deleted(&self, thread: ThreadId, deleted_ms: Option<i64>) -> Result<(), StoreError> {
+        self.wrote_records();
         let thread = id_bytes(thread.0);
         sqlx::query!("UPDATE threads SET deleted_ms = ? WHERE id = ?", deleted_ms, thread).execute(&self.pool).await?;
         Ok(())
@@ -907,6 +930,7 @@ impl Store {
     }
 
     pub async fn remember_clone(&self, repo: &str, path: &Path) -> Result<(), StoreError> {
+        self.wrote_records();
         let path = path_text(path);
         sqlx::query!(
             "INSERT INTO clones (repo, path) VALUES (?, ?) ON CONFLICT (repo) DO UPDATE SET path = excluded.path",
@@ -922,6 +946,7 @@ impl Store {
     /// `root` names it now: no longer `from`'s clone, and `from`'s home,
     /// unless `to` has one.
     pub async fn move_threads(&self, threads: &[ThreadId], from: &str, to: &str, root: &Path) -> Result<(), StoreError> {
+        self.wrote_records();
         let mut tx = self.write_transaction().await?;
         for thread in threads {
             let id = id_bytes(thread.0);
@@ -962,6 +987,7 @@ impl Store {
     }
 
     pub async fn set_family_home(&self, family: FamilyId, home: &str) -> Result<(), StoreError> {
+        self.wrote_records();
         let id = id_bytes(family.0);
         sqlx::query!(
             "INSERT INTO family_homes (family_id, home) VALUES (?, ?) ON CONFLICT (family_id) DO UPDATE SET home = excluded.home",
@@ -984,6 +1010,7 @@ impl Store {
     }
 
     pub async fn set_project_home(&self, repo: &str, home: &str) -> Result<(), StoreError> {
+        self.wrote_records();
         sqlx::query!(
             "INSERT INTO project_homes (repo, home) VALUES (?, ?) ON CONFLICT (repo) DO UPDATE SET home = excluded.home",
             repo,
@@ -1006,6 +1033,7 @@ impl Store {
 
     /// Puts a project in a workspace, or with `None` back to the rules.
     pub async fn set_project_workspace(&self, repo: &str, workspace: Option<&str>) -> Result<(), StoreError> {
+        self.wrote_records();
         match workspace {
             Some(workspace) => {
                 sqlx::query!(
@@ -1034,6 +1062,7 @@ impl Store {
     }
 
     pub async fn set_family_workspace(&self, family: FamilyId, workspace: &str) -> Result<(), StoreError> {
+        self.wrote_records();
         let id = id_bytes(family.0);
         sqlx::query!(
             "INSERT INTO family_workspaces (family_id, workspace) VALUES (?, ?) ON CONFLICT (family_id) DO UPDATE SET workspace = excluded.workspace",
@@ -1089,6 +1118,7 @@ impl Store {
     /// Forgets where a family syncs and which workspace it's in, once it
     /// has no thread left.
     pub async fn forget_family(&self, family: FamilyId) -> Result<(), StoreError> {
+        self.wrote_records();
         let family = id_bytes(family.0);
         let mut tx = self.write_transaction().await?;
         sqlx::query!("DELETE FROM family_homes WHERE family_id = ?", family).execute(&mut *tx).await?;
@@ -1153,6 +1183,7 @@ impl Store {
     /// Forgets a thread here: its sessions, checkouts, search entries and
     /// seen marks. Files on disk stay.
     pub async fn remove_thread(&self, thread: ThreadId) -> Result<(), StoreError> {
+        self.wrote_records();
         let id = id_bytes(thread.0);
         let mut tx = self.write_transaction().await?;
         // Sessions go by their thread and by their checkout: a checkout
@@ -1681,6 +1712,7 @@ impl Store {
         managed: bool,
         now_ms: i64,
     ) -> Result<CheckoutRecord, StoreError> {
+        self.wrote_records();
         let (thread_id, path_text, actor_id) = (id_bytes(thread.0), path_text(path), id_bytes(actor.0));
         let id = sqlx::query!(
             "INSERT INTO checkouts (thread_id, path, actor, managed, created_ms) VALUES (?, ?, ?, ?, ?)",
@@ -1699,6 +1731,7 @@ impl Store {
     /// Hands an existing checkout to another thread, forgetting what it
     /// recorded about the disk for the previous one.
     pub async fn rebind_checkout(&self, checkout: CheckoutId, thread: ThreadId, actor: ActorId) -> Result<(), StoreError> {
+        self.wrote_records();
         let mut tx = self.write_transaction().await?;
         let (checkout, thread, actor) = (checkout.0, id_bytes(thread.0), id_bytes(actor.0));
         sqlx::query!("UPDATE checkouts SET thread_id = ?, actor = ? WHERE id = ?", thread, actor, checkout)
@@ -1713,6 +1746,7 @@ impl Store {
     /// Points a checkout, and the sessions recorded in it, at another thread
     /// of the same family, keeping what it knows about the disk.
     pub async fn move_checkout(&self, checkout: CheckoutId, thread: ThreadId) -> Result<(), StoreError> {
+        self.wrote_records();
         let mut tx = self.write_transaction().await?;
         let (checkout, thread) = (checkout.0, id_bytes(thread.0));
         sqlx::query!("UPDATE checkouts SET thread_id = ? WHERE id = ?", thread, checkout).execute(&mut *tx).await?;

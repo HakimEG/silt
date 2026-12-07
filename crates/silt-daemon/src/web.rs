@@ -20,15 +20,13 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use crate::core::Event;
 use crate::protocol::{BusEvent, BusSubscription, CommentOn, Request, Response, SearchFilters};
 use crate::voice::{self, Voice};
 
 #[derive(Clone)]
 pub(crate) struct Web {
-    events: mpsc::UnboundedSender<Event>,
-    /// Where requests that only read what a page shows go, ahead of the rest.
-    views: mpsc::UnboundedSender<Event>,
+    /// The ways into the daemon's sides (ADR 0169).
+    doors: crate::route::Doors,
     /// Set on the network listener's copy: requests come from paired
     /// phones, each checked against what it may do (ADR 0112).
     lan: Option<Arc<crate::lan::Shared>>,
@@ -110,8 +108,7 @@ fn project_query(project: Option<&std::path::Path>) -> String {
 
 /// Starts the web server on 127.0.0.1 (`SILT_WEB_PORT`, or any free port).
 pub(crate) async fn start(
-    events: mpsc::UnboundedSender<Event>,
-    views: mpsc::UnboundedSender<Event>,
+    doors: crate::route::Doors,
     bus: broadcast::Sender<BusEvent>,
     themes: Arc<crate::front::Themes>,
 ) -> std::io::Result<WebInfo> {
@@ -121,8 +118,7 @@ pub(crate) async fn start(
     let token = uuid::Uuid::new_v4().simple().to_string();
     let codes = OneTimeCodes::default();
     let web = Web {
-        events,
-        views,
+        doors,
         lan: None,
         bus,
         themes,
@@ -552,8 +548,7 @@ async fn answer(web: &Web, request: Request) -> Result<serde_json::Value, Failed
     }
     let unavailable = |message: &str| Failed { status: StatusCode::SERVICE_UNAVAILABLE, message: message.to_owned() };
     let (reply, answer) = oneshot::channel();
-    let to = if request.is_view() { &web.views } else { &web.events };
-    if to.send(Event::Request(request, reply)).is_err() {
+    if !web.doors.send(request, reply) {
         return Err(unavailable("the daemon is stopping"));
     }
     match answer.await {
@@ -2959,8 +2954,7 @@ mod tests {
         let codes = OneTimeCodes::default();
         let bus = broadcast::channel(1).0;
         let web = Web {
-            views: events.clone(),
-            events,
+            doors: crate::route::Doors::one(crate::route::Door::new(events.clone(), events)),
             lan: None,
             themes: Arc::new(crate::front::Themes::new(
                 std::path::Path::new("."),
@@ -2998,8 +2992,7 @@ mod tests {
         let bus = broadcast::channel(1).0;
         let themes = crate::front::Themes::new(data.path(), bus.clone(), crate::watch::Watchers::new(), false);
         let web = Web {
-            views: events.clone(),
-            events,
+            doors: crate::route::Doors::one(crate::route::Door::new(events.clone(), events)),
             lan: None,
             themes: Arc::new(themes),
             bus,

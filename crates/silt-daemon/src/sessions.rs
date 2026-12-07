@@ -154,6 +154,21 @@ pub(crate) struct CreatedThread {
     pub(crate) head: Option<silt_types::GitOid>,
 }
 
+/// A new thread and its checkout, as the files' side made them for a
+/// session the agent's side then registers (ADR 0169).
+#[derive(Debug, Clone)]
+pub(crate) struct Placed {
+    pub(crate) thread: ThreadId,
+    pub(crate) family: FamilyId,
+    pub(crate) checkout_id: CheckoutId,
+    pub(crate) checkout: PathBuf,
+    pub(crate) agent_cwd: PathBuf,
+    /// The clone the thread was made in.
+    pub(crate) clone: PathBuf,
+    pub(crate) head: Option<silt_types::GitOid>,
+    pub(crate) mount: Option<crate::protocol::Mount>,
+}
+
 /// Where a session to register came from.
 pub(crate) struct NewSession {
     pub(crate) agent: &'static dyn Agent,
@@ -265,58 +280,102 @@ impl Core {
         isolated: bool,
         already_ran: bool,
     ) -> Result<SessionStarted, CoreError> {
-        let agent = resolve_agent(agent)?;
+        if let Some(known) = self.session_known(agent, session_id, already_ran)? {
+            return Ok(known);
+        }
+        let placed = self.place_session(cwd, isolated, already_ran).await?;
+        let started = self.session_placed(agent, session_id, &placed).await?;
+        self.bundle_placed(&placed).await?;
+        Ok(started)
+    }
+
+    /// The agent's side's first part of starting a session: one that
+    /// already ran and is known is where it was, as a `SessionStart` hook
+    /// runs again when a session resumes or clears.
+    pub(crate) fn session_known(
+        &mut self,
+        agent: &str,
+        session_id: Option<&str>,
+        already_ran: bool,
+    ) -> Result<Option<SessionStarted>, CoreError> {
+        resolve_agent(agent)?;
         if let Some(id) = session_id.filter(|_| already_ran) {
             self.read_log_of(id);
         }
-        // A `SessionStart` hook runs again when a session resumes or clears.
-        if let Some(session) = session_id.and_then(|id| self.session(id))
-            && already_ran
-        {
-            return Ok(SessionStarted {
-                thread: session.record.thread.to_string(),
-                session_id: Some(session.record.session_id.clone()),
-                mount: None,
-                checkout: self.checkout(session.record.checkout_id)?.record.path.clone(),
-                agent_cwd: session.agent_cwd.clone(),
-            });
-        }
+        let Some(session) = session_id.and_then(|id| self.session(id)).filter(|_| already_ran) else {
+            return Ok(None);
+        };
+        Ok(Some(SessionStarted {
+            thread: session.record.thread.to_string(),
+            session_id: Some(session.record.session_id.clone()),
+            mount: None,
+            checkout: self.checkout(session.record.checkout_id)?.record.path.clone(),
+            agent_cwd: session.agent_cwd.clone(),
+        }))
+    }
+
+    /// The files' side's part: a new thread for the clone at `cwd`, with
+    /// its checkout.
+    pub(crate) async fn place_session(&mut self, cwd: &Path, isolated: bool, already_ran: bool) -> Result<Placed, CoreError> {
         let created = self.create_thread(cwd, isolated, already_ran, None).await?;
+        Ok(Placed {
+            mount: isolated.then(|| self.mount(&created.repo)),
+            clone: created.repo.root().to_owned(),
+            thread: created.thread,
+            family: created.family,
+            checkout_id: created.checkout_id,
+            checkout: created.checkout,
+            agent_cwd: created.agent_cwd,
+            head: created.head,
+        })
+    }
+
+    /// The agent's side's second part: the session, or the wait for it, in
+    /// the thread made for it.
+    pub(crate) async fn session_placed(
+        &mut self,
+        agent: &str,
+        session_id: Option<&str>,
+        placed: &Placed,
+    ) -> Result<SessionStarted, CoreError> {
+        let agent = resolve_agent(agent)?;
         match session_id {
             Some(id) => {
                 let new = NewSession {
                     agent,
                     id: id.to_owned(),
-                    thread: created.thread,
-                    family: created.family,
-                    checkout_id: created.checkout_id,
-                    transcript: agent.transcript(&created.agent_cwd, id),
-                    agent_cwd: created.agent_cwd.clone(),
-                    checkout_root: created.checkout.clone(),
+                    thread: placed.thread,
+                    family: placed.family,
+                    checkout_id: placed.checkout_id,
+                    transcript: agent.transcript(&placed.agent_cwd, id),
+                    agent_cwd: placed.agent_cwd.clone(),
+                    checkout_root: placed.checkout.clone(),
                     restored: Vec::new(),
                     restored_side: Vec::new(),
                 };
                 self.register_session(new).await?;
             }
-            None => self.await_session(
-                agent,
-                created.thread,
-                created.family,
-                created.checkout_id,
-                &created.agent_cwd,
-                &created.checkout,
-            ),
-        }
-        if let Some(commit) = created.head {
-            self.record_bundle(created.family, created.thread, &created.repo, commit, &[]).await?;
+            None => {
+                self.await_session(agent, placed.thread, placed.family, placed.checkout_id, &placed.agent_cwd, &placed.checkout);
+            }
         }
         Ok(SessionStarted {
-            thread: created.thread.to_string(),
+            thread: placed.thread.to_string(),
             session_id: session_id.map(str::to_owned),
-            mount: isolated.then(|| self.mount(&created.repo)),
-            checkout: created.checkout,
-            agent_cwd: created.agent_cwd,
+            mount: placed.mount.clone(),
+            checkout: placed.checkout.clone(),
+            agent_cwd: placed.agent_cwd.clone(),
         })
+    }
+
+    /// The files' side's last part: the clone's HEAD kept as a bundle, for
+    /// another machine to get from the server (ADR 0009).
+    pub(crate) async fn bundle_placed(&mut self, placed: &Placed) -> Result<(), CoreError> {
+        let Some(commit) = placed.head else {
+            return Ok(());
+        };
+        let repo = Repo::discover(&placed.clone)?;
+        self.record_bundle(placed.family, placed.thread, &repo, commit, &[]).await
     }
 
     /// Records that the session runs in the cloud, once per thread.
@@ -425,7 +484,9 @@ impl Core {
         let mut family = Family::new();
         let deltas =
             import(&mut family, self.thread_actor(thread), thread, head.map(|commit| (commit, branch)), &files, now_ms())?;
-        self.log.commit(self.side, family_id, &deltas, self.store.append_deltas(family_id, &deltas)).await?;
+        // Held projected here from its first delta on.
+        let by = crate::log_hub::By { side: self.side, projected: true };
+        self.log.commit(by, family_id, &deltas, self.store.append_deltas(family_id, &deltas)).await?;
         self.families.insert(family_id, family);
         self.announce_family(family_id, &deltas);
 
@@ -1459,6 +1520,9 @@ impl Core {
     /// Whether a running agent on `checkout` marks its turns only in its
     /// transcript.
     pub(crate) fn marks_from_transcripts(&self, checkout: CheckoutId) -> bool {
+        if self.side == Some(crate::log_hub::Side::Files) {
+            return self.told.now().marks_from_transcripts(checkout);
+        }
         self.pending.iter().any(|pending| pending.checkout_id == checkout)
             || self.sessions.iter().any(|session| {
                 session.record.checkout_id == checkout && session.live && session.agent.capture() != Capture::Hooks
@@ -1494,9 +1558,16 @@ impl Core {
             return false;
         };
         let here: HashSet<CheckoutId> = self.rows_at(&held.record.path).collect();
-        let transcript_agent = self.sessions.iter().any(|session| {
-            here.contains(&session.record.checkout_id) && session.live && session.agent.capture() == Capture::Transcript
-        });
+        let transcript_agent = if self.side == Some(crate::log_hub::Side::Files) {
+            let told = self.told.now();
+            told.sessions
+                .iter()
+                .any(|session| here.contains(&session.checkout) && session.live && session.capture == Capture::Transcript)
+        } else {
+            self.sessions.iter().any(|session| {
+                here.contains(&session.record.checkout_id) && session.live && session.agent.capture() == Capture::Transcript
+            })
+        };
         transcript_agent
             && noticed.elapsed() < attribution::MARK_SETTLE
             && matches!(self.author_noticed(checkout, noticed), Author::User | Author::Agent { tool_use_id: None, .. })
@@ -1508,6 +1579,12 @@ impl Core {
         };
         let thread = held.record.thread;
         let here: HashSet<CheckoutId> = self.rows_at(&held.record.path).collect();
+        // The files' side of a daemon goes by what the agent's side told.
+        if self.side == Some(crate::log_hub::Side::Files) {
+            let told = self.told.now();
+            let (sessions, pending) = (told.states(&here, thread), told.starting(&here, thread));
+            return attribution::author(self.importing, &sessions, self.deciding.as_deref(), pending, noticed);
+        }
         let sessions: Vec<attribution::SessionState<'_>> = self
             .sessions
             .iter()

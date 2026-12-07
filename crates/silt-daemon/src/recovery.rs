@@ -88,6 +88,31 @@ impl Core {
     /// Moves `from`'s checkouts and sessions here to `to`, with fresh actors,
     /// and records what is on disk as `to`'s changes.
     async fn move_work(&mut self, from: ThreadId, to: ThreadId) -> Result<(), CoreError> {
+        let moved: HashSet<CheckoutId> =
+            self.checkouts.iter().filter(|(_, checkout)| checkout.record.thread == from).map(|(id, _)| *id).collect();
+        for session in &mut self.sessions {
+            if session.record.thread == from || moved.contains(&session.record.checkout_id) {
+                session.record.thread = to;
+            }
+        }
+        let family = self.threads.get(&to).map(|record| record.family);
+        // The checkouts are the files' side's to move, once it has read the
+        // family as the server had it.
+        self.send_files(move |files| {
+            Box::pin(async move {
+                if let Err(error) = files.move_checkouts(family, from, to).await {
+                    warn!(%error, %from, %to, "could not move a thread's checkouts to its recovery");
+                }
+            })
+        })
+        .await;
+        Ok(())
+    }
+
+    async fn move_checkouts(&mut self, family: Option<FamilyId>, from: ThreadId, to: ThreadId) -> Result<(), CoreError> {
+        if let (Some(family), Some(_)) = (family, self.side) {
+            self.reload_family(family).await?;
+        }
         let ids: Vec<CheckoutId> =
             self.checkouts.iter().filter(|(_, checkout)| checkout.record.thread == from).map(|(id, _)| *id).collect();
         for id in ids {
@@ -98,13 +123,7 @@ impl Core {
             checkout.record.thread = to;
             checkout.record.actor = actor;
             checkout.bridge = Bridge::new(actor, to, BTreeMap::new());
-            for session in self.sessions.iter_mut().filter(|session| session.record.checkout_id == id) {
-                session.record.thread = to;
-            }
             self.rescan(id).await?;
-        }
-        for session in self.sessions.iter_mut().filter(|session| session.record.thread == from) {
-            session.record.thread = to;
         }
         Ok(())
     }

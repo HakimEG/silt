@@ -15,6 +15,15 @@ use crate::protocol::{
     DesignStart, DesignSummary, StartOptions, ThreadDesign,
 };
 
+/// A design system's thread to start (ADR 0071): an agent's start, and
+/// what to note of the thread once it has.
+pub(crate) struct DesignPlan {
+    pub(crate) clone: Option<PathBuf>,
+    pub(crate) agent: String,
+    pub(crate) options: StartOptions,
+    pub(crate) made: DesignThread,
+}
+
 impl Core {
     /// Every system: each project's, each chat's, then the person's, with
     /// the ones threads are still making in their own folders.
@@ -237,6 +246,20 @@ impl Core {
     /// Starts a thread whose agent makes a system, or changes one, with the
     /// design-system skill, and remembers which system it's for.
     pub(crate) async fn design_start(&mut self, start: DesignStart) -> Result<String, CoreError> {
+        let DesignPlan { clone, agent, options, made } = self.design_plan(start)?;
+        let thread = self.acp_start(None, clone.as_deref(), &agent, options).await?;
+        self.design_started(&thread, made)?;
+        Ok(thread)
+    }
+
+    /// Notes which design system the thread just started is making.
+    pub(crate) fn design_started(&self, thread: &str, made: DesignThread) -> Result<(), CoreError> {
+        design::record_design_thread(&self.data_dir, thread, made)
+    }
+
+    /// What starting a design system's thread comes to, checked: the agent
+    /// to start, where, and with which prompt.
+    pub(crate) fn design_plan(&self, start: DesignStart) -> Result<DesignPlan, CoreError> {
         let changing = start.change.as_deref().is_some_and(|change| !change.trim().is_empty());
         let name: SystemName = if changing {
             start
@@ -312,13 +335,8 @@ impl Core {
             chat: clone.is_none(),
             ..StartOptions::default()
         };
-        let thread = self.acp_start(None, clone.as_deref(), &start.agent, options).await?;
-        design::record_design_thread(
-            &self.data_dir,
-            &thread,
-            DesignThread { name: name.to_string(), title, keep: start.keep, changing },
-        )?;
-        Ok(thread)
+        let made = DesignThread { name: name.to_string(), title, keep: start.keep, changing };
+        Ok(DesignPlan { clone, agent: start.agent, options, made })
     }
 
     /// The system a thread was started for, and what it holds so far.

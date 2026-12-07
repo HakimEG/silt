@@ -11,35 +11,77 @@ use std::time::Duration;
 
 use silt_types::ThreadId;
 
+use crate::log_hub::Side;
+
 /// How long a writer waits between tries: steps take milliseconds.
 const RETRY: Duration = Duration::from_millis(2);
 
-pub struct CaptureLock(File);
+/// The two locks writers take turns through. A daemon with two sides
+/// (ADR 0169) takes one for each side's turns, so neither waits out the
+/// other's; any other writer, which writes as both sides' actors, takes
+/// both.
+pub struct CaptureLock {
+    /// `capture.lock`: the conversation's side, and every writer from
+    /// before there were two.
+    agents: File,
+    /// `files.lock`: the files' side.
+    files: File,
+}
 
 /// Writing is this process's turn until it is dropped.
-pub struct Turn<'a>(&'a File);
+pub struct Turn<'a>(Vec<&'a File>);
 
 impl CaptureLock {
     pub fn open(data_dir: &Path) -> io::Result<Self> {
-        let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(data_dir.join("capture.lock"))?;
-        Ok(Self(file))
+        let open = |name: &str| fs::OpenOptions::new().create(true).truncate(false).write(true).open(data_dir.join(name));
+        Ok(Self { agents: open("capture.lock")?, files: open("files.lock")? })
     }
 
     /// Waits for this process's turn, without holding up the runtime.
     pub async fn turn(&self) -> io::Result<Turn<'_>> {
+        self.turn_of(None).await
+    }
+
+    /// Waits for the turn of one side of a daemon, or with none of a
+    /// process that writes as both.
+    pub(crate) async fn turn_of(&self, side: Option<Side>) -> io::Result<Turn<'_>> {
+        let wanted: &[&File] = match side {
+            Some(Side::Agent) => &[&self.agents],
+            Some(Side::Files) => &[&self.files],
+            None => &[&self.agents, &self.files],
+        };
         loop {
-            match self.0.try_lock() {
-                Ok(()) => return Ok(Turn(&self.0)),
-                Err(TryLockError::WouldBlock) => tokio::time::sleep(RETRY).await,
-                Err(TryLockError::Error(error)) => return Err(error),
+            // Never holding one while waiting for the other: a side of a
+            // daemon may be waiting for its own.
+            let mut held = Turn(Vec::new());
+            let mut failed = None;
+            for file in wanted {
+                match file.try_lock() {
+                    Ok(()) => held.0.push(file),
+                    Err(TryLockError::WouldBlock) => break,
+                    Err(TryLockError::Error(error)) => {
+                        failed = Some(error);
+                        break;
+                    }
+                }
             }
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            if held.0.len() == wanted.len() {
+                return Ok(held);
+            }
+            drop(held);
+            tokio::time::sleep(RETRY).await;
         }
     }
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        for file in &self.0 {
+            let _ = file.unlock();
+        }
     }
 }
 
@@ -94,6 +136,25 @@ mod tests {
         let waiting = tokio::time::timeout(Duration::from_millis(50), hook.turn()).await;
         assert!(waiting.is_err(), "the hook waits while the daemon writes");
         drop(turn);
+        let _turn = tokio::time::timeout(Duration::from_secs(1), hook.turn()).await.expect("gets its turn").expect("takes");
+    }
+
+    #[tokio::test]
+    async fn a_daemons_sides_take_turns_apart_and_another_writer_waits_for_both() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let open = || CaptureLock::open(dir.path()).expect("opens");
+        let (agents, files, hook) = (open(), open(), open());
+        let agents_turn = agents.turn_of(Some(Side::Agent)).await.expect("takes");
+        let files_turn = tokio::time::timeout(Duration::from_secs(1), files.turn_of(Some(Side::Files))).await;
+        let files_turn = files_turn.expect("the files' side doesn't wait for the agent's").expect("takes");
+        let waiting = tokio::time::timeout(Duration::from_millis(50), hook.turn()).await;
+        assert!(waiting.is_err(), "a hook waits while either side writes");
+        drop(agents_turn);
+        let waiting = tokio::time::timeout(Duration::from_millis(50), hook.turn()).await;
+        assert!(waiting.is_err(), "and holds neither lock meanwhile");
+        let again = tokio::time::timeout(Duration::from_secs(1), agents.turn_of(Some(Side::Agent))).await;
+        drop(again.expect("the agent's side gets its next turn").expect("takes"));
+        drop(files_turn);
         let _turn = tokio::time::timeout(Duration::from_secs(1), hook.turn()).await.expect("gets its turn").expect("takes");
     }
 

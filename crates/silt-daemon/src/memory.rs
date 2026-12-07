@@ -213,6 +213,12 @@ impl Core {
     /// since its last, or it's in an older format, and its digest if what
     /// it says changed.
     pub(crate) async fn unload(&mut self, family: FamilyId, position: i64) {
+        // Snapshots and digests are the agent's side's to keep (ADR 0169).
+        if self.side == Some(crate::log_hub::Side::Files) {
+            debug!(%family, "letting go of a family unused for a while");
+            self.let_go(family);
+            return;
+        }
         if let Some((covered, outdated)) = self.families.snapshotted(&family)
             && let Some(held) = self.families.loaded_mut(&family)
             && (outdated || held.log_len() >= covered + SNAPSHOT_ON_UNLOAD)

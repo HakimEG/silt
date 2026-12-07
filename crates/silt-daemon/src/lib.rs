@@ -1,4 +1,5 @@
 mod acp;
+mod activity;
 mod agent_memory;
 mod artifacts;
 mod asks;
@@ -75,10 +76,12 @@ mod revert;
 mod review;
 mod room_mux;
 mod rooms;
+mod route;
 mod sample;
 pub mod sandbox;
 mod server;
 mod sessions;
+mod sides;
 mod spool;
 pub mod storage;
 mod sync;

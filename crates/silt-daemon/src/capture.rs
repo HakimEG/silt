@@ -19,8 +19,9 @@ use silt_types::ThreadId;
 use tokio::sync::oneshot;
 
 use crate::capture_lock::{CaptureLock, Turn};
-use crate::core::{Ahead, Core, CoreError, now_ms, to_response};
-use crate::files_queue::Waited;
+use crate::core::{Ahead, Core, CoreError, Event, now_ms, to_response};
+use crate::files_queue::{Waited, Work};
+use crate::log_hub::Side;
 use crate::protocol::{HookReply, Response};
 
 /// How long a hook waits for its turn at writing before it gives up, so a
@@ -107,7 +108,14 @@ pub(crate) struct Marked {
     thread: ThreadId,
     pub(crate) checkout: CheckoutId,
     mark: TurnMark,
+    /// Whether the hook asked anything of its checkout.
+    asked: bool,
 }
+
+/// How long a prompt waits for what was asked of its checkout before it
+/// (ADR 0169). Past that its turn starts, and what the files' side records
+/// late of the turn before shows under it.
+pub(crate) const PROMPT_WAIT: Duration = Duration::from_secs(2);
 
 /// A hook whose mark and answer wait for what it asked of its checkout.
 pub(crate) struct Parked {
@@ -124,35 +132,72 @@ impl Core {
         let begun = match serde_json::from_value::<HookInput>(input) {
             Ok(input) => self.capture_begin(event, &input).await,
             Err(error) => {
-                let _ = reply.send(Response::error(error));
+                self.answer(reply, Response::error(error));
                 return;
             }
         };
         let marked = match begun {
             Ok(Begun::Scanning(marked)) => marked,
             Ok(Begun::Done(answer)) => {
-                let _ = reply.send(to_response(Ok(answer)));
+                self.answer(reply, to_response(Ok(answer)));
                 return;
             }
             Err(error) => {
-                let _ = reply.send(to_response::<HookReply>(Err(error)));
+                self.answer(reply, to_response::<HookReply>(Err(error)));
                 return;
             }
         };
-        // Behind an earlier hook still waiting too, so marks stay in order.
-        if self.files.pending(marked.checkout) {
-            let waited = self.files.wait(marked.checkout);
+        // What it asked of its checkout is done on the files' side, or
+        // after this event. A hook that asked nothing still waits behind an
+        // earlier one of its checkout, so marks stay in order.
+        let behind = self.parked.values().any(|parked| parked.marked.checkout == marked.checkout);
+        let asked = marked.asked && (self.defers_files || self.side.is_some());
+        if asked || behind || self.files.pending(marked.checkout) {
+            let (waited, checkout) = (self.files.waited(), marked.checkout);
             self.parked.insert(waited, Parked { marked, reply });
+            if let Err(error) = self.ask_files(checkout, Work::Reached(waited)).await {
+                tracing::warn!(%error, "could not wait for what a hook asked of its checkout");
+            }
+            // A prompt goes ahead of a files' side that is far behind.
+            if self.side == Some(Side::Agent) && event == "UserPromptSubmit" {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(PROMPT_WAIT).await;
+                    let _ = events.send(Event::Job(Box::new(move |core| Box::pin(core.waited_enough(waited)))));
+                });
+            }
             return;
         }
-        let _ = reply.send(to_response(self.capture_finish(marked).await));
+        let finished = to_response(self.capture_finish(marked).await);
+        self.answer(reply, finished);
     }
 
     /// What `waited` for a checkout's queue is reached: a hook's mark is
     /// recorded and the hook answered.
     pub(crate) async fn reached(&mut self, waited: Waited) {
         if let Some(Parked { marked, reply }) = self.parked.remove(&waited) {
-            let _ = reply.send(to_response(self.capture_finish(marked).await));
+            let finished = to_response(self.capture_finish(marked).await);
+            self.answer(reply, finished);
+        }
+    }
+
+    /// A prompt's hook waited as long as a prompt does (ADR 0169): its mark
+    /// is recorded and it's answered now, after its session's earlier hooks
+    /// still waiting, so the session's marks stay in order. What's found
+    /// later of the turn before shows under the new one.
+    pub(crate) async fn waited_enough(&mut self, waited: Waited) {
+        let Some(session) = self.parked.get(&waited).map(|parked| parked.marked.session_id.clone()) else {
+            return;
+        };
+        let mut earlier: Vec<Waited> = self
+            .parked
+            .iter()
+            .filter(|(id, parked)| **id <= waited && parked.marked.session_id == session)
+            .map(|(id, _)| *id)
+            .collect();
+        earlier.sort();
+        for waited in earlier {
+            self.reached(waited).await;
         }
     }
 
@@ -234,15 +279,22 @@ impl Core {
         let Some(mark) = mark else {
             return Ok(Begun::Done(HookReply { additional_context: self.heard_with(event, thread).await? }));
         };
+        let mut asked = false;
         if let Some(path) = edited_by(event, input) {
-            self.read_ahead(checkout, &absolute(&cwd, vec![path])).await?;
+            asked = self.read_ahead(checkout, &absolute(&cwd, vec![path])).await?;
         }
         match scan_for(event, input) {
             Scan::Nothing => {}
-            Scan::Paths(paths) => self.scan_named(checkout, absolute(&cwd, paths), session_id).await?,
-            Scan::Checkout => self.scan_ended(checkout).await?,
+            Scan::Paths(paths) => {
+                self.scan_named(checkout, absolute(&cwd, paths), session_id).await?;
+                asked = true;
+            }
+            Scan::Checkout => {
+                self.scan_ended(checkout).await?;
+                asked = true;
+            }
         }
-        Ok(Begun::Scanning(Marked { event: event.to_owned(), session_id: session_id.to_owned(), thread, checkout, mark }))
+        Ok(Begun::Scanning(Marked { event: event.to_owned(), session_id: session_id.to_owned(), thread, checkout, mark, asked }))
     }
 
     /// The rest of a hook's step, once what it asked of its checkout is
