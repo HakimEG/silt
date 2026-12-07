@@ -43,7 +43,7 @@ Only the thread's files were being worked on. Everything else waited because it 
 - **Two in-memory copies, one log.** Each side holds its own copy of a family. It applies its own deltas at once, and the other side's as they arrive in-process, as two machines' copies do.
 - **Each actor has one writing side.** An actor's deltas must form one chain: the graph refuses a delta that doesn't descend from its actor's previous one (`CausalGraph::validate`), and version vectors rely on it. So the two sides can't write as one actor. The log already keeps them apart:
   - the agent's side writes as the thread's actor: the conversation, turn marks, the lease, forks, merges, merge requests, comments and page data;
-  - the files' side writes as each checkout's actor and its files' actors, as checkouts always have, and as one more actor derived from the thread's for what it learns that is no checkout's tree: git's commits, bundles and rewrites, and a tree imported later.
+  - the files' side writes as each checkout's actor and its files' actors, as checkouts always have, and as one more actor per thread for what it learns that is no checkout's tree: git's commits, bundles and rewrites, and a tree imported later. That actor is derived from the machine's own, as the thread's is, not from the thread's, which anyone who reads the thread knows and could claim it from (ADR 0016).
 
   Each copy takes its lamports from its own graph; ids differ by actor, so no clock is shared. A process recording on its own (ADR 0018) uses the same actors with one copy.
 - **One append path, and the store's order is the order.** A log service shared by both sides is the only thing that appends deltas. It writes one transaction at a time, bounded by time as well as size, and takes the capture lock for each transaction rather than for a whole event, so a hook recording in its own process gets its turn too. A side passes a delta on to the other only once its transaction is committed. The other side then always holds a delta's parents, and the store's order stays the one a reload, a push and every other machine take the deltas in. The service also notices what another process stored, and hands it to both sides.
@@ -72,9 +72,9 @@ The Changes tab says when the files' side is behind and by how many files ("Reco
 ### In order, each its own pull request
 1. **The front door off the core.** Answer `Ping`, `AgentHomes`, `DaemonBuild`, `RestartWhenIdle`, `OpenWeb` and `ThemeCss` without queueing behind the core. That alone ends the hangs of `silt` commands and of switching machines.
 2. **A boundary in the code, with one loop still.** The files' side's entry points are named, and the agent's side's modules call only those; a test fails when one reaches past them.
-3. **Scans become queued work, with one loop still:** the queue per checkout, authors fixed when asked, the tool times published, the hook's answer set aside, the prompt's bound, and the files' side's own actor. This is where the order changes, so it lands, and is tested, by itself.
+3. **Scans become queued work, with one loop still:** the queue per checkout, authors fixed when asked, the hook's answer set aside, and the files' side's own actor. A daemon does what's queued right after the event that asked, so nothing is behind yet. This is where the order changes, so it lands, and is tested, by itself.
 4. **The log service:** one append path, short transactions, the capture lock per transaction.
-5. **The files' side as its own loop,** with its own copy of each family. The entry points of step 2 become messages.
+5. **The files' side as its own loop,** with its own copy of each family. The entry points of step 2 become messages, the tool times are published for the watcher's changes, and the prompt's bound starts to matter.
 6. **The Changes tab's views move to the files' side**, with the "behind" state on the page.
 7. **A budget per event on each side, enforced by the perf tests:** 100 ms in the perf build, 300 ms on a cloud session or a runner, as `capture.view_wait` allows.
 
