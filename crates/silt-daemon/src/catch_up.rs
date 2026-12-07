@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use silt_checkout::Bridge;
-use silt_log::{Applied, Delta};
+use silt_log::{Applied, Delta, Family};
 use silt_store::CheckoutId;
 use silt_sync::ClientSync;
 use silt_types::{DeltaId, FamilyId, ThreadId};
@@ -41,7 +41,7 @@ impl Core {
         for mut taken in taken.grown {
             let (family, deltas) = (taken.family, std::mem::take(&mut taken.deltas));
             if !taken.elsewhere {
-                self.take_in_other_sides(family, deltas).await?;
+                self.take_in_other_sides(family, taken.first, deltas).await?;
                 continue;
             }
             let fresh = match self.take_in(family, taken.first, deltas).await {
@@ -140,7 +140,24 @@ impl Core {
     /// that isn't held is read from the store, with these, when it's next
     /// used. The files' side then writes into its checkouts what the agent's
     /// took in from elsewhere, as pulling it did when there was one side.
-    async fn take_in_other_sides(&mut self, family_id: FamilyId, deltas: Vec<Delta>) -> Result<(), CoreError> {
+    async fn take_in_other_sides(&mut self, family_id: FamilyId, first: bool, deltas: Vec<Delta>) -> Result<(), CoreError> {
+        // A family the other side just made is held as it holds it: these
+        // are all of it, and a family with no clone can't be read back
+        // projected from the store.
+        if first && !self.families.is_loaded(&family_id) {
+            let repo = self.family_repo(family_id).ok();
+            let mut family = Family::new();
+            let mut bases = RepoBases::maybe(repo.as_ref(), self.store.blobs());
+            if deltas.iter().all(|delta| family.apply(delta.clone(), &mut bases).is_ok()) {
+                let root = repo.map(|repo| repo.root().to_owned());
+                let loaded = load::Loaded::Projected { family: Box::new(family), covered: 0, outdated: false };
+                self.families.hold(family_id, loaded, root);
+                if self.side == Some(Side::Agent) {
+                    self.announce_family(family_id, &deltas);
+                }
+                return Ok(());
+            }
+        }
         if !self.families.is_loaded(&family_id) {
             // A load on its way may have read the store before these.
             if self.waiting.loads(&family_id) {
@@ -185,7 +202,7 @@ impl Core {
     /// once it's held.
     pub(crate) async fn take_in_unapplied(&mut self, family_id: FamilyId) {
         if let Some(deltas) = self.unapplied.remove(&family_id)
-            && let Err(error) = Box::pin(self.take_in_other_sides(family_id, deltas)).await
+            && let Err(error) = Box::pin(self.take_in_other_sides(family_id, false, deltas)).await
         {
             warn!(%error, family = %family_id, "could not take in what the other side stored while the family loaded");
         }

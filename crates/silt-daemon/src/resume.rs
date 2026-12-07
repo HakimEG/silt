@@ -520,6 +520,20 @@ impl Core {
             crate::load::Loaded::Projected { family: Box::new(family), covered: 0, outdated: false },
             Some(repo.root().to_owned()),
         );
+        // The daemon's other side holds the family as deltas too, and is
+        // about to be asked for what needs it projected.
+        if let Some(other) = &self.other {
+            let root = repo.root().to_owned();
+            other.send(move |core| {
+                Box::pin(async move {
+                    let projected =
+                        Repo::discover(&root).map_err(CoreError::from).and_then(|repo| core.project_family(family_id, &repo));
+                    if let Err(error) = projected {
+                        warn!(%error, family = %family_id, "could not project the family on the daemon's other side");
+                    }
+                })
+            });
+        }
         Ok(())
     }
 

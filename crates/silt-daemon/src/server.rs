@@ -26,6 +26,8 @@ const TAIL_INTERVAL: Duration = Duration::from_millis(300);
 /// cost nothing.
 const IDLE_TICK: Duration = Duration::from_secs(2);
 const SHUTDOWN_REPLY_WAIT: Duration = Duration::from_secs(2);
+/// The stack of the files' side's thread: a request's handling nests deep.
+const FILES_STACK: usize = 32 << 20;
 /// How long one event may hold the core before it's logged: every other
 /// event waits behind it, a thread being opened in the web UI too.
 const SLOW_EVENT: Duration = Duration::from_millis(250);
@@ -153,7 +155,8 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
         let ticked = files_events.clone();
         let (store, data_dir) = (store.clone(), data_dir.to_owned());
         let runtime = tokio::runtime::Handle::current();
-        let thread = std::thread::Builder::new().name("silt-files".to_owned()).spawn(move || {
+        // As deep as the main thread's, which the one core ran on.
+        let thread = std::thread::Builder::new().name("silt-files".to_owned()).stack_size(FILES_STACK).spawn(move || {
             runtime.block_on(files_side(front, store, actor, data_dir, files_events, files_inbox, files_views, role))
         });
         (ticked, thread)
