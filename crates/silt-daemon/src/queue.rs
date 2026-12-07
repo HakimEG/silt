@@ -13,6 +13,25 @@ use crate::core::{Core, CoreError, now_ms};
 use crate::media::Uploaded;
 use crate::protocol::{BusEvent, Queued};
 
+/// Drops the files of prompts no longer queued, as a daemon stopped
+/// between taking a prompt and sending it leaves them. The files are listed
+/// before the queue is read: a prompt queued meanwhile has its row first.
+pub(crate) async fn drop_unqueued_files(data_dir: &Path, store: &silt_store::Store) {
+    let Ok(entries) = std::fs::read_dir(queued_dir(data_dir)) else {
+        return;
+    };
+    let entries: Vec<_> = entries.flatten().collect();
+    let queued: std::collections::HashSet<String> = match store.queued_ids().await {
+        Ok(ids) => ids.into_iter().map(|id| id.to_string()).collect(),
+        Err(error) => return tracing::warn!(%error, "could not read the queue to drop files it no longer has"),
+    };
+    for entry in entries {
+        if !queued.contains(&*entry.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn queued_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("queued")
 }
@@ -164,23 +183,6 @@ impl Core {
         };
         let files = given(&self.data_dir, &next);
         Ok(Some((next, files)))
-    }
-
-    /// Drops the files of prompts no longer queued, as a daemon stopped
-    /// between taking a prompt and sending it leaves them.
-    pub(crate) async fn drop_unqueued_files(&self) {
-        let Ok(entries) = std::fs::read_dir(queued_dir(&self.data_dir)) else {
-            return;
-        };
-        let queued: std::collections::HashSet<String> = match self.store.queued_ids().await {
-            Ok(ids) => ids.into_iter().map(|id| id.to_string()).collect(),
-            Err(error) => return tracing::warn!(%error, "could not read the queue to drop files it no longer has"),
-        };
-        for entry in entries.flatten() {
-            if !queued.contains(&*entry.file_name().to_string_lossy()) {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-        }
     }
 
     /// Drops the files of the queued prompt `id`, once it's sent.

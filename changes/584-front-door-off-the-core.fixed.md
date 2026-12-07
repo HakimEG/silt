@@ -1,0 +1,1 @@
+- `silt` commands and switching to a machine in the desktop app no longer wait while the daemon records a large change or works through anything else long: what they ask first (`silt open`'s address, the page's theme, which build the daemon runs) is answered without a turn of its core (ADR 0169).

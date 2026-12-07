@@ -14,6 +14,7 @@ use tracing::warn;
 
 use crate::capture_lock::CaptureLock;
 use crate::core::{Core, CoreError, Event};
+use crate::front::FrontDoor;
 use crate::protocol::{Request, Response};
 
 const TAIL_INTERVAL: Duration = Duration::from_millis(300);
@@ -92,14 +93,17 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     // Taking requests before everything is loaded: they wait in the queue
     // for the load, and come before the rescans it queues (ADR 0034).
     let views = crate::core::Views::default();
-    let queues = Queues { events: events.clone(), views: views.sender.clone() };
+    // What a command or the app asks first is answered from here on,
+    // whatever the core is doing (ADR 0169).
+    let front = FrontDoor::new(data_dir, store.clone(), events.clone(), views.sender.clone(), true);
+    let queues = Queues { events: events.clone(), views: views.sender.clone(), front: Some(front.clone()) };
     let (answered, mut answered_rx) = mpsc::unbounded_channel();
     listen(socket, queues, answered)?;
     #[cfg(unix)]
     listen_for_agents(&crate::paths::agents_socket_in(data_dir), events.clone())?;
     // Without a turn, so hooks capturing meanwhile don't wait on a long
     // load; what they store is taken in at the first turn.
-    let mut core = match Core::load(store, actor, data_dir, events.clone()).await {
+    let mut core = match Core::load_behind(front, store, actor, data_dir, events.clone()).await {
         Ok(core) => core,
         Err(error) => {
             remove_sockets(socket, data_dir);
@@ -109,6 +113,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     // After the requests that came during the load: rows a crash left
     // unwritten, then a store from an older Silt compacted.
     core.views = views;
+    core.tell_front();
     core.queue_index_pending();
     core.start_lan_if_wanted().await;
     let _ = events.send(Event::Compact);
@@ -206,7 +211,9 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             Event::Personal(synced) => core.personal_synced(*synced).await,
             Event::NotesSettings { server, projects } => core.notes_settings_read(&server, projects),
             Event::Control(event) => core.control_event(event).await,
+            Event::RememberClone { cwd } => core.remember_clone(&cwd).await,
         }
+        core.tell_front();
         if let Err(error) = core.end_turn().await {
             warn!(%error, "could not note what the store holds");
         }
@@ -254,6 +261,7 @@ fn label(event: &Event) -> String {
         Event::Judged(_) => "Judged",
         Event::EscalationWaited { .. } => "EscalationWaited",
         Event::Control(_) => "Control",
+        Event::RememberClone { .. } => "RememberClone",
         Event::NotesSettings { .. } => "NotesSettings",
     };
     name.to_owned()
@@ -328,7 +336,7 @@ fn listen_for_agents(socket: &Path, events: mpsc::UnboundedSender<Event>) -> Res
             if stream.peer_cred().is_ok_and(|peer| peer.uid() == me) {
                 let (answered, _) = mpsc::unbounded_channel();
                 // A sandboxed run's requests get no place ahead of the rest.
-                let queues = Queues { events: events.clone(), views: events.clone() };
+                let queues = Queues { events: events.clone(), views: events.clone(), front: None };
                 tokio::spawn(serve_as(stream, queues, answered, Authority::Run));
             }
         }
@@ -374,11 +382,14 @@ async fn serve(stream: impl AsyncRead + AsyncWrite + Send + 'static, queues: Que
 }
 
 /// Where a connection's requests go: those that only read what a page shows
-/// ahead of the rest (ADR 0127).
+/// ahead of the rest (ADR 0127), and what a command asks first to no queue
+/// at all (ADR 0169).
 #[derive(Clone)]
 struct Queues {
     events: mpsc::UnboundedSender<Event>,
     views: mpsc::UnboundedSender<Event>,
+    /// None for a sandboxed run's connections, which may ask none of it.
+    front: Option<FrontDoor>,
 }
 
 async fn serve_as(
@@ -400,6 +411,15 @@ async fn serve_as(
                 Response::error("a sandboxed agent's run may only ask with its run's token")
             }
             Ok(request) => {
+                // What a command and the app ask before anything shows waits
+                // for no turn of the core, as a ping doesn't.
+                if let Some(front) = queues.front.as_ref().filter(|_| FrontDoor::answers(&request)) {
+                    let response = front.answer(request).await;
+                    if write_response(&mut write, &response).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let hook = matches!(request, Request::Hook { .. });
                 let (reply, response) = oneshot::channel();
                 let to = if request.is_view() { &queues.views } else { &queues.events };
@@ -454,4 +474,86 @@ pub(crate) fn load_actor(data_dir: &Path) -> io::Result<ActorId> {
     let actor = ActorId(uuid::Uuid::new_v4().as_u128());
     fs::write(&path, actor.to_string())?;
     Ok(actor)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::DuplexStream;
+
+    use super::*;
+
+    /// A connection to a daemon whose core takes nothing: what's queued for
+    /// it is held, never read.
+    struct Connection {
+        lines: tokio::io::Lines<BufReader<tokio::io::ReadHalf<DuplexStream>>>,
+        write: tokio::io::WriteHalf<DuplexStream>,
+        inbox: mpsc::UnboundedReceiver<Event>,
+        _views: mpsc::UnboundedReceiver<Event>,
+        _data: tempfile::TempDir,
+    }
+
+    async fn connect() -> Connection {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, inbox) = mpsc::unbounded_channel();
+        let (views, viewed) = mpsc::unbounded_channel();
+        let front = FrontDoor::new(data.path(), store, events.clone(), views.clone(), true);
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (answered, _) = mpsc::unbounded_channel();
+        tokio::spawn(serve(server, Queues { events, views, front: Some(front) }, answered));
+        let (read, write) = tokio::io::split(client);
+        Connection { lines: BufReader::new(read).lines(), write, inbox, _views: viewed, _data: data }
+    }
+
+    impl Connection {
+        async fn send(&mut self, request: &Request) {
+            let mut line = serde_json::to_vec(request).expect("encodes");
+            line.push(b'\n');
+            self.write.write_all(&line).await.expect("sends");
+        }
+
+        async fn answer(&mut self) -> Option<Response> {
+            let line = tokio::time::timeout(Duration::from_millis(500), self.lines.next_line()).await.ok()?;
+            Some(serde_json::from_str(&line.expect("reads").expect("a line")).expect("a response"))
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_command_asks_first_is_answered_while_the_core_takes_nothing() {
+        let mut connection = connect().await;
+        let first = [
+            Request::Ping,
+            Request::AgentHomes,
+            Request::DaemonBuild,
+            Request::RestartWhenIdle { exe: "/new/silt".into() },
+            Request::ThemeCss { light: None, dark: None, text: None },
+            Request::OpenWeb { cwd: None, once: false },
+        ];
+        for request in first {
+            connection.send(&request).await;
+            let answer = connection.answer().await;
+            assert!(matches!(answer, Some(Response::Ok { .. })), "{request:?} waited for the core: {answer:?}");
+        }
+        assert!(connection.inbox.try_recv().is_err(), "none of them reached the core's queue");
+
+        connection.send(&Request::Reload).await;
+        assert!(connection.answer().await.is_none(), "anything else waits for the core");
+        assert!(matches!(connection.inbox.try_recv(), Ok(Event::Request(Request::Reload, _))));
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_run_is_answered_none_of_it() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = Store::open(data.path()).await.expect("opens");
+        let (events, _inbox) = mpsc::unbounded_channel();
+        let front = FrontDoor::new(data.path(), store, events.clone(), events.clone(), true);
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (answered, _) = mpsc::unbounded_channel();
+        let queues = Queues { events: events.clone(), views: events, front: Some(front) };
+        tokio::spawn(serve_as(server, queues, answered, Authority::Run));
+        let (read, mut write) = tokio::io::split(client);
+        write.write_all(b"{\"request\":\"open_web\",\"cwd\":null,\"once\":false}\n").await.expect("sends");
+        let line = BufReader::new(read).lines().next_line().await.expect("reads").expect("a line");
+        assert!(matches!(serde_json::from_str(&line), Ok(Response::Error { .. })), "{line}");
+    }
 }

@@ -31,6 +31,7 @@ mod first_scan;
 pub mod folders;
 mod forks;
 mod frames;
+mod front;
 mod gallery;
 mod gateway;
 mod handoff;

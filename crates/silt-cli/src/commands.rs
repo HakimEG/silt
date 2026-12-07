@@ -32,9 +32,18 @@ pub(crate) fn fail(message: impl Into<String>) -> Exn<CliError> {
     Exn::new(CliError(message.into()))
 }
 
+/// How long a command waits for what it asks a running daemon before its
+/// own request. A daemon answers those without a turn of its core (ADR
+/// 0169); one that doesn't is an older build at work, and isn't waited for.
+const STARTUP_WAIT: Duration = Duration::from_secs(5);
+
 /// Sends a request to the running daemon and decodes its answer.
 pub(crate) fn call<T: DeserializeOwned>(request: &Request) -> Result<T, Exn<CliError>> {
-    let response = client::send(&paths::socket_path(), request, None)
+    call_within(request, None)
+}
+
+fn call_within<T: DeserializeOwned>(request: &Request, timeout: Option<Duration>) -> Result<T, Exn<CliError>> {
+    let response = client::send(&paths::socket_path(), request, timeout)
         .or_raise(|| CliError("could not get an answer from the Silt daemon; check `silt daemon status`".into()))?;
     match response {
         Response::Ok { data } => serde_json::from_value(data).or_raise(|| CliError("unexpected answer from the daemon".into())),
@@ -97,7 +106,7 @@ fn spawn_daemon() -> Result<(), Exn<CliError>> {
 /// is the environment of the command that started it. Says so when this
 /// command's agent homes differ, as its sessions would then go unseen.
 fn warn_of_other_agent_homes() {
-    let Ok(homes) = call::<Vec<(String, Option<String>)>>(&Request::AgentHomes) else {
+    let Ok(homes) = call_within::<Vec<(String, Option<String>)>>(&Request::AgentHomes, Some(STARTUP_WAIT)) else {
         return;
     };
     for (name, daemons) in homes {
@@ -118,7 +127,7 @@ fn warn_of_other_agent_homes() {
 /// when it's this program: running another build beside it never swaps it.
 /// Says whether it stopped it.
 fn stop_replaced_daemon() -> Result<bool, Exn<CliError>> {
-    let Ok(build) = call::<DaemonBuild>(&Request::DaemonBuild) else {
+    let Ok(build) = call_within::<DaemonBuild>(&Request::DaemonBuild, Some(STARTUP_WAIT)) else {
         return Ok(false);
     };
     if !build.replaced {
