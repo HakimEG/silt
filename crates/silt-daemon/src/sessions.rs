@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use silt_agents::{Agent, Capture, Found, Mark, Reader, complete_lines_ending};
 use silt_checkout::{ImportFile, import};
 use silt_git::{FileMode, Repo};
-use silt_log::{Author, ConvOp, Delta, Family, GitOp, Op, SessionFile, SessionRef, TurnMark};
+use silt_log::{Author, ConvOp, Delta, Family, Op, SessionFile, SessionRef, TurnMark};
 use silt_store::{CheckoutId, SearchRow, SessionFileOffset, SessionRead, SessionRecord, ThreadRecord};
 use silt_types::{ActorId, CloudSessionId, FamilyId, ThreadId};
 use tracing::warn;
@@ -912,9 +912,7 @@ impl Core {
         }
         // Once for all the thread's sessions, with their last marks read.
         for checkout in &checkouts {
-            if self.checkouts.contains_key(checkout) {
-                self.rescan_ended(*checkout).await?;
-            }
+            self.scan_ended_here(*checkout).await?;
         }
         for id in &ids {
             self.close_open_tool(id).await?;
@@ -964,7 +962,7 @@ impl Core {
                 continue;
             };
             if !self.awaits_tool_marks(checkout, Instant::now()) {
-                self.rescan_ended(checkout).await?;
+                self.scan_ended_here(checkout).await?;
             } else if self.resident {
                 let path = held.record.path.clone();
                 self.settle_changes(checkout, vec![path], Instant::now());
@@ -990,8 +988,8 @@ impl Core {
             checkouts.extend(self.session(id).map(|session| session.record.checkout_id));
         }
         for checkout in checkouts {
-            if self.checkouts.contains_key(&checkout) && !self.holds_for_marks(checkout) {
-                self.rescan_ended(checkout).await?;
+            if self.holds_checkout(checkout) && !self.holds_for_marks(checkout) {
+                self.scan_ended_here(checkout).await?;
             }
         }
         Ok(())
@@ -1367,8 +1365,8 @@ impl Core {
         // As a hook does when a tool or turn ends (ADR 0018): what changed
         // was made by it, however late a busy machine's watcher would tell.
         let (checkout, agent) = (session.record.checkout_id, session.record.agent.clone());
-        if matches!(mark, TurnMark::ToolFinished { .. } | TurnMark::Stopped) && self.checkouts.contains_key(&checkout) {
-            self.rescan_ended(checkout).await?;
+        if matches!(mark, TurnMark::ToolFinished { .. } | TurnMark::Stopped) {
+            self.scan_ended_here(checkout).await?;
         }
         match mark {
             TurnMark::PromptSubmitted => self.store.session_idle(&agent, session_id, false).await?,
@@ -1600,79 +1598,9 @@ impl Core {
         if self.families().get(&family).is_some_and(|loaded| loaded.has_turn_mark(&reference, &mark)) {
             return Ok(());
         }
-        self.note_git(session_id, &mark).await?;
+        self.tool_git(session_id, &mark).await?;
         let author = agent_author(&reference);
         self.append_conv(family, thread, author, ConvOp::Turn { session: reference, mark }).await?;
-        Ok(())
-    }
-
-    /// The files of `thread`, as it has them now, that the session's tool
-    /// call edited.
-    fn paths_edited_by(&self, family: FamilyId, thread: ThreadId, session: &SessionRef, tool_use_id: &str) -> Vec<String> {
-        let Some(family) = self.families().get(&family) else {
-            return Vec::new();
-        };
-        let by_tool = |author: &Author| matches!(author, Author::Agent { session: id, tool_use_id: Some(tool), .. } if *id == session.id && tool == tool_use_id);
-        let inodes: HashSet<silt_crdt::InodeId> = family
-            .log()
-            .iter()
-            .rev()
-            .filter(|delta| delta.thread == thread && by_tool(&delta.author))
-            .filter_map(crate::core::touched_inode)
-            .collect();
-        family
-            .thread_view(thread)
-            .paths()
-            .iter()
-            .filter(|(_, inode)| inodes.contains(inode))
-            .map(|(path, _)| path.clone())
-            .collect()
-    }
-
-    /// Keeps the git state a tool call starts at, and records when it ends
-    /// whether git rewrote the worktree meanwhile, so the edits credited to
-    /// it read as git's (ADR 0069). In the shared step, as a hook's process
-    /// may see the start and another the end (ADR 0018).
-    async fn note_git(&mut self, session_id: &str, mark: &TurnMark) -> Result<(), CoreError> {
-        let Some(session) = self.session(session_id) else {
-            return Ok(());
-        };
-        let (reference, family, thread, checkout) =
-            (session.reference(), session.family, session.record.thread, session.record.checkout_id);
-        let Some(repo) = self.checkouts.get(&checkout).map(|checkout| &checkout.repo) else {
-            return Ok(());
-        };
-        let ended = match mark {
-            TurnMark::ToolStarted { tool_use_id, .. } => {
-                let state = repo.git_state().to_string();
-                self.store.put_tool_git_state(&reference.agent, &reference.id, tool_use_id, &state).await?;
-                return Ok(());
-            }
-            TurnMark::ToolFinished { tool_use_id } => Some(tool_use_id.clone()),
-            TurnMark::Stopped => self.open_tool(session_id).map(str::to_owned),
-            TurnMark::PromptSubmitted => return Ok(()),
-        };
-        let started = match &ended {
-            Some(tool) => self.store.take_tool_git_state(&reference.agent, &reference.id, tool).await?,
-            None => None,
-        };
-        if matches!(mark, TurnMark::Stopped) {
-            self.store.forget_tool_git_states(&reference.agent, &reference.id).await?;
-        }
-        let (Some(tool_use_id), Some(started)) = (ended, started) else {
-            return Ok(());
-        };
-        let Ok(started) = started.parse::<silt_git::GitState>() else {
-            return Ok(());
-        };
-        let repo = &self.checkouts[&checkout].repo;
-        let rewritten = repo.rewritten_since(&started)
-            || (started.has_stash() && repo.applied_from_stash(&self.paths_edited_by(family, thread, &reference, &tool_use_id)));
-        if !rewritten {
-            return Ok(());
-        }
-        let head = self.families()[&family].thread_head(thread);
-        self.append_op(family, thread, head, Op::Git(GitOp::Rewrote { session: reference, tool_use_id })).await?;
         Ok(())
     }
 

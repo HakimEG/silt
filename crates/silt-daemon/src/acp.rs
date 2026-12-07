@@ -1439,8 +1439,7 @@ impl Core {
         let (checkout_id, cwd) = (run.checkout_id, run.checkout.clone());
         let ahead: Vec<PathBuf> = permission.locations.iter().map(|path| cwd.join(path)).collect();
         if !ahead.is_empty()
-            && self.checkouts.contains_key(&checkout_id)
-            && let Err(error) = self.capture_ahead(checkout_id, &ahead).await
+            && let Err(error) = self.read_ahead(checkout_id, &ahead).await
         {
             warn!(%error, "could not read the files a tool call asks to change");
         }

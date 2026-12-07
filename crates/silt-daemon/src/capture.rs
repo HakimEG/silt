@@ -151,36 +151,13 @@ impl Core {
             return Ok(HookReply { additional_context: Some(context) });
         }
         if let Some(mark) = mark {
-            if let Some(path) = edited_by(event, input)
-                && self.checkouts.contains_key(&checkout)
-            {
-                self.capture_ahead(checkout, &absolute(&cwd, vec![path])).await?;
+            if let Some(path) = edited_by(event, input) {
+                self.read_ahead(checkout, &absolute(&cwd, vec![path])).await?;
             }
-            if self.checkouts.contains_key(&checkout) {
-                // Other agents working in the same clone take in the same
-                // edits, each into its own thread (ADR 0089).
-                let rows: Vec<_> = std::iter::once(checkout).chain(self.sharing(checkout)).collect();
-                match scan_for(event, input) {
-                    Scan::Nothing => {}
-                    Scan::Paths(paths) => {
-                        let paths = absolute(&cwd, paths);
-                        self.deciding = Some(session_id.to_owned());
-                        let ingested = async {
-                            for row in rows {
-                                self.ingest_paths(row, paths.clone()).await?;
-                            }
-                            Ok::<_, CoreError>(())
-                        }
-                        .await;
-                        self.deciding = None;
-                        ingested?;
-                    }
-                    Scan::Checkout => {
-                        for row in rows {
-                            self.rescan_ended(row).await?;
-                        }
-                    }
-                }
+            match scan_for(event, input) {
+                Scan::Nothing => {}
+                Scan::Paths(paths) => self.scan_named(checkout, absolute(&cwd, paths), session_id).await?,
+                Scan::Checkout => self.scan_ended(checkout).await?,
             }
             self.record_turn(session_id, mark).await?;
         }
