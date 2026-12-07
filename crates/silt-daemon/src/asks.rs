@@ -228,6 +228,17 @@ fn answer_when_done(view: watch::Receiver<AskView>, waiting: Arc<AtomicUsize>, r
     });
 }
 
+/// What taking an ask's changes comes to.
+enum Taking {
+    /// Nothing to take, and why.
+    Nothing(String),
+    From {
+        id: String,
+        into: ThreadId,
+        from: ThreadId,
+    },
+}
+
 /// An ask as the agent's side began it: answered already, as a follow-up
 /// is, or with its thread forked and its checkout still to make.
 pub(crate) enum Begun {
@@ -599,23 +610,81 @@ impl Core {
 
     /// Takes an ask's own checkout's changes into its caller, as a pull.
     pub(crate) async fn ask_take(&mut self, caller: Option<ThreadId>, id: &str) -> Result<String, CoreError> {
+        match self.ask_taking(caller, id)? {
+            Taking::Nothing(said) => Ok(said),
+            Taking::From { id, into, from } => {
+                let files = self.take_changes(into, from).await?;
+                Ok(self.ask_taken(&id, &files))
+            }
+        }
+    }
+
+    /// The agent's side's first part of taking an ask's changes: whether
+    /// there are any to take, and from which thread into which.
+    fn ask_taking(&self, caller: Option<ThreadId>, id: &str) -> Result<Taking, CoreError> {
         let ask = self.asks.of(caller, id)?.clone();
         if ask.checkout == AskCheckout::Here {
-            return Ok(format!("Ask {} worked in your working tree: its changes are there already.", ask.id));
+            return Ok(Taking::Nothing(format!("Ask {} worked in your working tree: its changes are there already.", ask.id)));
         }
         if ask.state == AskState::Running {
             return Err(CoreError::Invalid(format!("ask {} is still running; take its changes once it reports", ask.id)));
         }
-        let (into, from) = (self.find_thread(&ask.caller)?, self.find_thread(&ask.asked)?);
-        let files = self.take_changes(into, from).await?;
-        self.asks.changed(&ask.id, |ask| ask.taken = true);
+        Ok(Taking::From { into: self.find_thread(&ask.caller)?, from: self.find_thread(&ask.asked)?, id: ask.id })
+    }
+
+    /// Its second part, once the files' side wrote them into the caller's
+    /// checkout: the ask is taken.
+    fn ask_taken(&mut self, id: &str, files: &[String]) -> String {
+        self.asks.changed(id, |ask| ask.taken = true);
         self.asks.save(&self.data_dir);
         self.announce(BusEvent::Asks);
-        Ok(if files.is_empty() {
-            format!("Ask {} changed no files; there was nothing to take.", ask.id)
+        if files.is_empty() {
+            format!("Ask {id} changed no files; there was nothing to take.")
         } else {
-            format!("Took ask {}'s changes into your thread: {}.", ask.id, files.join(", "))
-        })
+            format!("Took ask {id}'s changes into your thread: {}.", files.join(", "))
+        }
+    }
+
+    /// [`Self::ask_take`] in a daemon with two sides: a task carries it to
+    /// the files' side and back, and this side goes on (ADR 0169).
+    fn ask_take_carried(
+        &mut self,
+        caller: Option<ThreadId>,
+        id: &str,
+        files: crate::sides::Reach,
+        reply: oneshot::Sender<Response>,
+    ) {
+        let (id, into, from) = match self.ask_taking(caller, id) {
+            Ok(Taking::From { id, into, from }) => (id, into, from),
+            Ok(Taking::Nothing(said)) => {
+                let _ = reply.send(Response::ok(said));
+                return;
+            }
+            Err(error) => {
+                let _ = reply.send(to_response::<()>(Err(error)));
+                return;
+            }
+        };
+        let agents = crate::sides::Reach::new(self.events.clone());
+        tokio::spawn(async move {
+            let taken = files
+                .call(move |core| {
+                    Box::pin(async move {
+                        core.files_recorded(from).await;
+                        core.take_changes(into, from).await
+                    })
+                })
+                .await;
+            agents.send(move |core| {
+                Box::pin(async move {
+                    let said = match taken {
+                        Ok(Ok(files)) => Ok(core.ask_taken(&id, &files)),
+                        Ok(Err(error)) | Err(error) => Err(error),
+                    };
+                    let _ = reply.send(to_response(said));
+                })
+            });
+        });
     }
 
     /// An asked agent's turn ended: its last message is its report.
@@ -720,7 +789,10 @@ impl Core {
             (Some(caller), Request::Ask { ask, .. }) => return self.ask(caller, ask, reply).await,
             (Some(caller), Request::AskWait { ask, .. }) => return self.wait_on_ask(Some(caller), &ask, reply),
             (caller, Request::AskStop { ask, .. }) => to_response(self.ask_stop(caller, &ask).await),
-            (caller, Request::AskTake { ask, .. }) => to_response(self.ask_take(caller, &ask).await),
+            (caller, Request::AskTake { ask, .. }) => match (self.side, self.other.clone()) {
+                (Some(crate::log_hub::Side::Agent), Some(files)) => return self.ask_take_carried(caller, &ask, files, reply),
+                _ => to_response(self.ask_take(caller, &ask).await),
+            },
             _ => Response::error("only an agent asks, for its own thread"),
         };
         let _ = reply.send(answer);
