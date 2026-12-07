@@ -997,7 +997,14 @@ fn an_acp_agent_editing_a_file_not_yet_read_has_it_read_first() {
             common::eventually(|| api.call("GET", &format!("/api/threads/{thread}/files/history?path=a/02999.txt"), None).0);
         assert!(read, "{agent}: the first scan ends");
 
-        let history = api.ok("GET", &format!("/api/threads/{thread}/files/history?path=src/main.rs"), None);
+        // The agent's edit is recorded after its tool ended, which may be
+        // after the first scan has (ADR 0169).
+        let file_history = || api.ok("GET", &format!("/api/threads/{thread}/files/history?path=src/main.rs"), None);
+        let edited = |history: &serde_json::Value| {
+            history.as_array().is_some_and(|touches| touches.iter().any(|touch| touch["by_agent"] == true))
+        };
+        assert!(common::eventually(|| edited(&file_history())), "{agent}: the agent's edit is recorded: {}", file_history());
+        let history = file_history();
         let touches = history.as_array().expect("touches");
         let (agents, others): (Vec<_>, Vec<_>) = touches.iter().partition(|touch| touch["by_agent"] == true);
         // HEAD's, imported, then what the person changed since, read once.

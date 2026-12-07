@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use silt_log::{Author, SessionRef};
 use silt_store::CheckoutId;
@@ -27,13 +28,24 @@ pub(crate) enum Work {
     Scan { author: Author },
     /// Compare these paths: what changed in them was made by `author`.
     Named { paths: Vec<PathBuf>, author: Author },
-    /// A tool is about to edit these files: they're read first.
-    Ahead { paths: Vec<PathBuf> },
+    /// A tool is about to edit these files: they're read first. With two
+    /// sides, they were kept under `kept` as they were when asked, and are
+    /// read from there, as the edit may be made by the time this is done.
+    Ahead { paths: Vec<PathBuf>, kept: Option<KeptAhead> },
     /// A tool of `session` ended: whether git rewrote the worktree during
     /// it, now that what it changed is recorded.
     ToolGit(ToolEnded),
     /// Everything asked before this is done: tell whoever waits on it.
     Reached(Waited),
+}
+
+/// Files kept as they were ahead of an edit: copies under `root`, at the
+/// paths they have in their checkout, each with the stat its own file had
+/// then, which is what a new thread's listing is compared with.
+#[derive(Debug)]
+pub(crate) struct KeptAhead {
+    pub(crate) root: PathBuf,
+    pub(crate) stats: HashMap<String, silt_os::FileStat>,
 }
 
 /// A tool call's end, as `Core::tool_git` reads it when the mark is made.
@@ -51,35 +63,64 @@ pub(crate) struct ToolEnded {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Waited(pub(crate) u64);
 
+/// The queues, shared by a daemon's two sides (ADR 0169): the agent's
+/// side adds to them as it asks, and the files' side sees all that's asked
+/// of a checkout when it gets to any of it, a file kept ahead of an edit
+/// asked for since included.
+#[derive(Clone, Default)]
+pub(crate) struct FilesQueues(Arc<Mutex<Queues>>);
+
 #[derive(Default)]
-pub(crate) struct FilesQueues {
+struct Queues {
     work: HashMap<CheckoutId, VecDeque<Work>>,
     next: u64,
 }
 
 impl FilesQueues {
-    pub(crate) fn push(&mut self, checkout: CheckoutId, work: Work) {
-        self.work.entry(checkout).or_default().push_back(work);
+    fn queues(&self) -> std::sync::MutexGuard<'_, Queues> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn push(&self, checkout: CheckoutId, work: Work) {
+        self.queues().work.entry(checkout).or_default().push_back(work);
     }
 
     /// A new thing to wait for a checkout's queue to reach.
-    pub(crate) fn waited(&mut self) -> Waited {
-        self.next += 1;
-        Waited(self.next)
+    pub(crate) fn waited(&self) -> Waited {
+        let mut queues = self.queues();
+        queues.next += 1;
+        Waited(queues.next)
     }
 
     /// Whether anything is still asked of `checkout`.
     pub(crate) fn pending(&self, checkout: CheckoutId) -> bool {
-        self.work.get(&checkout).is_some_and(|queue| !queue.is_empty())
+        self.queues().work.get(&checkout).is_some_and(|queue| !queue.is_empty())
+    }
+
+    /// The files of `checkout` kept as they were ahead of an edit that is
+    /// still queued, each with where its copy is and the stat it had: the
+    /// earliest kept of each. Whatever reads one of them before that
+    /// reads the copy, as the edit may be on disk already.
+    pub(crate) fn kept_ahead(&self, checkout: CheckoutId) -> HashMap<String, (PathBuf, silt_os::FileStat)> {
+        let mut kept = HashMap::new();
+        for work in self.queues().work.get(&checkout).into_iter().flatten() {
+            if let Work::Ahead { kept: Some(ahead), .. } = work {
+                for (path, stat) in &ahead.stats {
+                    kept.entry(path.clone()).or_insert_with(|| (ahead.root.clone(), *stat));
+                }
+            }
+        }
+        kept
     }
 
     /// The next work of a checkout `ready` says can take it.
-    fn next(&mut self, ready: impl Fn(CheckoutId) -> bool) -> Option<(CheckoutId, Work)> {
-        let checkout = *self.work.iter().find(|(checkout, queue)| !queue.is_empty() && ready(**checkout))?.0;
-        let queue = self.work.get_mut(&checkout)?;
+    fn next(&self, ready: impl Fn(CheckoutId) -> bool) -> Option<(CheckoutId, Work)> {
+        let mut queues = self.queues();
+        let checkout = *queues.work.iter().find(|(checkout, queue)| !queue.is_empty() && ready(**checkout))?.0;
+        let queue = queues.work.get_mut(&checkout)?;
         let work = queue.pop_front()?;
         if queue.is_empty() {
-            self.work.remove(&checkout);
+            queues.work.remove(&checkout);
         }
         Some((checkout, work))
     }
@@ -90,11 +131,12 @@ impl Core {
     /// daemon, which gets to it after the event that asked: on its files'
     /// side, when it has two.
     pub(crate) async fn ask_files(&mut self, checkout: CheckoutId, work: Work) -> Result<(), CoreError> {
+        self.files.push(checkout, work);
         if self.side == Some(Side::Agent) {
-            self.to_files(move |files| Box::pin(async move { files.files.push(checkout, work) })).await;
+            // Its turn works through the queues.
+            self.to_files(|_| Box::pin(async {})).await;
             return Ok(());
         }
-        self.files.push(checkout, work);
         if self.defers_files { Ok(()) } else { Box::pin(self.work_through_files()).await }
     }
 
@@ -103,6 +145,9 @@ impl Core {
     /// queue until that's done (#579). Returns the first failure; the work
     /// after it is still done.
     pub(crate) async fn work_through_files(&mut self) -> Result<(), CoreError> {
+        if !self.is_files() {
+            return Ok(());
+        }
         let mut failed = None;
         loop {
             let recording = &self.large_changes;
@@ -147,7 +192,14 @@ impl Core {
                 self.recording_as = before;
                 scanned
             }
-            Work::Ahead { paths } => self.capture_ahead(checkout, &paths).await,
+            Work::Ahead { paths, kept } => {
+                self.ahead_now = kept;
+                let read = self.capture_ahead(checkout, &paths).await;
+                if let Some(kept) = self.ahead_now.take() {
+                    let _ = std::fs::remove_dir_all(kept.root);
+                }
+                read
+            }
             Work::ToolGit(ended) => self.tool_ended_git(checkout, ended).await,
             // Whoever waits is on the agent's side.
             Work::Reached(waited) => {

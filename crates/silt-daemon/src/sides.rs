@@ -31,6 +31,10 @@ pub(crate) struct Role {
     pub(crate) log: LogHub,
     /// What the agent's side tells of its sessions.
     pub(crate) told: crate::activity::Told,
+    /// What the files' side says it still has to record.
+    pub(crate) behind: crate::activity::Behind,
+    /// What's asked of each checkout.
+    pub(crate) files: crate::files_queue::FilesQueues,
 }
 
 /// Work for a side to do in a turn of its own.

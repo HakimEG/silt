@@ -3,7 +3,7 @@
 //! The files' side credits what a watcher finds from it, as the one core
 //! did from its own sessions, without asking the agent's side anything.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Instant;
 
@@ -103,7 +103,49 @@ impl Told {
     }
 }
 
+/// What the files' side still has to record of one checkout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Left {
+    /// Files found changed and not read yet: a new thread's first scan, or
+    /// a large change recorded a chunk at a time.
+    pub(crate) files: usize,
+    /// Whether those are of the thread's first scan, whose files' content
+    /// as found is where the thread starts.
+    pub(crate) first_scan: bool,
+}
+
+/// How far behind the files' side is, as it last said: shared with the
+/// agent's side, which reads it without asking (ADR 0169).
+#[derive(Clone, Default)]
+pub(crate) struct Behind(Arc<RwLock<Arc<HashMap<CheckoutId, Left>>>>);
+
+impl Behind {
+    pub(crate) fn of(&self, checkout: CheckoutId) -> Left {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).get(&checkout).copied().unwrap_or_default()
+    }
+
+    fn say(&self, left: HashMap<CheckoutId, Left>) {
+        let mut said = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if **said != left {
+            *said = Arc::new(left);
+        }
+    }
+}
+
 impl Core {
+    /// Says how much the files' side still has to record, at the end of
+    /// each of its turns.
+    pub(crate) fn tell_agents(&self) {
+        let mut left: HashMap<CheckoutId, Left> = HashMap::new();
+        for (checkout, queued) in &self.first_captures {
+            left.insert(*checkout, Left { files: queued.len(), first_scan: true });
+        }
+        for (checkout, files) in self.large_changes_left() {
+            left.entry(checkout).or_default().files += files;
+        }
+        self.behind.say(left);
+    }
+
     /// Tells the files' side how the sessions stand, at the end of each of
     /// the agent's side's turns.
     pub(crate) fn tell_files(&self) {

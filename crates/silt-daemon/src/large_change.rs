@@ -46,6 +46,12 @@ impl LargeChange {
 }
 
 impl Core {
+    /// How many files of each checkout's queued changes are still to
+    /// record.
+    pub(crate) fn large_changes_left(&self) -> impl Iterator<Item = (CheckoutId, usize)> + '_ {
+        self.large_changes.iter().map(|(checkout, change)| (*checkout, change.pending.len()))
+    }
+
     /// Whether `changes` wait to be recorded a chunk at a time: they're
     /// many, or the checkout's earlier changes still are. Only a daemon
     /// has later turns to record them in.

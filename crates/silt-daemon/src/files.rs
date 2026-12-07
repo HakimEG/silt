@@ -12,7 +12,10 @@ use silt_store::CheckoutId;
 use silt_types::{FamilyId, ThreadId};
 
 use crate::core::{Core, CoreError};
-use crate::files_queue::{ToolEnded, Work};
+use std::collections::HashMap;
+
+use crate::files_queue::{KeptAhead, ToolEnded, Work};
+use crate::log_hub::Side;
 
 impl Core {
     /// Whether this process holds `checkout`, to ask anything of it.
@@ -62,11 +65,29 @@ impl Core {
     /// A tool is about to edit `paths`: they're read first, so what they
     /// held before the edit is recorded as it was. Whether anything was
     /// asked of the checkout for it.
+    ///
+    /// The agent's side of a daemon doesn't wait for the files' side to
+    /// read them: while a first scan is still reading the checkout, it
+    /// keeps a copy of each as it is now, on a blocking thread, for the
+    /// files' side to record from whenever it gets to it (ADR 0169).
     pub(crate) async fn read_ahead(&mut self, checkout: CheckoutId, paths: &[PathBuf]) -> Result<bool, CoreError> {
         if !self.holds_checkout(checkout) || paths.is_empty() {
             return Ok(false);
         }
-        self.ask_files(checkout, Work::Ahead { paths: paths.to_vec() }).await?;
+        if self.side != Some(Side::Agent) {
+            self.ask_files(checkout, Work::Ahead { paths: paths.to_vec(), kept: None }).await?;
+            return Ok(true);
+        }
+        // Only a first scan has files it hasn't read whose content matters.
+        if !self.rows_sharing(checkout).into_iter().any(|row| self.behind.of(row).first_scan) {
+            return Ok(false);
+        }
+        let root = self.checkout(checkout)?.record.path.clone();
+        let kept = self.data_dir.join("ahead").join(uuid::Uuid::new_v4().simple().to_string());
+        let (from, to, asked) = (root, kept.clone(), paths.to_vec());
+        let stats = tokio::task::spawn_blocking(move || keep_as_they_are(&from, &to, &asked)).await?;
+        let kept = (!stats.is_empty()).then_some(KeptAhead { root: kept, stats });
+        self.ask_files(checkout, Work::Ahead { paths: paths.to_vec(), kept }).await?;
         Ok(true)
     }
 
@@ -154,6 +175,38 @@ impl Core {
             .map(|(path, _)| path.clone())
             .collect()
     }
+}
+
+/// Copies the files among `paths` under `root`, as they are now, to the
+/// same places under `kept`, with their modification times, and returns
+/// the stat each had. Files too long to be text are left out, as they're
+/// recorded by their bytes whenever; so is one that changed while it was
+/// copied.
+fn keep_as_they_are(root: &std::path::Path, kept: &std::path::Path, paths: &[PathBuf]) -> HashMap<String, silt_os::FileStat> {
+    let mut stats = HashMap::new();
+    for path in paths {
+        let Some(relative) = crate::first_scan::checkout_relative(root, path) else {
+            continue;
+        };
+        let (from, to) = (root.join(&relative), kept.join(&relative));
+        let Ok(found) = std::fs::metadata(&from) else {
+            continue;
+        };
+        if !found.is_file() || found.len() > silt_checkout::TEXT_LIMIT as u64 {
+            continue;
+        }
+        let copied =
+            to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(&from, &to)).and_then(|_| {
+                let copy = std::fs::File::options().write(true).open(&to)?;
+                copy.set_modified(found.modified()?)
+            });
+        let stat = silt_os::FileStat::of(&found);
+        let unchanged = std::fs::metadata(&from).is_ok_and(|after| silt_os::FileStat::of(&after) == stat);
+        if copied.is_ok() && unchanged {
+            stats.insert(relative, stat);
+        }
+    }
+    stats
 }
 
 #[cfg(test)]

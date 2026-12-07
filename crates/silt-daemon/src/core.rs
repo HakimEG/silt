@@ -373,6 +373,14 @@ pub struct Core {
     pub(crate) other: Option<crate::sides::Reach>,
     /// How the agent's side's sessions stand, as it last told (ADR 0169).
     pub(crate) told: crate::activity::Told,
+    /// What the files' side still has to record, as it last said.
+    pub(crate) behind: crate::activity::Behind,
+    /// Where files read ahead of an edit were kept as they were, while
+    /// they're recorded from there.
+    pub(crate) ahead_now: Option<crate::files_queue::KeptAhead>,
+    /// The files being read whose copies are read in their place, with
+    /// the stat each had when it was kept.
+    pub(crate) kept_ahead: HashMap<String, (PathBuf, silt_os::FileStat)>,
     /// The store's count of thread and checkout rows written, as last
     /// read here: the daemon's other side writes them too.
     pub(crate) records_seen: u64,
@@ -868,9 +876,12 @@ impl Core {
         front: Option<crate::front::FrontDoor>,
         role: Option<crate::sides::Role>,
     ) -> Result<Self, CoreError> {
-        let (side, other, log, told) = match role {
-            Some(role) => (Some(role.side), Some(role.other), role.log, role.told),
-            None => (None, None, crate::log_hub::LogHub::new(store.clone()), crate::activity::Told::default()),
+        let (side, other, log, told, behind, files) = match role {
+            Some(role) => (Some(role.side), Some(role.other), role.log, role.told, role.behind, role.files),
+            None => {
+                let log = crate::log_hub::LogHub::new(store.clone());
+                (None, None, log, Default::default(), Default::default(), Default::default())
+            }
         };
         // Only the daemon is given one, to answer from before it has loaded.
         let resident = front.is_some();
@@ -945,11 +956,14 @@ impl Core {
             side,
             other,
             told,
+            behind,
+            ahead_now: None,
+            kept_ahead: HashMap::new(),
             records_seen: 0,
             unapplied: HashMap::new(),
             watchers: front.watchers(),
             front,
-            files: crate::files_queue::FilesQueues::default(),
+            files,
             defers_files: false,
             parked: HashMap::new(),
             recoveries: Vec::new(),
@@ -2794,6 +2808,21 @@ impl Core {
     /// meanwhile and need another pass. One file that can't be recorded
     /// doesn't keep the rest from being recorded.
     pub(crate) async fn ingest_files(&mut self, checkout_id: CheckoutId, paths: Vec<String>) -> Vec<String> {
+        // A file kept as it was ahead of an edit is read from its copy by
+        // whatever reads it first: the edit may be on disk already when a
+        // scan asked for before it is done (ADR 0169).
+        self.kept_ahead = self.files.kept_ahead(checkout_id);
+        if let Some(now) = &self.ahead_now {
+            for (path, stat) in &now.stats {
+                self.kept_ahead.insert(path.clone(), (now.root.clone(), *stat));
+            }
+        }
+        let unfinished = self.ingest_files_kept(checkout_id, paths).await;
+        self.kept_ahead.clear();
+        unfinished
+    }
+
+    async fn ingest_files_kept(&mut self, checkout_id: CheckoutId, paths: Vec<String>) -> Vec<String> {
         let mut paths = paths;
         // Taken in once written, so the write isn't taken for an edit, and
         // once recorded, so its recording reads it alone.
@@ -2821,7 +2850,9 @@ impl Core {
                 _ => None,
             };
             let unread = matches!(recorded, Some(silt_log::FileView::Unrecorded { .. }));
-            let (root, blobs, entry) = (root.clone(), blobs.clone(), entries.get(&path).cloned());
+            // A file read ahead of an edit is recorded as it was kept then.
+            let root = self.kept_ahead.get(&path).map_or(&root, |(kept, _)| kept).clone();
+            let (blobs, entry) = (blobs.clone(), entries.get(&path).cloned());
             move || {
                 let looking = Looking { modes_count, git, unread, limit };
                 let scan = look(&root, &path, entry.as_ref(), looking, &blobs, &disk::Progress::default());
@@ -2922,6 +2953,11 @@ impl Core {
                 Some(self.unrecorded_file(checkout_id, path, entry.as_ref(), size, mtime_ns, executable)?)
             }
         };
+        // A file kept ahead of an edit was its own file then, not the copy
+        // just read.
+        if let Some((_, kept)) = self.kept_ahead.get(path) {
+            stat = Some(*kept);
+        }
         let race = self.race(checkout_id, path, stat);
         let author = match race {
             Race::AsListed => Author::Import,

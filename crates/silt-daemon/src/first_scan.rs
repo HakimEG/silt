@@ -228,6 +228,12 @@ impl Core {
     /// the watcher's first look asks for, only stats them. Those changed
     /// since are read now, and no longer wait.
     pub(crate) fn leave_to_first_capture(&mut self, checkout_id: CheckoutId, worklist: &mut Vec<String>) {
+        // A file kept as it was ahead of an edit still to be read is as it
+        // was kept, whatever the edit has made of it since (ADR 0169).
+        let mut kept = self.files.kept_ahead(checkout_id);
+        if let Some(now) = &self.ahead_now {
+            kept.extend(now.stats.iter().map(|(path, stat)| (path.clone(), (now.root.clone(), *stat))));
+        }
         let (Some(queue), Some(listed), Some(checkout)) =
             (self.first_captures.get_mut(&checkout_id), self.as_listed.get(&checkout_id), self.checkouts.get(&checkout_id))
         else {
@@ -235,8 +241,13 @@ impl Core {
         };
         let root = &checkout.record.path;
         let as_listed = |path: &str| {
-            let found = std::fs::symlink_metadata(root.join(path)).ok().filter(std::fs::Metadata::is_file);
-            listed.get(path).is_some_and(|listed| *listed == found.as_ref().map(FileStat::of))
+            let found = match kept.get(path) {
+                Some((_, kept)) => Some(*kept),
+                None => {
+                    std::fs::symlink_metadata(root.join(path)).ok().filter(std::fs::Metadata::is_file).as_ref().map(FileStat::of)
+                }
+            };
+            listed.get(path).is_some_and(|listed| *listed == found)
         };
         let waiting: HashSet<&str> = queue.iter().map(String::as_str).collect();
         let mut reading = HashSet::new();
@@ -301,7 +312,7 @@ impl Core {
 /// `path` as a checkout path under `root`, `/`-separated. An agent may name
 /// it otherwise than the checkout's record does, as Windows' `\\?\` form or
 /// through a link, so its canonical form is tried too.
-fn checkout_relative(root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn checkout_relative(root: &Path, path: &Path) -> Option<String> {
     let of = |root: &Path, path: &Path| {
         let relative = path.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
         (!relative.is_empty()).then_some(relative)
