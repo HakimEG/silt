@@ -66,4 +66,4 @@ ElevenLabs' Scribe has a realtime WebSocket API: 16 kHz PCM in, partial and comm
 - **It needs a network,** and fails with a note under the box when there's none. The daemon reaches `api.elevenlabs.io` only to mint tokens, and the browser only to dictate. The network guide lists both.
 - **It costs money** per hour of audio, silence included, billed by ElevenLabs. Silt shows no usage.
 - `silt_proto::view` and `PROTOCOL` are unchanged. The hosted app and phones still don't dictate; #195 can build on the token route.
-- **Testing:** a fake Scribe in `silt-fake-agent` and `SILT_ELEVENLABS_URL` let the end-to-end tests run takes without a network or a key.
+- **Testing:** `SILT_ELEVENLABS_URL` points the daemon at a stand-in for ElevenLabs' token endpoint, and the end-to-end tests route Scribe's WebSocket in the browser, so takes run without a network or an account. `SILT_ELEVENLABS_KEY` gives the machine's key where there's no keyring, as on CI and headless machines.
