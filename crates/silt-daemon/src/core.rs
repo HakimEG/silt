@@ -76,6 +76,11 @@ pub enum Event {
     FirstCapture {
         checkout: CheckoutId,
     },
+    /// Time to record the next chunk of a change too large for one turn
+    /// (#579).
+    LargeChange {
+        checkout: CheckoutId,
+    },
     /// A push's answer, from sync epoch `epoch`.
     Pushed {
         family: FamilyId,
@@ -251,6 +256,9 @@ pub struct Core {
     /// When the watcher noticed the changes being taken in, for crediting
     /// them to the tool that was running then.
     pub(crate) change_noticed: Option<Instant>,
+    /// Who made the changes being taken in, as known when they were queued
+    /// to record later: who's at work by then may be someone else.
+    pub(crate) recording_as: Option<silt_log::Author>,
     /// The session whose hook named the files being taken in, which made
     /// those edits whoever else has a tool open (ADR 0089).
     pub(crate) deciding: Option<String>,
@@ -450,6 +458,8 @@ pub struct Core {
     /// race rule: read as listed, it's the thread's base; changed since,
     /// it's an edit.
     pub(crate) as_listed: HashMap<CheckoutId, HashMap<String, Option<silt_os::FileStat>>>,
+    /// Changes still to record a chunk at a time (#579).
+    pub(crate) large_changes: HashMap<CheckoutId, crate::large_change::LargeChange>,
     /// What each checkout's current scan took in (#221).
     pub(crate) large_scans: HashMap<CheckoutId, crate::large_scan::Tally>,
     /// The directories each project is meant to record, which never warn,
@@ -465,7 +475,7 @@ const INDEX_BATCH: i64 = 5000;
 type Prelisting = std::thread::JoinHandle<Result<Vec<ListedFile>, silt_git::GitError>>;
 
 /// How long a vanished file waits for the file it was renamed to.
-const RENAME_WAIT: Duration = Duration::from_millis(1000);
+pub(crate) const RENAME_WAIT: Duration = Duration::from_millis(1000);
 
 /// How old a file's modification time must be for its stat to be trusted:
 /// a write within it may leave the size and time as they were.
@@ -811,6 +821,7 @@ impl Core {
             #[cfg(unix)]
             relays: crate::devices::Relays::default(),
             change_noticed: None,
+            recording_as: None,
             deciding: None,
             marks_awaited: HashMap::new(),
             importing: false,
@@ -900,6 +911,7 @@ impl Core {
             listed_unchanged: None,
             first_captures: HashMap::new(),
             as_listed: HashMap::new(),
+            large_changes: HashMap::new(),
             large_scans: HashMap::new(),
             large_scan_dismissed: None,
             large_scan_limits: crate::large_scan::Limits::from_env(),
@@ -1948,22 +1960,41 @@ impl Core {
     /// rescan that follows registering a new thread's watches would read
     /// every file again.
     pub(crate) async fn ingest_changes(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
-        let mut planned = self.plan_ingest(checkout_id, paths.clone()).await?;
-        if !planned.unsettled.is_empty() && !self.settling.remove(&checkout_id) {
-            let before = planned.worklist.len();
-            planned.worklist.retain(|path| !planned.unsettled.contains(path));
-            if planned.worklist.len() < before {
-                self.settling.insert(checkout_id);
-                let events = self.events.clone();
-                let wait = Duration::from_millis(SETTLE_MS.unsigned_abs()) + RENAME_WAIT / 2;
-                tokio::spawn(async move {
-                    tokio::time::sleep(wait).await;
-                    let _ = events.send(Event::Changed { checkout: checkout_id, paths, noticed: Instant::now(), settled: false });
-                });
-            }
+        let mut changes = self.list_changes(checkout_id, paths.clone()).await?;
+        if self.queues(checkout_id, &changes) {
+            self.leave_unsettled(checkout_id, paths, &mut changes.worklist, &changes.unsettled);
+            self.leave_to_first_capture(checkout_id, &mut changes.worklist);
+            return self.queue_change(checkout_id, changes);
         }
+        let mut planned = self.plan_listed(checkout_id, changes).await?;
+        self.leave_unsettled(checkout_id, paths, &mut planned.worklist, &planned.unsettled);
         self.leave_to_first_capture(checkout_id, &mut planned.worklist);
         self.ingest_planned(checkout_id, planned).await
+    }
+
+    /// Leaves out of `worklist` the files `unsettled` holds, for one look
+    /// at all of `paths` once they've settled.
+    fn leave_unsettled(
+        &mut self,
+        checkout_id: CheckoutId,
+        paths: Vec<PathBuf>,
+        worklist: &mut Vec<String>,
+        unsettled: &HashSet<String>,
+    ) {
+        if unsettled.is_empty() || self.settling.remove(&checkout_id) {
+            return;
+        }
+        let before = worklist.len();
+        worklist.retain(|path| !unsettled.contains(path));
+        if worklist.len() < before {
+            self.settling.insert(checkout_id);
+            let events = self.events.clone();
+            let wait = Duration::from_millis(SETTLE_MS.unsigned_abs()) + RENAME_WAIT / 2;
+            tokio::spawn(async move {
+                tokio::time::sleep(wait).await;
+                let _ = events.send(Event::Changed { checkout: checkout_id, paths, noticed: Instant::now(), settled: false });
+            });
+        }
     }
 
     pub async fn tick(&mut self) {
@@ -2182,15 +2213,51 @@ impl Core {
     }
 
     /// Records changes under `paths` (absolute; directories are scanned).
+    /// A change still queued is recorded first, as callers rely on all
+    /// that's on disk being recorded once this returns.
     pub(crate) async fn ingest_paths(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
+        self.finish_large_change(checkout_id).await;
         let mut planned = self.plan_ingest(checkout_id, paths).await?;
         self.leave_to_first_capture(checkout_id, &mut planned.worklist);
         self.ingest_planned(checkout_id, planned).await
     }
 
+    /// [`Self::rescan`] after a tool or a turn ended, which nothing waits
+    /// on: a change too large to record in one turn of the core is queued
+    /// (#579), as who made it is known now.
+    pub(crate) async fn rescan_ended(&mut self, checkout: CheckoutId) -> Result<(), CoreError> {
+        let root = self.checkout(checkout)?.record.path.clone();
+        let mut changes = self.list_changes(checkout, vec![root]).await?;
+        if self.queues(checkout, &changes) {
+            self.leave_to_first_capture(checkout, &mut changes.worklist);
+            return self.queue_change(checkout, changes);
+        }
+        let mut planned = self.plan_listed(checkout, changes).await?;
+        self.leave_to_first_capture(checkout, &mut planned.worklist);
+        self.ingest_planned(checkout, planned).await?;
+        self.note_git_since(checkout).await
+    }
+
     /// What [`Self::ingest_paths`] must read under `paths`, found without
     /// reading any file but those moved.
     pub(crate) async fn plan_ingest(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<Planned, CoreError> {
+        let changes = self.list_changes(checkout_id, paths).await?;
+        self.plan_listed(checkout_id, changes).await
+    }
+
+    /// [`Self::plan_ingest`] of what [`Self::list_changes`] found: moves
+    /// recorded, and the rest tallied for the large scan warning.
+    pub(crate) async fn plan_listed(&mut self, checkout_id: CheckoutId, changes: Changes) -> Result<Planned, CoreError> {
+        let Changes { mut worklist, listed, ignores_changed, unsettled, new_sizes } = changes;
+        let moved: HashSet<String> = self.ingest_renames(checkout_id, &worklist, &listed).await?.into_iter().collect();
+        worklist.retain(|candidate| !moved.contains(candidate));
+        self.tally_scan(checkout_id, &worklist, &new_sizes).await?;
+        Ok(Planned { worklist, ignores_changed, unsettled })
+    }
+
+    /// The files under `paths` that may have changed, found by their stat
+    /// alone.
+    pub(crate) async fn list_changes(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<Changes, CoreError> {
         let limit = self.checkout_record_limit(checkout_id).await?;
         let checkout = self.checkout(checkout_id)?;
         let root = checkout.record.path.clone();
@@ -2285,7 +2352,7 @@ impl Core {
         };
         let thread_paths = family_paths.keys().map(String::as_str);
         let Candidates { paths, listed } = candidates(probes, entries.keys(), thread_paths, is_dir, maybe_changed);
-        let Sorted { paths: mut worklist, mut ignored } = self.sorted(checkout_id, paths, &listed)?;
+        let Sorted { paths: worklist, mut ignored } = self.sorted(checkout_id, paths, &listed)?;
         // Most ignored paths, such as a build's output, were never the thread's.
         let entries = self.checkout(checkout_id)?.bridge.entries();
         ignored.retain(|path| entries.contains_key(path) || family_paths.contains_key(path));
@@ -2296,11 +2363,7 @@ impl Core {
         if worklist.iter().any(|path| path.rsplit('/').next() == Some(".gitattributes")) {
             self.checkout(checkout_id)?.repo.attributes_changed();
         }
-        for path in self.ingest_renames(checkout_id, &worklist, &listed).await? {
-            worklist.retain(|candidate| *candidate != path);
-        }
-        self.tally_scan(checkout_id, &worklist, &new_sizes).await?;
-        Ok(Planned { worklist, ignores_changed, unsettled })
+        Ok(Changes { worklist, listed, ignores_changed, unsettled, new_sizes })
     }
 
     /// Reads and records what [`Self::plan_ingest`] found.
@@ -2329,24 +2392,58 @@ impl Core {
         paths: &[String],
         listed: &HashSet<String>,
     ) -> Result<Vec<String>, CoreError> {
-        let limit = self.checkout_record_limit(checkout_id).await?;
-        let root = self.checkout(checkout_id)?.record.path.clone();
-        let mut vanished: BTreeMap<(BlobHash, u64), Vec<String>> = BTreeMap::new();
-        let mut unrecorded = Vec::new();
-        let entries = self.checkout(checkout_id)?.bridge.entries();
+        let (mut vanished, _) = self.vanished_among(checkout_id, paths, listed)?;
+        let moves = self.match_moves(checkout_id, paths, &mut vanished).await?;
+        let mut handled: Vec<String> = moves.iter().flat_map(|moved| [moved.from.clone(), moved.to.clone()]).collect();
+        let instead = self.record_moves(checkout_id, moves).await?;
+        handled.retain(|path| !instead.contains(path));
+        if self.resident {
+            let root = self.checkout(checkout_id)?.record.path.clone();
+            handled.extend(self.wait_for_renames(checkout_id, &root, vanished.into_iter()));
+        }
+        Ok(handled)
+    }
+
+    /// Splits `paths` into the recorded files gone from disk, by content,
+    /// and the rest. `listed` are files git just listed, so they are there.
+    pub(crate) fn vanished_among(
+        &self,
+        checkout_id: CheckoutId,
+        paths: &[String],
+        listed: &HashSet<String>,
+    ) -> Result<(Vanished, Vec<String>), CoreError> {
+        let checkout = self.checkout(checkout_id)?;
+        let (root, entries) = (&checkout.record.path, checkout.bridge.entries());
+        let mut vanished = Vanished::new();
+        let mut rest = Vec::new();
         for path in paths {
             // An unreadable file is left to `ingest_files`, which reports it.
             match entries.get(path) {
                 // A file never read can't be recognised elsewhere.
                 Some(DiskEntry { hash: Some(hash), size, .. })
-                    if !listed.contains(path) && matches!(disk::is_file(&root, path), Ok(false)) =>
+                    if !listed.contains(path) && matches!(disk::is_file(root, path), Ok(false)) =>
                 {
                     vanished.entry((*hash, *size)).or_default().push(path.clone());
                 }
-                Some(_) => {}
-                None => unrecorded.push(path.clone()),
+                _ => rest.push(path.clone()),
             }
         }
+        Ok((vanished, rest))
+    }
+
+    /// The files of `paths` new to the checkout that hold what one of
+    /// `vanished` did, or one that vanished moments ago, each taken out of
+    /// those it matched.
+    pub(crate) async fn match_moves(
+        &mut self,
+        checkout_id: CheckoutId,
+        paths: &[String],
+        vanished: &mut Vanished,
+    ) -> Result<Vec<Move>, CoreError> {
+        let limit = self.checkout_record_limit(checkout_id).await?;
+        let checkout = self.checkout(checkout_id)?;
+        let (root, entries) = (checkout.record.path.clone(), checkout.bridge.entries());
+        let unrecorded: Vec<String> = paths.iter().filter(|path| !entries.contains_key(*path)).cloned().collect();
         let waiting = self.rename_waits.entry(checkout_id).or_default();
         waiting.retain(|wait| wait.at.elapsed() < RENAME_WAIT * 4);
         // Reading new files only pays when a file went, and only those of a
@@ -2369,7 +2466,7 @@ impl Core {
         while let Some(found) = self.answering_views_for(hashed.next()).await {
             appeared.extend(found.ok().flatten());
         }
-        let mut handled = Vec::new();
+        let mut moves = Vec::new();
         for (to, hash, size) in appeared {
             let from = match vanished.get_mut(&(hash, size)).and_then(Vec::pop) {
                 Some(from) => from,
@@ -2381,54 +2478,100 @@ impl Core {
                     waiting.remove(index).path
                 }
             };
-            let from = &from;
-            let (scan_root, scan_path, blobs) = (root.clone(), to.clone(), self.store.blobs().clone());
-            let scanned = self.answering_views(tokio::task::spawn_blocking(move || {
-                disk::scan(&scan_root, &scan_path, None, None, limit, &blobs)
-            }));
-            // Changed again since it was hashed: recorded as a delete and a
-            // new file instead, by `ingest_files`.
-            let Ok(Ok(Scan::Found(scanned))) = scanned.await else {
-                continue;
-            };
-            if scanned.hash != hash {
-                continue;
-            }
-            let to = &to;
-            let disk_file = self.disk_file(checkout_id, to, scanned).await?;
-            let author = self.author_for(checkout_id);
-            let family_id = self.checkout(checkout_id)?.family;
-            let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
-            let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
-            // A move that can't be recorded is recorded as a delete and a
-            // new file instead, by `ingest_files`.
-            let renamed = checkout.bridge.rename(
-                family,
-                &mut RepoBases::new(&checkout.repo, self.store.blobs()),
-                from,
-                to,
-                &disk_file,
-                &author,
-                now_ms(),
-            );
-            let ingested = match renamed {
-                Ok(Some(ingested)) => ingested,
-                Ok(None) => continue,
-                Err(error) => {
-                    warn!(%error, from, to, "could not record a move");
-                    continue;
+            moves.push(Move { from, to, hash });
+        }
+        vanished.retain(|_, paths| !paths.is_empty());
+        Ok(moves)
+    }
+
+    /// Records `moves`, read and hashed again on blocking threads and stored
+    /// in batches, each in one transaction. Returns the paths of those that
+    /// can't be recorded as moves, as the new file changed again since it
+    /// was hashed, for `ingest_files` to record as a delete and a new file.
+    pub(crate) async fn record_moves(&mut self, checkout_id: CheckoutId, moves: Vec<Move>) -> Result<HashSet<String>, CoreError> {
+        let mut instead = HashSet::new();
+        if moves.is_empty() {
+            return Ok(instead);
+        }
+        let limit = self.checkout_record_limit(checkout_id).await?;
+        let (root, blobs) = (self.checkout(checkout_id)?.record.path.clone(), self.store.blobs().clone());
+        let scanning = moves.iter().map(|moved| {
+            let (root, to, blobs) = (root.clone(), moved.to.clone(), blobs.clone());
+            move || disk::scan(&root, &to, None, None, limit, &blobs)
+        });
+        let mut scans = on_blocking_threads(scanning.collect::<Vec<_>>());
+        let mut batch = Captured::default();
+        for moved in moves {
+            let next = match scans.next().now_or_never() {
+                Some(next) => next,
+                None => {
+                    instead.extend(self.flush(checkout_id, &mut batch).await);
+                    self.answering_views_for(scans.next()).await
                 }
             };
-            let small = self.store_bases(ingested.bases).await?;
-            self.persist_captured(family_id, checkout_id, &ingested.deltas, &[from.clone(), to.clone()], &small).await?;
-            self.touched(&author, to).await?;
-            self.propagate(checkout_id, &ingested.deltas).await?;
-            handled.extend([from.clone(), to.clone()]);
+            let staged = match next {
+                Some(Ok(Ok(Scan::Found(scanned)))) if scanned.hash == moved.hash => {
+                    self.stage_move(checkout_id, &moved, scanned, &mut batch).await
+                }
+                _ => Ok(false),
+            };
+            match staged {
+                Ok(true) => {}
+                Ok(false) => instead.extend([moved.from, moved.to]),
+                Err(error) => {
+                    warn!(%error, from = moved.from, to = moved.to, "could not record a move");
+                    instead.extend([moved.from, moved.to]);
+                }
+            }
+            if batch.is_full() {
+                instead.extend(self.flush(checkout_id, &mut batch).await);
+                self.answer_views().await;
+            }
         }
-        if self.resident {
-            handled.extend(self.wait_for_renames(checkout_id, &root, vanished.into_iter()));
+        instead.extend(self.flush(checkout_id, &mut batch).await);
+        Ok(instead)
+    }
+
+    /// Applies a move to the family in memory, adding its deltas to `batch`
+    /// for [`Self::flush`] to store. False when it's no longer a move: the
+    /// old file is back, or either was recorded since they were matched.
+    async fn stage_move(
+        &mut self,
+        checkout_id: CheckoutId,
+        moved: &Move,
+        scanned: Scanned,
+        batch: &mut Captured,
+    ) -> Result<bool, CoreError> {
+        let checkout = self.checkout(checkout_id)?;
+        let entries = checkout.bridge.entries();
+        let still_moved = entries.get(&moved.from).is_some_and(|entry| entry.hash == Some(moved.hash))
+            && !entries.contains_key(&moved.to)
+            && matches!(disk::is_file(&checkout.record.path, &moved.from), Ok(false));
+        if !still_moved {
+            return Ok(false);
         }
-        Ok(handled)
+        let disk_file = self.disk_file(checkout_id, &moved.to, scanned).await?;
+        let author = self.author_for(checkout_id);
+        let family_id = self.checkout(checkout_id)?.family;
+        let checkout = self.checkouts.get_mut(&checkout_id).expect("checked above");
+        let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
+        let renamed = checkout.bridge.rename(
+            family,
+            &mut RepoBases::new(&checkout.repo, self.store.blobs()).with_staged(&batch.bases),
+            &moved.from,
+            &moved.to,
+            &disk_file,
+            &author,
+            now_ms(),
+        )?;
+        let Some(ingested) = renamed else {
+            return Ok(false);
+        };
+        batch.paths.extend([moved.from.clone(), moved.to.clone()]);
+        batch.touched.push(moved.to.clone());
+        batch.deltas.extend(ingested.deltas);
+        batch.bases.extend(ingested.bases);
+        Ok(true)
     }
 
     /// Holds back recording the deletion of files that vanished with nothing
@@ -4039,6 +4182,27 @@ pub(crate) struct Planned {
     /// Those of them as recorded, there only as they changed too recently
     /// for that to be trusted.
     pub(crate) unsettled: HashSet<String>,
+}
+
+/// What [`Core::list_changes`] found, for [`Core::plan_listed`].
+pub(crate) struct Changes {
+    pub(crate) worklist: Vec<String>,
+    /// Those git just listed, so they are there.
+    pub(crate) listed: HashSet<String>,
+    pub(crate) ignores_changed: bool,
+    pub(crate) unsettled: HashSet<String>,
+    /// The size of each new file, as listed.
+    pub(crate) new_sizes: HashMap<String, u64>,
+}
+
+/// Recorded files gone from disk, by content and size.
+pub(crate) type Vanished = BTreeMap<(BlobHash, u64), Vec<String>>;
+
+/// A file found at `to` holding what `from`, gone, held.
+pub(crate) struct Move {
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) hash: BlobHash,
 }
 
 /// Files staged at most, and text bytes, before a batch is stored.

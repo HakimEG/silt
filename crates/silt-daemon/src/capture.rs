@@ -177,7 +177,7 @@ impl Core {
                     }
                     Scan::Checkout => {
                         for row in rows {
-                            self.rescan(row).await?;
+                            self.rescan_ended(row).await?;
                         }
                     }
                 }

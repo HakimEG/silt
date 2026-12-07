@@ -913,7 +913,7 @@ impl Core {
         // Once for all the thread's sessions, with their last marks read.
         for checkout in &checkouts {
             if self.checkouts.contains_key(checkout) {
-                self.rescan(*checkout).await?;
+                self.rescan_ended(*checkout).await?;
             }
         }
         for id in &ids {
@@ -964,7 +964,7 @@ impl Core {
                 continue;
             };
             if !self.awaits_tool_marks(checkout, Instant::now()) {
-                self.rescan(checkout).await?;
+                self.rescan_ended(checkout).await?;
             } else if self.resident {
                 let path = held.record.path.clone();
                 self.settle_changes(checkout, vec![path], Instant::now());
@@ -991,7 +991,7 @@ impl Core {
         }
         for checkout in checkouts {
             if self.checkouts.contains_key(&checkout) && !self.holds_for_marks(checkout) {
-                self.rescan(checkout).await?;
+                self.rescan_ended(checkout).await?;
             }
         }
         Ok(())
@@ -1368,7 +1368,7 @@ impl Core {
         // was made by it, however late a busy machine's watcher would tell.
         let (checkout, agent) = (session.record.checkout_id, session.record.agent.clone());
         if matches!(mark, TurnMark::ToolFinished { .. } | TurnMark::Stopped) && self.checkouts.contains_key(&checkout) {
-            self.rescan(checkout).await?;
+            self.rescan_ended(checkout).await?;
         }
         match mark {
             TurnMark::PromptSubmitted => self.store.session_idle(&agent, session_id, false).await?,
@@ -1479,6 +1479,9 @@ impl Core {
     /// Who made an edit at `checkout`, from every session working at its
     /// path: two agents may share a clone, each with a checkout (ADR 0089).
     pub(crate) fn author_for(&self, checkout: CheckoutId) -> Author {
+        if let Some(author) = &self.recording_as {
+            return author.clone();
+        }
         self.author_noticed(checkout, self.change_noticed.unwrap_or_else(Instant::now))
     }
 

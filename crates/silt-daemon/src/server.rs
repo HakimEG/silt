@@ -171,6 +171,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             Event::HistoryRead { thread, whole, copy } => core.history_read(thread, whole.map(|whole| *whole), copy),
             Event::Digests => core.take_stale_digest().await,
             Event::FirstCapture { checkout } => core.capture_first(checkout).await,
+            Event::LargeChange { checkout } => core.record_large_change(checkout).await,
             Event::Tick => {
                 core.tick().await;
                 core.restart_if_idle();
@@ -234,6 +235,7 @@ fn label(event: &Event) -> String {
         Event::Changed { paths, .. } => return format!("Changed ({} paths)", paths.len()),
         Event::Tick => "Tick",
         Event::FirstCapture { .. } => "FirstCapture",
+        Event::LargeChange { .. } => "LargeChange",
         Event::Pushed { .. } => "Pushed",
         Event::Pulled { .. } => "Pulled",
         Event::BlobFetched { .. } => "BlobFetched",
