@@ -7,6 +7,7 @@
 - Amended by: [ADR 0093](0093-silt-sandboxes-the-agents-it-starts.md): Silt sandboxes the agents it starts, and production is reached through plugins
 - Reversed by: [ADR 0114](0114-one-set-of-permissions-and-agents-by-their-marks.md): One set of permissions, and agents shown by their marks
 - Amended by: [ADR 0115](0115-the-sidebar-names-the-workspace-and-the-machine.md): The sidebar names the workspace at its top and the machine at its bottom
+- Amended by: [ADR 0168](0168-dictation-through-elevenlabs-scribe.md): a workspace's dictation, and a rule for it
 
 ## Context
 People keep personal and work projects on one machine, and the two come with different terms:

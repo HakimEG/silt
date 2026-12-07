@@ -522,6 +522,35 @@ test('Settings › Network, online and offline (ADR 0134)', async ({ page }) => 
   }
 })
 
+/** Sets Alice's dictation through her daemon, as Settings › Dictation does. */
+async function pickDictation(page: Page, settings: { engine: string; language: string | null }) {
+  await page.evaluate(async (settings) => {
+    const response = await fetch('/api/voice/settings', {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${sessionStorage.getItem('silt-token')}`,
+        'Content-Type': 'application/json',
+        'X-Silt-Request': '1',
+      },
+      body: JSON.stringify(settings),
+    })
+    if (!response.ok) throw new Error(await response.text())
+  }, settings)
+}
+
+test('Settings › Dictation through ElevenLabs, with no key yet (ADR 0168)', async ({ page }) => {
+  await open(page, '/settings/dictation')
+  try {
+    await pickDictation(page, { engine: 'elevenlabs', language: null })
+    await open(page, '/settings/dictation')
+    await shoot(page, 'dictation', async (shown) => {
+      await expect(shown.getByLabel('ElevenLabs API key')).toBeVisible()
+    })
+  } finally {
+    await pickDictation(page, { engine: 'local', language: null })
+  }
+})
+
 test('Settings › Storage (ADR 0155)', async ({ page }) => {
   await open(page, '/settings/storage')
   await shoot(page, 'storage', async (shown) => {

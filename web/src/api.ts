@@ -99,6 +99,10 @@ import type {
   Preview,
   Rule,
   VoiceStatus,
+  VoiceSettings,
+  VoiceSettingsView,
+  VoiceWhere,
+  ScribeTake,
   UpdateView,
   Workspaces,
   WorkspacesView,
@@ -156,6 +160,8 @@ export async function takeTokenFromUrl(): Promise<void> {
 export class ApiError extends Error {
   /** The code a page reads for a refusal, as the daemon or server said it (ADR 0072). */
   refusal: string | null = null
+  /** The HTTP status it came with; 0 where there was none. */
+  status = 0
 }
 
 export function token(): string {
@@ -208,6 +214,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     const said = data as { error?: string; message?: string; refusal?: string | null }
     const failure = new ApiError(said.error ?? said.message ?? `request failed (${response.status})`)
     failure.refusal = typeof said.refusal === 'string' ? said.refusal : null
+    failure.status = response.status
     throw failure
   }
   return data as T
@@ -351,15 +358,37 @@ const diffParams = (options: DiffSpec) => {
 /** Names which server to ask, on a machine signed in to several (ADR 0032). */
 const onServer = (server?: string | null) => (server ? `?server=${encodeURIComponent(server)}` : '')
 
-/** A socket for one dictation: audio frames out, `VoiceEvent`s back (ADR 0061). */
-export function dictationSocket(): WebSocket {
+/** Where a take is, as the voice routes' query names it (ADR 0168). */
+function whereParams(at: VoiceWhere): URLSearchParams {
+  const params = new URLSearchParams()
+  if (at.thread) params.set('thread', at.thread)
+  if (at.workspace) params.set('workspace', at.workspace)
+  return params
+}
+
+function whereQuery(at: VoiceWhere): string {
+  const params = whereParams(at).toString()
+  return params ? `?${params}` : ''
+}
+
+/** A socket for one dictation on this machine: audio frames out, `VoiceEvent`s back (ADR 0061). */
+export function dictationSocket(at: VoiceWhere): WebSocket {
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-  return new WebSocket(`${scheme}://${window.location.host}${apiUrl('/api/voice/dictate')}?token=${token()}`)
+  const params = whereParams(at)
+  params.set('token', token())
+  return new WebSocket(`${scheme}://${window.location.host}${apiUrl('/api/voice/dictate')}?${params.toString()}`)
 }
 
 export const api = {
-  voiceStatus: () => request<VoiceStatus>('GET', '/api/voice'),
-  voiceModel: () => request<VoiceStatus>('POST', '/api/voice/model'),
+  voiceStatus: (at: VoiceWhere) => request<VoiceStatus>('GET', `/api/voice${whereQuery(at)}`),
+  voiceModel: (at: VoiceWhere) => request<VoiceStatus>('POST', `/api/voice/model${whereQuery(at)}`),
+  /** A take through ElevenLabs Scribe: the URL to open, with a token that works once (ADR 0168). */
+  voiceToken: (at: VoiceWhere) => request<ScribeTake>('POST', '/api/voice/token', at),
+  voiceSettings: () => request<VoiceSettingsView>('GET', '/api/voice/settings'),
+  setVoiceSettings: (settings: VoiceSettings) => request<string>('PUT', '/api/voice/settings', settings),
+  /** Keeps Scribe's key, once ElevenLabs takes it, for the machine or `workspace`; `null` forgets it. */
+  setVoiceKey: (key: string | null, workspace?: string) =>
+    request<string>('PUT', '/api/voice/key', { key, workspace: workspace ?? null }),
   /** The local models here, and the llama-server that runs them (ADR 0092); a daemon's only. */
   models: () => request<LocalModels>('GET', '/api/models'),
   /** Starts a download: `owner/repo:file.gguf`, or a GGUF file's path. Answers with the model's name. */

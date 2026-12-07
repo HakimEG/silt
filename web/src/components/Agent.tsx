@@ -1127,7 +1127,7 @@ export function AgentDock({
         onRefused={setError}
         attach={ATTACH}
         commands={(live ? status.commands : undefined) ?? seen?.commands}
-        voice={!hosted()}
+        voice={!hosted() && { thread }}
         suggestion={live && ready(status) ? (status.suggestion ?? undefined) : undefined}
         placeholder={
           !live

@@ -1,10 +1,13 @@
 // Dictation in the composer, with Chromium's fake microphone and a stand-in
-// for the speech helper.
+// for the speech helper, and for ElevenLabs Scribe: its token endpoint here,
+// and its realtime socket routed by the browser (ADR 0168).
 
 import { execFileSync } from 'node:child_process'
 import { rmSync, writeFileSync } from 'node:fs'
+import { type Server, createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import { type Page, expect, test } from '@playwright/test'
+import { type Page, type WebSocketRoute, expect, test } from '@playwright/test'
 import { type Fixture, runFixture, SILT } from './fixture'
 
 test.use({
@@ -233,4 +236,105 @@ test('a page hears the person through dictation once they agree, as the composer
   await expect(page.getByText('The page is listening')).toBeVisible({ timeout: 15_000 })
   await frame.getByRole('button', { name: 'Stop' }).click()
   await expect(frame.locator('#out')).toContainText('Hello there.', { timeout: 15_000 })
+})
+
+/** ElevenLabs' token endpoint, minting a token for the key `good` only. */
+async function fakeElevenLabs(): Promise<{ url: string; server: Server }> {
+  const server = createServer((request, response) => {
+    const good = request.headers['xi-api-key'] === 'good'
+    const minting = request.method === 'POST' && request.url?.startsWith('/v1/single-use-token/realtime_scribe')
+    response.writeHead(minting && good ? 200 : 401, { 'Content-Type': 'application/json' })
+    response.end(minting && good ? '{"token":"sutkn_e2e"}' : '{"detail":"invalid_api_key"}')
+  })
+  await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening))
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server }
+}
+
+let elevenLabs: Server | undefined
+test.afterEach(() => {
+  elevenLabs?.close()
+  elevenLabs = undefined
+})
+
+/** A machine set to dictate through Scribe, with no `silt-voice` at all, and its key in the environment. */
+async function scribeWorld(key: string | null = 'good'): Promise<{ world: Fixture; api: string }> {
+  const fake = await fakeElevenLabs()
+  elevenLabs = fake.server
+  const world = start({ SILT_ELEVENLABS_URL: fake.url, ...(key ? { SILT_ELEVENLABS_KEY: key } : {}) }, '/nonexistent')
+  writeFileSync(join(world.siltHome, 'voice.json'), JSON.stringify({ engine: 'elevenlabs', language: 'da' }))
+  return { world, api: fake.url }
+}
+
+/** Scribe's realtime socket, answering as ElevenLabs does: a partial on audio, the words on a commit. */
+async function routeScribe(page: Page, api: string, seen: { url?: string; chunks: unknown[] }): Promise<void> {
+  await page.routeWebSocket(`${api.replace('http', 'ws')}/v1/speech-to-text/realtime**`, (socket: WebSocketRoute) => {
+    seen.url = socket.url()
+    socket.send(JSON.stringify({ message_type: 'session_started', session_id: 's1', config: {} }))
+    let partial = false
+    socket.onMessage((data) => {
+      const chunk = JSON.parse(String(data)) as { commit: boolean; audio_base_64: string; sample_rate: number }
+      seen.chunks.push(chunk)
+      if (!partial && chunk.audio_base_64) {
+        partial = true
+        socket.send(JSON.stringify({ message_type: 'partial_transcript', text: 'hej med' }))
+      }
+      if (chunk.commit) socket.send(JSON.stringify({ message_type: 'committed_transcript', text: 'Hej med dig.' }))
+    })
+  })
+}
+
+test('a take through ElevenLabs Scribe goes from the browser, with a token that works once', async ({ page }) => {
+  const { world, api } = await scribeWorld()
+  const seen: { url?: string; chunks: unknown[] } = { chunks: [] }
+  await routeScribe(page, api, seen)
+  await openThread(page, world)
+  await expect(dictate(page)).toHaveAttribute('title', /your voice goes to ElevenLabs/)
+  await dictate(page).click()
+  await expect(heard(page)).toHaveText('hej med')
+  await expect(bar(page).getByText('ElevenLabs')).toBeVisible()
+  await stopDictating(page).click()
+  await expect(draft(page)).toHaveValue('Hej med dig.')
+  const url = new URL(seen.url!)
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    model_id: 'scribe_v3_live',
+    audio_format: 'pcm_16000',
+    commit_strategy: 'vad',
+    language_code: 'da',
+    token: 'sutkn_e2e',
+  })
+  expect(seen.chunks[0]).toMatchObject({ message_type: 'input_audio_chunk', commit: false, sample_rate: 16_000 })
+  expect(seen.chunks.at(-1)).toMatchObject({ audio_base_64: '', commit: true })
+})
+
+test('a workspace whose rules refuse ElevenLabs refuses the take, saying whose rule', async ({ page }) => {
+  const { world, api } = await scribeWorld()
+  const seen: { url?: string; chunks: unknown[] } = { chunks: [] }
+  await routeScribe(page, api, seen)
+  execFileSync(SILT, ['workspace', 'policy', 'default', '--dictation', 'local'], {
+    env: {
+      ...process.env,
+      SILT_HOME: world.siltHome,
+      HOME: join(world.work, 'home'),
+      CLAUDE_CONFIG_DIR: join(world.work, 'claude'),
+    },
+  })
+  await openThread(page, world)
+  await dictate(page).click()
+  await expect(page.getByText(/rules refuse ElevenLabs Scribe: your rules allow dictation on this machine only/)).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Settings › Workspaces' })).toBeVisible()
+  await expect(bar(page)).toHaveCount(0)
+  expect(seen.url).toBeUndefined()
+})
+
+test('without a key, the first press offers Settings, where a key ElevenLabs refuses is not kept', async ({ page }) => {
+  const { world } = await scribeWorld(null)
+  await openThread(page, world)
+  await dictate(page).click()
+  const offer = page.getByRole('dialog', { name: 'add an ElevenLabs key' })
+  await offer.getByRole('button', { name: 'Open Settings › Dictation' }).click()
+  await expect(page).toHaveURL(/\/settings\/dictation$/)
+  await expect(page.getByRole('radio', { name: /ElevenLabs Scribe/ })).toBeChecked()
+  await page.getByLabel('ElevenLabs API key').fill('bad')
+  await page.getByRole('button', { name: 'Keep in the keyring' }).click()
+  await expect(page.getByText('ElevenLabs refused this key')).toBeVisible()
 })

@@ -77,6 +77,10 @@ export const keys = {
   recordLimits: ['record-limit'] as const,
   recordLimit: (repo: string) => ['record-limit', repo] as const,
   voice: ['voice'] as const,
+  /** Where a take would go from one composer (ADR 0168). */
+  voiceAt: (thread: string | null | undefined, workspace: string | null | undefined) =>
+    ['voice', thread ?? '', workspace ?? ''] as const,
+  voiceSettings: ['voice', 'settings'] as const,
   models: ['models'] as const,
   modelSearch: (words: string) => ['models', 'search', words] as const,
   modelFiles: (repo: string) => ['models', 'files', repo] as const,

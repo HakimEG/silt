@@ -1,9 +1,11 @@
-// The page's voice and connectors (ADRs 0079, 0080): dictation through the daemon's speech helper, speech through the
-// browser's own voices, and MCP tools through the viewer's own daemon. Each asks the person in the holding page.
+// The page's voice and connectors (ADRs 0079, 0080): dictation through the engine its thread's workspace uses (ADR
+// 0168), speech through the browser's own voices, and MCP tools through the viewer's own daemon. Each asks the person
+// in the holding page.
 
 import { api, type ArtifactView } from '../api'
 import { hosted } from '../served'
-import { pageTake, type PageTake } from '../voice'
+import type { DictationEngine } from '../api'
+import { pageEngine, pageTake, type PageTake } from '../voice'
 import { type CapabilityHandler, Refusal } from './broker'
 import type { Holder } from './capabilities'
 import { consentFor } from './consent'
@@ -14,9 +16,14 @@ let listening = false
 /** `dictation`: the viewer's speech as text, a take at a time, started from the page's click. */
 export function dictationHandler(thread: string, artifact: ArtifactView, holder: Holder): CapabilityHandler {
   let take: PageTake | null = null
+  // Where the voice would go, asked before the prompt says so.
+  let engine: DictationEngine = 'local'
   const consented = consentFor(thread, artifact, holder, 'dictation', () => ({
     title: `Let ${artifact.title} hear you?`,
-    detail: 'Your words are turned into text on this computer, and the page reads the text.',
+    detail:
+      engine === 'elevenlabs'
+        ? 'Your voice goes to ElevenLabs, which turns it into text, and the page reads the text.'
+        : 'Your words are turned into text on this computer, and the page reads the text.',
     action: 'Allow',
   }))
   return {
@@ -30,10 +37,11 @@ export function dictationHandler(thread: string, artifact: ArtifactView, holder:
         return null
       }
       if (take) throw new Refusal('refused', 'a take is already running')
+      engine = await pageEngine(thread).catch(() => engine)
       if (!(await consented())) throw new Refusal('not_granted', 'the viewer chose not to let this page hear them')
       listening = true
       try {
-        take = await pageTake({
+        take = await pageTake(thread, {
           partial: (text) => context.emit('dictation', 'partial', { text }),
           final: (text) => context.emit('dictation', 'final', { text }),
           ended: (reason) => {
@@ -54,7 +62,7 @@ export function dictationHandler(thread: string, artifact: ArtifactView, holder:
   }
 }
 
-/** Whether dictation can run in this view: the daemon's speech helper, never the hosted app. */
+/** Whether dictation can run in this view: through the daemon, never the hosted app. */
 export function dictationServed(): boolean {
   return !hosted() && typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)
 }

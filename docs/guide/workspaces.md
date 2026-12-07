@@ -34,8 +34,11 @@ silt workspace policy Work --agents copilot --max-preset ask_before_commands --s
 - `--silt-sandbox on`: agents run in Silt's own sandbox (below).
 - `--home-locked on`: the workspace's projects keep its server, with no other and not this machine only.
 - `--connectors tracker,calendar`: the page connectors its artifacts' pages may call, by name, or `any`. A page calling another is refused. An org's list applies too, so a page may call only what both allow.
+- `--dictation local`: where dictation may go: `local` (this machine's speech model), `elevenlabs` (ElevenLabs Scribe), both, or `any`. A take through an engine it leaves out is refused, saying which rule, and nothing falls back to the other engine. An org without an agreement with ElevenLabs sets `silt org policy <org> --dictation local`, and its projects' voices stay on members' machines. A Local only workspace allows `local` alone.
 
 A workspace's defaults only preselect. In Settings › Workspaces, under **New threads start with**, choose the agent and permissions new threads and chats start with, and for each agent its model, effort and mode. Silt offers the choices an agent listed when it last ran on this machine, so run an agent once before setting its defaults.
+
+Under **Dictation**, a workspace can choose its own engine rather than this machine's, and for ElevenLabs Scribe a key of its own, such as your employer's ElevenLabs account, kept in this machine's keyring ([Web UI](web-ui.md)).
 
 Rules refuse; they don't just preselect. `silt claude` in a workspace that doesn't allow Claude stops and says which rule, and `silt claude --dangerously-skip-permissions` under a cap does too. So does the web UI, which also greys out what the rules refuse. Silt also passes each agent its own locks: Claude Code gets settings with bypass permissions turned off and its sandbox on, Codex its sandbox and approval modes.
 

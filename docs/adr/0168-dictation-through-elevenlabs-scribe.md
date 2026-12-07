@@ -1,6 +1,6 @@
 # 0168: Dictation through ElevenLabs Scribe
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-07
 - Amends: [ADR 0061](0061-dictation-on-this-machine.md) (a cloud service beside the local model), [ADR 0065](0065-workspaces.md) (a workspace's dictation, and a rule for it), [ADR 0079](0079-voice-in-a-page.md) (where `dictation` is offered), [ADR 0092](0092-local-models.md) (Local only keeps dictation on the machine)
 - Builds on: [ADR 0093](0093-silt-sandboxes-the-agents-it-starts.md) (secrets in the keyring), [ADR 0134](0134-no-telemetry-and-an-offline-switch.md) (Offline)

@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { AgentCommand } from '../api'
+import type { AgentCommand, VoiceWhere } from '../api'
 import { filesFrom } from '../attachments'
 import { draggingFileManagerFiles, fileManagerFiles, localFiles } from '../desktop'
 import { message } from '../query'
@@ -274,8 +274,8 @@ export function ComposerBox({
   onRefused?: (why: string) => void
   /** The agent's commands, offered as `/` starts the text. */
   commands?: AgentCommand[]
-  /** Offers dictation, where this machine can do it. */
-  voice?: boolean
+  /** Offers dictation where this machine can do it, in this thread's or workspace's (ADR 0168). */
+  voice?: VoiceWhere | false
   /** The prompt the agent suggests next, grey in the empty box until Tab or → takes it (ADR 0110). */
   suggestion?: string
   className?: string
@@ -287,7 +287,8 @@ export function ComposerBox({
   const dictatedToSend = useRef<string | null>(null)
   const dictatedCaret = useRef<number | null>(null)
   const dictation = useDictation({
-    enabled: voice,
+    enabled: voice !== false,
+    at: voice || {},
     composer: id,
     onBegin: () =>
       setFrozen({

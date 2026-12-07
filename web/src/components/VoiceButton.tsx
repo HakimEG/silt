@@ -1,6 +1,7 @@
+import { Link, useNavigate } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { Button, Icon, Spinner, cx } from '../ui'
-import { DICTATION_KEYS, type Dictation } from '../voice'
+import { Button, Icon, Spinner, Tag, cx } from '../ui'
+import { DICTATION_KEYS, type Dictation, dictationTitle } from '../voice'
 
 const MODEL_MEGABYTES = 103
 
@@ -27,8 +28,8 @@ export function VoiceButton({ dictation }: { dictation: Dictation }) {
       aria-label={live ? 'Stop dictating' : 'Dictate'}
       title={
         live
-          ? 'Stop, and keep the words (Esc throws them away)'
-          : `Dictate, or hold ${DICTATION_KEYS.join('+')} to talk; your voice stays on this machine`
+          ? `Stop, and keep the words (Esc throws them away)${dictation.engine === 'elevenlabs' ? '; your voice goes to ElevenLabs' : ''}`
+          : dictationTitle(dictation.engine, dictation.refused)
       }
       disabled={busy}
       onClick={() => void press()}
@@ -45,18 +46,45 @@ export function VoiceButton({ dictation }: { dictation: Dictation }) {
   )
 }
 
-/** The first press: the model is downloaded only once the person agrees. Over the mic, on its `side`. */
+/**
+ * The first press: the model is downloaded only once the person agrees, and Scribe's key is added in Settings. Over the
+ * mic, on its `side`.
+ */
 export function VoiceOffer({ dictation, side }: { dictation: Dictation; side: 'left' | 'right' }) {
+  const navigate = useNavigate()
   if (dictation.phase !== 'offering') return null
+  const place = cx(
+    'absolute bottom-full z-20 mb-2 w-72 rounded-md border border-line bg-elevated p-3 text-xs text-fg-2 shadow-overlay',
+    side === 'left' ? 'left-0' : 'right-2',
+  )
+  if (dictation.offer === 'key') {
+    const section = dictation.ownKey ? 'workspaces' : 'dictation'
+    return (
+      <div role="dialog" aria-label="add an ElevenLabs key" className={place}>
+        <p className="mb-1 text-sm font-medium text-fg-1">Add your ElevenLabs key?</p>
+        {dictation.ownKey
+          ? `Dictation in ${dictation.ownKey} goes through ElevenLabs Scribe with a key of its own, which isn't added yet.`
+          : 'Dictation on this machine goes through ElevenLabs Scribe, which needs your API key. You add it once, in Settings.'}
+        <div className="mt-2.5 flex justify-end gap-2">
+          <Button variant="ghost" size="sm" onClick={dictation.dismissOffer}>
+            Not now
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              dictation.dismissOffer()
+              void navigate({ to: '/settings/$section', params: { section } })
+            }}
+          >
+            {section === 'workspaces' ? 'Open Settings › Workspaces' : 'Open Settings › Dictation'}
+          </Button>
+        </div>
+      </div>
+    )
+  }
   return (
-    <div
-      role="dialog"
-      aria-label="download the speech model"
-      className={cx(
-        'absolute bottom-full z-20 mb-2 w-72 rounded-md border border-line bg-elevated p-3 text-xs text-fg-2 shadow-overlay',
-        side === 'left' ? 'left-0' : 'right-2',
-      )}
-    >
+    <div role="dialog" aria-label="download the speech model" className={place}>
       <p className="mb-1 text-sm font-medium text-fg-1">Download the speech model?</p>
       Dictation needs a {MODEL_MEGABYTES} MB speech model, downloaded once. It runs on this machine, and your voice never leaves
       it.
@@ -83,6 +111,18 @@ export function VoiceNote({ dictation }: { dictation: Dictation }) {
     return (
       <span role="status" className={cx('text-xs', problem.tone === 'danger' ? 'text-danger' : 'text-fg-2')}>
         {problem.text}
+        {problem.settings && (
+          <>
+            {' '}
+            <Link
+              to="/settings/$section"
+              params={{ section: problem.settings }}
+              className="text-accent-fg underline underline-offset-2"
+            >
+              {problem.settings === 'workspaces' ? 'Settings › Workspaces' : 'Settings › Dictation'}
+            </Link>
+          </>
+        )}
       </span>
     )
   }
@@ -156,6 +196,11 @@ export function VoiceBar({ dictation }: { dictation: Dictation }) {
     <div role="group" aria-label="dictation" className="flex w-full min-w-0 items-center gap-1">
       <Round label="Discard dictation" title="Throw the words away (Esc)" icon="x" onClick={discard} />
       <Waveform levels={levels} quiet={quiet} />
+      {dictation.engine === 'elevenlabs' && (
+        <span title="Your voice goes to ElevenLabs" className="mr-1.5">
+          <Tag>ElevenLabs</Tag>
+        </span>
+      )}
       {phase === 'recording' && <span className="mr-1 font-mono text-2xs text-fg-2">{elapsed}</span>}
       <span className="mr-2 inline-flex items-center gap-1 text-xs whitespace-nowrap text-fg-3">{hint}</span>
       {!holding && <Round label="Keep the words" title="Stop, and put the words into the draft" icon="check" onClick={keep} />}

@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-11-15
 - Amends: [ADR 0061](0061-dictation-on-this-machine.md) (dictation only in the composer), [ADR 0072](0072-what-an-artifacts-page-can-do.md) (the capabilities)
+- Amended by: [ADR 0168](0168-dictation-through-elevenlabs-scribe.md): a page's take follows the workspace's engine and rules
 
 ## Context
 A page can't hear or speak. Its frame is refused the microphone, and audio plays only after a click. A page needs `dictation`, which turns speech into text, and `tts`, which reads text aloud.

@@ -2,10 +2,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 import { PRESETS, permissionModes, startSettings } from '../agentState'
 import { missingSystem } from '../artifacts'
+import { Link } from '@tanstack/react-router'
 import {
   type AgentChoice,
   type AgentDefaults,
   api,
+  type DictationEngine,
+  type WorkspaceDictation,
   type MatchRule,
   type Policy,
   type Preset,
@@ -15,16 +18,17 @@ import {
 } from '../api'
 import type { AskPolicy } from '../api.generated'
 import { keys, message } from '../query'
-import { PRESET_LABELS, rulesLine, serverLine, within } from '../rules'
+import { PRESET_LABELS, enginesText, rulesLine, serverLine, within } from '../rules'
 import { serverName } from '../served'
 import { SETTINGS_HEADING } from '../settingsContext'
 import { Button, EmptyState, Input, Select, cx, toast } from '../ui'
+import { KeyField } from './Dictation'
 import { settingLabel } from '../agentSettings'
 import { parseLimit } from '../recordLimit'
 import { WorkspaceRecordLimit } from './RecordLimit'
 import { ReachSettings, WorkspacePlugins } from './Sandbox'
 import { WorkspaceBadge } from './WorkspaceSwitcher'
-import { AgentMarks, AgentToggles, CapText, PresetSteps } from './PolicyControls'
+import { AgentMarks, AgentToggles, CapText, EngineToggles, PresetSteps } from './PolicyControls'
 
 /** A workspace's id from its name, as `silt workspace new` makes it. */
 function slug(name: string): string {
@@ -318,6 +322,14 @@ export function WorkspacesSettings() {
         />
       </Section>
 
+      <WorkspaceDictationSection
+        workspace={workspace}
+        saved={Boolean(shown) && view.data.saved}
+        policy={workspace.policy}
+        org={org ? { name: org.org, server: org.server, policy: org.policy } : null}
+        onChange={(dictation) => change({ dictation })}
+      />
+
       <WorkspaceRecordLimit
         name={workspace.name}
         mib={workspace.defaults.record_limit_mib ?? null}
@@ -491,6 +503,20 @@ export function WorkspacesSettings() {
                 }
               />
               <Rule
+                name="Dictation"
+                mine={
+                  <EnginesInput
+                    value={workspace.policy.dictation ?? null}
+                    onChange={(dictation) => changePolicy({ dictation })}
+                    refused={(engine) =>
+                      org?.policy.dictation && !org.policy.dictation.includes(engine) ? `${org.org} doesn't allow it` : undefined
+                    }
+                  />
+                }
+                theirs={org?.policy.dictation ? enginesText(org.policy.dictation) : '—'}
+                effect={effective.local_only ? 'On this machine only' : enginesText(effective.dictation ?? null) || 'Any engine'}
+              />
+              <Rule
                 name="Where threads sync"
                 mine={
                   <Toggle
@@ -562,6 +588,176 @@ function Rule({ name, mine, theirs, effect }: { name: string; mine: ReactNode; t
       <td className="px-3 py-2 text-fg-2">{theirs}</td>
       <td className="bg-accent-tint px-3 py-2 font-medium">{effect}</td>
     </tr>
+  )
+}
+
+/** Which engines a workspace allows: any, or only those chosen (ADR 0168). */
+function EnginesInput({
+  value,
+  onChange,
+  refused,
+}: {
+  value: DictationEngine[] | null
+  onChange: (engines: DictationEngine[] | null) => void
+  refused?: (engine: DictationEngine) => string | undefined
+}) {
+  return (
+    <span className="flex flex-col gap-1.5">
+      <span
+        role="radiogroup"
+        aria-label="which dictation engines"
+        className="inline-flex self-start overflow-hidden rounded-sm border border-line text-xs"
+      >
+        {[
+          { id: 'any', label: 'Any engine', on: value === null, pick: () => onChange(null) },
+          { id: 'only', label: 'Only these', on: value !== null, pick: () => value === null && onChange(['local']) },
+        ].map((choice, index) => (
+          <button
+            key={choice.id}
+            type="button"
+            role="radio"
+            aria-checked={choice.on}
+            aria-label={choice.id === 'any' ? 'any dictation engine' : 'only these dictation engines'}
+            onClick={choice.pick}
+            className={cx(
+              'px-2.5 py-1 max-md:min-h-11',
+              index > 0 && 'border-l border-line',
+              choice.on ? 'bg-accent-tint text-accent-fg' : 'text-fg-2 hover:bg-surface-2',
+            )}
+          >
+            {choice.label}
+          </button>
+        ))}
+      </span>
+      <EngineToggles label="allows" value={value ?? []} onChange={onChange} refused={refused} disabled={value === null} />
+      {value !== null && value.length === 0 && <span className="text-2xs text-warn-fg">No one can dictate here</span>}
+    </span>
+  )
+}
+
+/** Why `engine` is refused in a workspace with these rules, naming whose rule; nothing where it's allowed. */
+function engineRefused(
+  engine: DictationEngine,
+  name: string,
+  policy: Policy,
+  org: { name: string; server: string; policy: Policy } | null,
+): string | undefined {
+  const label = engine === 'elevenlabs' ? 'ElevenLabs' : 'dictation on this machine'
+  if (policy.local_only && engine !== 'local') return `${name} is local only, so dictation stays on this machine`
+  if (org?.policy.dictation && !org.policy.dictation.includes(engine))
+    return `${name}'s rules refuse ${label}: ${org.name}'s policy on ${serverName(org.server)}`
+  if (policy.dictation && !policy.dictation.includes(engine)) return `${name}'s rules refuse ${label}: your rules`
+  return undefined
+}
+
+/** A workspace's own dictation (ADR 0168): its engine, or the machine's, and Scribe's key, the machine's or its own. */
+function WorkspaceDictationSection({
+  workspace,
+  saved,
+  policy,
+  org,
+  onChange,
+}: {
+  workspace: Workspace
+  saved: boolean
+  policy: Policy
+  org: { name: string; server: string; policy: Policy } | null
+  onChange: (dictation: WorkspaceDictation) => void
+}) {
+  const queries = useQueryClient()
+  const voice = useQuery({ queryKey: keys.voiceSettings, queryFn: api.voiceSettings })
+  const dictation = workspace.dictation ?? {}
+  const machine = voice.data?.settings.engine ?? 'local'
+  const engine = dictation.engine ?? machine
+  const nameOf = (chosen: DictationEngine) => (chosen === 'elevenlabs' ? 'ElevenLabs Scribe' : 'On this machine')
+  const refusedNote = (chosen: DictationEngine) => (engineRefused(chosen, workspace.name, policy, org) ? ' (refused here)' : '')
+  const refused = engineRefused(engine, workspace.name, policy, org)
+  const kept = voice.data?.workspaces.find((candidate) => candidate.id === workspace.id)?.key ?? null
+  return (
+    <>
+      <Section title="Dictation">
+        <div className={ROW}>
+          <span>Engine</span>
+          <span className="flex flex-col gap-1.5">
+            <Select
+              aria-label="dictation engine"
+              value={dictation.engine ?? ''}
+              onChange={(event) => onChange({ ...dictation, engine: (event.target.value || null) as DictationEngine | null })}
+            >
+              <option value="">
+                This machine's: {nameOf(machine)}
+                {refusedNote(machine)}
+              </option>
+              <option value="local">On this machine{refusedNote('local')}</option>
+              <option value="elevenlabs">ElevenLabs Scribe{refusedNote('elevenlabs')}</option>
+            </Select>
+            {refused && (
+              <span role="alert" className="flex flex-col gap-0.5 rounded-md bg-warn-tint px-3 py-2 text-xs">
+                <span className="font-medium text-fg-1">Dictation in {workspace.name} is refused</span>
+                <span className="text-fg-1">
+                  {refused.charAt(0).toUpperCase() + refused.slice(1)}. Choose{' '}
+                  {engine === 'elevenlabs' ? 'On this machine' : 'ElevenLabs Scribe'} for {workspace.name}.
+                </span>
+              </span>
+            )}
+          </span>
+        </div>
+        {engine === 'elevenlabs' && !refused && (
+          <div className={ROW}>
+            <span>ElevenLabs key</span>
+            <span className="flex flex-col gap-2" role="radiogroup" aria-label="ElevenLabs key">
+              <label className="flex cursor-pointer items-start gap-2 text-sm">
+                <input
+                  type="radio"
+                  name={`${workspace.id}-key`}
+                  checked={!dictation.own_key}
+                  onChange={() => onChange({ ...dictation, own_key: false })}
+                  className="mt-1 accent-[var(--accent)]"
+                />
+                <span className="flex flex-col">
+                  <span>This machine's</span>
+                  <span className={SUB}>The key in Settings › Dictation.</span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2 text-sm">
+                <input
+                  type="radio"
+                  name={`${workspace.id}-key`}
+                  checked={Boolean(dictation.own_key)}
+                  onChange={() => onChange({ ...dictation, own_key: true })}
+                  className="mt-1 accent-[var(--accent)]"
+                />
+                <span className="flex flex-col">
+                  <span>Its own</span>
+                  <span className={SUB}>Such as your employer's ElevenLabs account. Kept in this machine's keyring.</span>
+                </span>
+              </label>
+              {dictation.own_key && (
+                <span className="ml-5">
+                  {saved ? (
+                    <KeyField
+                      workspace={workspace.id}
+                      kept={kept}
+                      label={`${workspace.name}'s ElevenLabs API key`}
+                      onKept={() => void queries.invalidateQueries({ queryKey: keys.voice })}
+                    />
+                  ) : (
+                    <span className={SUB}>Save the workspace first, then add its key.</span>
+                  )}
+                </span>
+              )}
+            </span>
+          </div>
+        )}
+      </Section>
+      <p className={cx(SUB, '-mt-3')}>
+        Where takes in {workspace.name}'s threads, chats and pages go. This machine's choice is in{' '}
+        <Link to="/settings/$section" params={{ section: 'dictation' }} className="text-accent-fg underline underline-offset-2">
+          Settings › Dictation
+        </Link>
+        ; the rules below can refuse an engine.
+      </p>
+    </>
   )
 }
 

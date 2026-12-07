@@ -1,6 +1,6 @@
-import type { Preset } from '../api'
+import type { DictationEngine, Preset } from '../api'
 import { PRESETS } from '../agentState'
-import { KNOWN_AGENTS, PRESET_LABELS } from '../rules'
+import { DICTATION_ENGINES, KNOWN_AGENTS, PRESET_LABELS } from '../rules'
 import { Icon, cx } from '../ui'
 import { AgentMark } from './AgentMark'
 
@@ -133,6 +133,52 @@ export function AgentToggles({
           >
             <AgentMark agent={agent.key} className={cx('h-3.5 w-3.5', why && 'opacity-50')} />
             {agent.name}
+            {on && <Icon name="check" className="h-3 w-3 text-accent-fg" />}
+          </button>
+        )
+      })}
+    </span>
+  )
+}
+
+/** Each engine as a chip a rule can allow. */
+export function EngineToggles({
+  label,
+  value,
+  onChange,
+  refused,
+  disabled = false,
+}: {
+  label: string
+  value: DictationEngine[]
+  onChange: (engines: DictationEngine[]) => void
+  refused?: (engine: DictationEngine) => string | undefined
+  disabled?: boolean
+}) {
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {DICTATION_ENGINES.map(({ engine, name, icon }) => {
+        const on = value.includes(engine)
+        const why = refused?.(engine)
+        return (
+          <button
+            key={engine}
+            type="button"
+            role="checkbox"
+            aria-checked={on}
+            aria-label={`${label} ${name}`}
+            title={why}
+            disabled={disabled}
+            onClick={() => onChange(on ? value.filter((kept) => kept !== engine) : [...value, engine])}
+            className={cx(
+              'inline-flex h-7 items-center gap-1.5 rounded-sm border px-2 text-xs max-md:min-h-11',
+              on ? 'border-accent bg-accent-tint text-fg-1' : 'border-line text-fg-2 enabled:hover:bg-surface-2',
+              why && 'border-dashed text-fg-3',
+              disabled && 'cursor-default opacity-60',
+            )}
+          >
+            <Icon name={icon} className="h-3.5 w-3.5" />
+            {name}
             {on && <Icon name="check" className="h-3 w-3 text-accent-fg" />}
           </button>
         )

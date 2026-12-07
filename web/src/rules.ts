@@ -1,7 +1,7 @@
 // A workspace's rules as the web UI shows them (ADR 0065). The daemon
 // enforces them; this only greys out what it would refuse, and says why.
 
-import type { Policy, Preset, WorkspaceView, WorkspacesView } from './api'
+import type { DictationEngine, Policy, Preset, WorkspaceView, WorkspacesView } from './api'
 
 /** The agents rules name, with their CLI's and ACP adapter's ids, as `silt_workspace::KNOWN_AGENTS` lists them. */
 export const KNOWN_AGENTS: { key: string; ids: string[]; name: string }[] = [
@@ -100,6 +100,16 @@ export function rulesLine(policy: Policy): string {
   else if (policy.sandbox) parts.push("agent's sandbox required")
   if (policy.home_locked) parts.push('home locked')
   if (policy.local_only) parts.push(policy.wide_history ? 'local only, history across it' : 'local only, history by project')
+  else if (policy.dictation)
+    parts.push(
+      policy.dictation.length === 0
+        ? 'no dictation'
+        : policy.dictation.includes('elevenlabs')
+          ? policy.dictation.includes('local')
+            ? 'dictation anywhere'
+            : 'dictation through ElevenLabs only'
+          : 'dictation on the machine only',
+    )
   return parts.join(' · ')
 }
 
@@ -130,4 +140,18 @@ export function modeRefused(view: WorkspaceView | undefined, agent: string, mode
   return agentKey(agent) === 'copilot'
     ? undefined
     : `Not known to Silt; ${presetRefused(view, 'full_access')?.toLowerCase() ?? 'refused'}`
+}
+
+/** The engines dictation may use, as rules name and show them (ADR 0168). */
+export const DICTATION_ENGINES: { engine: DictationEngine; name: string; icon: 'mic' | 'cloud' }[] = [
+  { engine: 'local', name: 'On this machine', icon: 'mic' },
+  { engine: 'elevenlabs', name: 'ElevenLabs Scribe', icon: 'cloud' },
+]
+
+/** The engines a rule allows, as the rules table says them. */
+export function enginesText(engines: DictationEngine[] | null): string {
+  if (engines === null) return ''
+  if (engines.length === 0) return 'No dictation'
+  const names = DICTATION_ENGINES.filter(({ engine }) => engines.includes(engine)).map(({ name }) => name)
+  return names.length === DICTATION_ENGINES.length ? 'Any engine' : `${names.join(' and ')} only`
 }

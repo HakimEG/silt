@@ -965,7 +965,7 @@ export function NewThread() {
             onFiles={chosenWhere === 'cloud' ? undefined : attach}
             onRefused={setError}
             commands={chosenWhere === 'cloud' ? undefined : seen?.commands}
-            voice={!hosted()}
+            voice={!hosted() && { workspace: workspace?.workspace.id }}
             below={chosenWhere !== 'cloud' && <AttachedFiles files={attached} onRemove={remove} />}
             tools={
               chosenWhere !== 'cloud' && (

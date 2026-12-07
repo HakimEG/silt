@@ -1,10 +1,21 @@
 // Dictation in the composer (ADR 0061): the microphone's audio goes to the
-// daemon, whose words stay in a preview until the take ends.
+// daemon's speech helper, or to ElevenLabs Scribe where the workspace's
+// choice and rules say so (ADR 0168), and the words stay in a preview until
+// the take ends.
 
 import { useQuery } from '@tanstack/react-query'
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { type VoiceDownload, type VoiceEvent, api, dictationSocket } from './api'
+import {
+  ApiError,
+  type DictationEngine,
+  type DictationPlan,
+  type VoiceDownload,
+  type VoiceEvent,
+  type VoiceWhere,
+  api,
+} from './api'
 import { keys } from './query'
+import { type Line, localLine, scribeLine } from './voiceLine'
 
 const SPEECH_RATE = 16_000
 /** A tenth of a second, so words show as they're said. */
@@ -176,7 +187,7 @@ async function openMicrophone(onSamples: (samples: Float32Array) => void): Promi
 export type DictationPhase = 'idle' | 'offering' | 'downloading' | 'starting' | 'recording' | 'finishing'
 
 interface Take {
-  socket: WebSocket | undefined
+  line: Line | undefined
   closeMicrophone: (() => void) | undefined
   framer: Framer
   phrases: string[]
@@ -192,6 +203,40 @@ interface Take {
 export interface DictationProblem {
   text: string
   tone: 'note' | 'danger'
+  /** The settings that would fix it. */
+  settings?: 'dictation' | 'workspaces'
+}
+
+/** What a first press offers: the speech model's download, or adding Scribe's key. */
+export type DictationOffer = 'model' | 'key'
+
+/** Why a take can't start with `plan`, when it can't. */
+export function planProblem(plan: DictationPlan): DictationProblem | undefined {
+  const refused = plan.engine === 'local' ? plan.refused_local : plan.refused_elevenlabs
+  if (refused) return { text: `${capital(refused)}.`, tone: 'danger', settings: 'workspaces' }
+  if (plan.engine === 'elevenlabs' && plan.offline)
+    return { text: 'Offline: dictation through ElevenLabs is off.', tone: 'note', settings: 'dictation' }
+  return undefined
+}
+
+/** Why Scribe's token couldn't be had, said to the person. */
+export function tokenProblem(failure: unknown): DictationProblem {
+  const unreachable: DictationProblem = { text: "Couldn't reach ElevenLabs. Check the connection and try again.", tone: 'danger' }
+  if (!(failure instanceof ApiError)) return unreachable
+  if (failure.status === 422) return { text: 'ElevenLabs refused the key.', tone: 'danger', settings: 'dictation' }
+  if (failure.status === 502) return unreachable
+  return { text: `${capital(failure.message.replace(/^(offline|no key): /, ''))}.`, tone: 'danger' }
+}
+
+function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/** Where a take's voice goes, for the microphone's title. */
+export function dictationTitle(engine: DictationEngine | undefined, refused?: string | null): string {
+  if (refused) return `${capital(refused)}.`
+  const where = engine === 'elevenlabs' ? 'your voice goes to ElevenLabs' : 'your voice stays on this machine'
+  return `Dictate, or hold ${DICTATION_KEYS.join('+')} to talk; ${where}`
 }
 
 export function microphoneAvailable(): boolean {
@@ -204,19 +249,32 @@ export function microphoneAvailable(): boolean {
  */
 export function useDictation({
   enabled,
+  at,
   composer,
   onBegin,
   onText,
 }: {
   enabled: boolean
+  /** Where a take here would be, whose workspace's choice and rules apply. */
+  at: VoiceWhere
   composer: string
   /** As a take is asked for, before anything of it shows. */
   onBegin?: () => void
   onText: (text: string, send: boolean) => void
 }) {
-  const status = useQuery({ queryKey: keys.voice, queryFn: api.voiceStatus, enabled, staleTime: 30_000 })
-  const available = enabled && status.data?.helper === true && microphoneAvailable()
+  const thread = at.thread
+  const workspace = at.workspace
+  const status = useQuery({
+    queryKey: keys.voiceAt(thread, workspace),
+    queryFn: () => api.voiceStatus({ thread, workspace }),
+    enabled,
+    staleTime: 30_000,
+  })
+  const plan = status.data?.plan
+  const available = enabled && microphoneAvailable() && (status.data?.helper === true || plan?.engine === 'elevenlabs')
   const [phase, setPhase] = useState<DictationPhase>('idle')
+  const [offer, setOffer] = useState<DictationOffer>('model')
+  const [engine, setEngine] = useState<DictationEngine>()
   const [phrases, setPhrases] = useState<string[]>([])
   const [partial, setPartial] = useState('')
   const [problem, setProblem] = useState<DictationProblem>()
@@ -249,7 +307,7 @@ export function useDictation({
     current.timers.forEach(clearTimeout)
     current.closeMicrophone?.()
     current.closeMicrophone = undefined
-    current.socket?.close()
+    current.line?.close()
     if (take.current === current) take.current = null
   }, [])
 
@@ -274,9 +332,7 @@ export function useDictation({
       current.send = send
       current.closeMicrophone()
       current.closeMicrophone = undefined
-      const rest = current.framer.rest()
-      if (rest && current.socket?.readyState === WebSocket.OPEN) current.socket.send(rest.buffer as ArrayBuffer)
-      current.socket?.send('finish')
+      current.line?.finish(current.framer.rest())
       setPhase('finishing')
       current.timers.push(setTimeout(() => fail(current, 'Dictation took too long to finish.'), FINISH_WAIT_MS))
     },
@@ -311,52 +367,78 @@ export function useDictation({
     [clear, fail, release],
   )
 
-  const begin = useCallback(async () => {
-    const current: Take = {
-      socket: undefined,
-      closeMicrophone: undefined,
-      framer: new Framer(FRAME_SAMPLES),
-      phrases: [],
-      peak: 0,
-      send: false,
-      endWhenOpen: false,
-      timers: [],
-    }
-    take.current = current
-    setPhase('starting')
-    let closeMicrophone: () => void
-    try {
-      closeMicrophone = await openMicrophone((samples) => {
-        for (const sample of samples) current.peak = Math.max(current.peak, Math.abs(sample))
-        for (const frame of current.framer.push(samples)) {
-          if (take.current === current) setLevels((shown) => [...shown.slice(1 - LEVELS_KEPT), level(frame)])
-          if (current.socket?.readyState === WebSocket.OPEN) current.socket.send(frame.buffer as ArrayBuffer)
-        }
-      })
-    } catch (failure) {
-      fail(current, microphoneProblem(failure))
-      return
-    }
-    if (take.current !== current) {
-      closeMicrophone()
-      return
-    }
-    current.closeMicrophone = closeMicrophone
-    const socket = dictationSocket()
-    current.socket = socket
-    socket.onmessage = (message: MessageEvent<string>) => onEvent(current, JSON.parse(message.data) as VoiceEvent)
-    socket.onclose = () => fail(current, 'Dictation stopped unexpectedly.')
-    socket.onopen = () => {
-      if (take.current !== current) return
-      setPhase('recording')
-      setSince(Date.now())
-      current.timers.push(setTimeout(() => take.current === current && current.peak === 0 && setQuiet(true), QUIET_AFTER_MS))
-      if (current.endWhenOpen) finish(current, current.send)
-    }
-    current.timers.push(setTimeout(() => finish(current, false), LONGEST_TAKE_MS))
-  }, [fail, finish, onEvent])
+  /** Runs a take through the line `open` makes, which may first need a token. */
+  const begin = useCallback(
+    async (open: () => Promise<Line>) => {
+      const opening = open()
+      // A failure before the line is wanted is caught where it is.
+      opening.catch(() => undefined)
+      const current: Take = {
+        line: undefined,
+        closeMicrophone: undefined,
+        framer: new Framer(FRAME_SAMPLES),
+        phrases: [],
+        peak: 0,
+        send: false,
+        endWhenOpen: false,
+        timers: [],
+      }
+      take.current = current
+      setPhase('starting')
+      let closeMicrophone: () => void
+      try {
+        closeMicrophone = await openMicrophone((samples) => {
+          for (const sample of samples) current.peak = Math.max(current.peak, Math.abs(sample))
+          for (const frame of current.framer.push(samples)) {
+            if (take.current === current) setLevels((shown) => [...shown.slice(1 - LEVELS_KEPT), level(frame)])
+            if (current.line?.ready()) current.line.send(frame)
+          }
+        })
+      } catch (failure) {
+        fail(current, microphoneProblem(failure))
+        return
+      }
+      if (take.current !== current) {
+        closeMicrophone()
+        return
+      }
+      current.closeMicrophone = closeMicrophone
+      let line: Line
+      try {
+        line = await opening
+      } catch (failure) {
+        if (take.current !== current) return
+        release(current)
+        clear()
+        setProblem(tokenProblem(failure))
+        return
+      }
+      if (take.current !== current) {
+        line.close()
+        return
+      }
+      current.line = line
+      line.onevent = (event) => onEvent(current, event)
+      line.onclose = (why) => fail(current, why ?? 'Dictation stopped unexpectedly.')
+      const opened = () => {
+        if (take.current !== current) return
+        setPhase('recording')
+        setSince(Date.now())
+        current.timers.push(setTimeout(() => take.current === current && current.peak === 0 && setQuiet(true), QUIET_AFTER_MS))
+        if (current.endWhenOpen) finish(current, current.send)
+      }
+      // It may have opened while the microphone did.
+      if (line.ready()) opened()
+      else line.onopen = opened
+      current.timers.push(setTimeout(() => finish(current, false), LONGEST_TAKE_MS))
+    },
+    [clear, fail, finish, onEvent, release],
+  )
 
-  /** Starts a take, or offers the model first where it isn't here yet. */
+  /**
+   * Starts a take with the engine that applies here, or says why it can't: refused by the workspace's rules,
+   * offline, or with the model or Scribe's key still to get.
+   */
   const start = useCallback(async () => {
     setProblem(undefined)
     if (phase === 'offering') {
@@ -365,21 +447,36 @@ export function useDictation({
     }
     if (phase !== 'idle') return
     latestOnBegin.current?.()
+    let now
     try {
-      const now = await api.voiceStatus()
-      if (now.model) await begin()
-      else setPhase('offering')
+      now = await api.voiceStatus({ thread, workspace })
     } catch {
       setProblem({ text: 'Silt could not reach the speech helper.', tone: 'danger' })
+      return
     }
-  }, [begin, phase])
+    const where = { thread, workspace }
+    const why = planProblem(now.plan)
+    setEngine(now.plan.engine)
+    if (why) setProblem(why)
+    else if (now.plan.engine === 'elevenlabs') {
+      if (now.plan.key) await begin(() => api.voiceToken(where).then((take) => scribeLine(take.url)))
+      else {
+        setOffer('key')
+        setPhase('offering')
+      }
+    } else if (now.model) await begin(() => Promise.resolve(localLine(where)))
+    else {
+      setOffer('model')
+      setPhase('offering')
+    }
+  }, [begin, phase, thread, workspace])
 
   /** Ends the take, the words going into the draft, and sent with it when `send`. */
   const end = useCallback(
     (send: boolean) => {
       const current = take.current
       if (!current) return
-      if (current.closeMicrophone && current.socket?.readyState === WebSocket.OPEN) finish(current, send)
+      if (current.closeMicrophone && current.line?.ready()) finish(current, send)
       else {
         current.endWhenOpen = true
         current.send = send
@@ -428,14 +525,14 @@ export function useDictation({
   const startDownload = useCallback(async () => {
     setPhase('downloading')
     setDownload(undefined)
-    await api.voiceModel().catch(() => undefined)
-  }, [])
+    await api.voiceModel({ thread, workspace }).catch(() => undefined)
+  }, [thread, workspace])
 
   useEffect(() => {
     if (phase !== 'downloading') return undefined
     const poll = setInterval(() => {
       api
-        .voiceStatus()
+        .voiceStatus({ thread, workspace })
         .then((now) => {
           setDownload(now.download ?? undefined)
           if (now.model) setPhase('idle')
@@ -447,7 +544,7 @@ export function useDictation({
         .catch(() => undefined)
     }, DOWNLOAD_POLL_MS)
     return () => clearInterval(poll)
-  }, [phase])
+  }, [phase, thread, workspace])
 
   // A take belongs to the composer it began in.
   useEffect(() => discard, [composer, discard])
@@ -469,6 +566,13 @@ export function useDictation({
 
   return {
     available,
+    /** The engine a take here uses, as last asked; where the voice goes. */
+    engine: engine ?? plan?.engine,
+    /** Why this workspace's rules refuse its engine, for the microphone's title. */
+    refused: plan ? (plan.engine === 'local' ? plan.refused_local : plan.refused_elevenlabs) : null,
+    /** The workspace whose key Scribe would use, where it keeps its own. */
+    ownKey: plan?.own_key ? plan.workspace_name : null,
+    offer,
     phase,
     phrases,
     partial,
@@ -503,20 +607,37 @@ export type Dictation = ReturnType<typeof useDictation>
 /** A take a page started through `dictation` (ADR 0079): stopping it waits for the last words. */
 export type PageTake = { stop: () => Promise<void> }
 
+/** Where a page's take would go, for its consent prompt: the engine its thread's workspace uses (ADR 0168). */
+export async function pageEngine(thread: string): Promise<DictationEngine> {
+  return (await api.voiceStatus({ thread })).plan.engine
+}
+
 /**
- * A take for a page: the microphone to the daemon's speech helper, its live guesses and settled phrases told to
- * `heard`, until stopped, too long, or failed. Rejects when the speech helper has no model yet or the microphone won't
- * open.
+ * A take for a page in `thread`: the microphone to the engine its workspace uses, its live guesses and settled phrases
+ * told to `heard`, until stopped, too long, or failed. Rejects where it can't start: refused, offline, without the
+ * speech model or Scribe's key, or with a microphone that won't open.
  */
-export async function pageTake(heard: {
-  partial: (text: string) => void
-  final: (text: string) => void
-  ended: (reason: string) => void
-}): Promise<PageTake> {
-  const status = await api.voiceStatus()
-  if (!status.model) throw new Error("Silt's speech model isn't downloaded yet; dictate once in the composer to get it.")
+export async function pageTake(
+  thread: string,
+  heard: { partial: (text: string) => void; final: (text: string) => void; ended: (reason: string) => void },
+): Promise<PageTake> {
+  const status = await api.voiceStatus({ thread })
+  const why = planProblem(status.plan)
+  if (why) throw new Error(why.text)
+  let opening: Promise<Line>
+  if (status.plan.engine === 'elevenlabs') {
+    if (!status.plan.key) throw new Error("Dictation goes through ElevenLabs here, and its key isn't added yet.")
+    opening = api.voiceToken({ thread }).then(
+      (take) => scribeLine(take.url),
+      (failure: unknown) => Promise.reject(new Error(tokenProblem(failure).text)),
+    )
+  } else {
+    if (!status.model) throw new Error("Silt's speech model isn't downloaded yet; dictate once in the composer to get it.")
+    opening = Promise.resolve(localLine({ thread }))
+  }
+  opening.catch(() => undefined)
   const framer = new Framer(FRAME_SAMPLES)
-  let socket: WebSocket | null = null
+  let line: Line | null = null
   let over = false
   let finished: () => void = () => undefined
   const done = new Promise<void>((resolve) => (finished = resolve))
@@ -524,31 +645,33 @@ export async function pageTake(heard: {
     if (over) return
     over = true
     closeMicrophone()
-    socket?.close()
+    line?.close()
     finished()
     heard.ended(reason)
   }
   const closeMicrophone = await openMicrophone((samples) => {
-    for (const frame of framer.push(samples)) if (socket?.readyState === WebSocket.OPEN) socket.send(frame.buffer as ArrayBuffer)
+    for (const frame of framer.push(samples)) if (line?.ready()) line.send(frame)
   })
-  socket = dictationSocket()
-  socket.onmessage = (message: MessageEvent<string>) => {
-    const event = JSON.parse(message.data) as VoiceEvent
+  try {
+    line = await opening
+  } catch (failure) {
+    closeMicrophone()
+    throw failure
+  }
+  line.onevent = (event: VoiceEvent) => {
     if (event.kind === 'partial') heard.partial(event.text)
     else if (event.kind === 'segment') heard.final(event.text)
     else if (event.kind === 'failed') end('failed')
     else if (event.kind === 'done') end('stopped')
   }
-  socket.onclose = () => end('failed')
+  line.onclose = () => end('failed')
   const longest = setTimeout(() => void stop(), LONGEST_TAKE_MS)
   const stop = async () => {
     clearTimeout(longest)
     if (over) return
     closeMicrophone()
-    const rest = framer.rest()
-    if (socket?.readyState === WebSocket.OPEN) {
-      if (rest) socket.send(rest.buffer as ArrayBuffer)
-      socket.send('finish')
+    if (line?.ready()) {
+      line.finish(framer.rest())
       setTimeout(() => end('stopped'), FINISH_WAIT_MS)
       await done
     } else end('stopped')

@@ -4,6 +4,7 @@
 - Date: 2026-11-10
 - Amended by: [ADR 0062](0062-the-composer-plus-and-enter.md) (the words at the caret, the take's bar, Ctrl+M; no Send when I stop talking)
 - Amended by: [ADR 0079](0079-voice-in-a-page.md): an artifact's page can dictate through the holding page's take
+- Amended by: [ADR 0168](0168-dictation-through-elevenlabs-scribe.md): ElevenLabs Scribe beside the local model
 
 ## Context
 People want to talk to the composer rather than type. Most of all in the Linux desktop app, where the webview has no speech recognition of its own. Three things had to be decided: which engine, where it runs, and what reaches the draft and when.
