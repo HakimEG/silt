@@ -43,7 +43,7 @@ Silt is an open-source (AGPL-3.0), self-hostable workspace for coding with agent
   - `silt-os`: what each OS does its own way (Windows' pipe and DACLs, detaching, links, WSL paths). The only crate with `unsafe`; platform code goes here rather than as `cfg`s in the others (ADR 0045).
 - **Wiring:**
   - `silt-web`: the embedded web UI; its `build.rs` builds `web/dist` when missing (`SILT_SKIP_WEB_BUILD=1` skips it);
-  - `silt-daemon`: one machine's capture, watchers, sync, control channel, ACP agents and web API (`/api`);
+  - `silt-daemon`: one machine's capture, watchers, sync, control channel, ACP agents and web API (`/api`). It runs as two sides, the agent's and the files', each a `Core` on its own loop (ADR 0169);
   - `silt-server`: sync, accounts, search, inbox, git mirror, the hosted app's `/app/api`, the forge bridge and the Agent SDK session store (ADR 0042). It never touches checkouts or agents;
   - `silt-cli`: the `silt` binary, linking both;
   - `silt-desktop`: the Tauri 2 app, its own workspace as it needs WebKitGTK. It runs `silt open --no-browser` and shows the UI (ADR 0041);
@@ -98,6 +98,7 @@ Each one fails a test while it's out of date. Never edit them by hand.
 - **The two serving modes.** The daemon's `/api` and the server's `/app/api` answer the same client. A change to what the UI reads needs both, through `silt_proto::view`.
 - **The protocol version.** A change to the wire format bumps `silt_proto::PROTOCOL` and `CHANGELOG.md`'s `Protocol version` line with it (a test holds them equal), and its changelog entry says to update every machine and the server together.
 - **Capture without a daemon.** Capture must stay correct with no daemon running. Put capture logic in the shared step, never only in the daemon's path (ADR 0018).
+- **The daemon's two sides** (ADR 0169). The agent's side never waits for the files' side: it asks through `files.rs`'s doorway and goes on, and `Core::files_side()` refuses files' work reached there. A request is answered by the side `Request::routed` names. What one side keeps for the other to read (sessions' state, how far behind files are) is published at the end of its turns, so check which side a new field is written and read on.
 - **Peer content is untrusted.** Deltas come from possibly hostile peers. Writes to disk go through `silt_checkout::is_writable`, and ids are checked before they become file names or arguments (ADR 0016).
 - **The gate runs on the pull request** (ADR 0130, ADR 0131): CI runs the whole gate on every push, and `/claude merge` merges once it passed. Running `scripts/gate.sh` locally is optional; `scripts/gate.sh --quick` takes a few minutes and catches most of what CI would.
 - **Screen references** are compared against the perf build, as the gate runs them: take them with `pnpm -C web e2e:update` and `SILT` set to the perf binary's absolute path, since the debug build renders some screens differently.

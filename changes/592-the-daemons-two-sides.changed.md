@@ -1,0 +1,3 @@
+- The daemon talks to agents and records files on two loops of its own, so an agent's thread, its permission requests and questions, `silt` commands and switching machines no longer wait while a large change is listed, read or written (ADR 0169).
+  - A prompt waits at most 2 seconds for the changes of the turn before to be recorded; past that they show under the new turn.
+  - `SILT_TWO_SIDES=0` keeps a daemon on one loop.
