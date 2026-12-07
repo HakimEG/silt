@@ -76,12 +76,17 @@ fn stopped(_pid: u32) -> bool {
     true
 }
 
-/// Whether anyone holds the capture lock right now.
+/// Whether anyone holds a lock writers take turns through right now: the
+/// capture lock, or the one a daemon's files' side takes for its turns
+/// (ADR 0169).
 fn capture_lock_free(machine: &Machine) -> bool {
-    let file = fs::OpenOptions::new().write(true).open(machine.silt_home.join("capture.lock")).expect("opens");
-    let free = file.try_lock().is_ok();
-    let _ = file.unlock();
-    free
+    ["capture.lock", "files.lock"].iter().all(|name| {
+        let file =
+            fs::OpenOptions::new().create(true).truncate(false).write(true).open(machine.silt_home.join(name)).expect("opens");
+        let free = file.try_lock().is_ok();
+        let _ = file.unlock();
+        free
+    })
 }
 
 /// One tool call made the session's only edit, and the turn finished.

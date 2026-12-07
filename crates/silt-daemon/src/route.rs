@@ -5,7 +5,7 @@
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::core::{Event, to_response};
+use crate::core::{CoreError, Event, to_response};
 use crate::protocol::{Request, Response};
 use crate::sides::Reach;
 
@@ -28,7 +28,7 @@ impl Request {
                 Routed::Carried => Routed::Agent,
                 side => side,
             },
-            Self::StartSession { .. } | Self::AcpStart { .. } => Routed::Carried,
+            Self::StartSession { .. } | Self::AcpStart { .. } | Self::DesignStart(_) => Routed::Carried,
             Self::Record { .. }
             | Self::Recording { .. }
             | Self::StopRecording { .. }
@@ -120,6 +120,36 @@ impl Doors {
     }
 }
 
+/// Starts an agent: checked by the agent's side, its place made ready by
+/// the files' side unless its thread has a checkout here already, then
+/// started by the agent's side.
+async fn start_agent(
+    agents: &Reach,
+    files: &Reach,
+    thread: Option<String>,
+    clone: Option<std::path::PathBuf>,
+    agent: String,
+    options: crate::protocol::StartOptions,
+) -> Result<String, CoreError> {
+    let (plan, placed) = agents
+        .call(move |core| {
+            Box::pin(async move {
+                let plan = core.acp_start_plan(thread.as_deref(), clone.as_deref(), &agent, options)?;
+                let placed = core.placed_already(&plan.place).await?;
+                Ok::<_, CoreError>((plan, placed))
+            })
+        })
+        .await??;
+    let placed = match placed {
+        Some(placed) => placed,
+        None => {
+            let place = plan.place.clone();
+            files.call(move |core| Box::pin(core.place_agent(place))).await??
+        }
+    };
+    agents.call(move |core| Box::pin(core.acp_start_placed(plan, placed))).await?
+}
+
 /// Answers a request that needs both sides, asking each for its part in
 /// turn.
 async fn carry(agents: &Reach, files: &Reach, request: Request) -> Response {
@@ -160,31 +190,15 @@ async fn carry(agents: &Reach, files: &Reach, request: Request) -> Response {
             to_response(started)
         }
         Request::AcpStart { thread, clone, agent, options } => {
+            to_response(start_agent(agents, files, thread, clone, agent, options).await)
+        }
+        Request::DesignStart(start) => {
             let started = async {
-                let plan = agents
-                    .call(move |core| {
-                        Box::pin(async move { core.acp_start_plan(thread.as_deref(), clone.as_deref(), &agent, options) })
-                    })
-                    .await??;
-                // A thread with a checkout here starts on the agent's side
-                // alone; another's place is made ready by the files' side.
-                let (plan, placed) = agents
-                    .call(move |core| {
-                        Box::pin(async move {
-                            let plan = plan;
-                            let placed = core.placed_already(&plan.place).await?;
-                            Ok::<_, crate::core::CoreError>((plan, placed))
-                        })
-                    })
-                    .await??;
-                let placed = match placed {
-                    Some(placed) => placed,
-                    None => {
-                        let place = plan.place.clone();
-                        files.call(move |core| Box::pin(core.place_agent(place))).await??
-                    }
-                };
-                agents.call(move |core| Box::pin(core.acp_start_placed(plan, placed))).await?
+                let plan = agents.call(move |core| Box::pin(async move { core.design_plan(start) })).await??;
+                let thread = start_agent(agents, files, None, plan.clone, plan.agent, plan.options).await?;
+                let (noted, made) = (thread.clone(), plan.made);
+                agents.call(move |core| Box::pin(async move { core.design_started(&noted, made) })).await??;
+                Ok::<_, CoreError>(thread)
             }
             .await;
             to_response(started)
