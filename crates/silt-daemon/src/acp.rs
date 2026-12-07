@@ -703,8 +703,23 @@ impl Core {
         thread: Option<&str>,
         clone: Option<&Path>,
         agent: &str,
-        mut options: StartOptions,
+        options: StartOptions,
     ) -> Result<String, CoreError> {
+        let plan = self.acp_start_plan(thread, clone, agent, options)?;
+        let placed = self.place_agent(plan.place.clone()).await?;
+        self.acp_start_placed(plan, placed).await
+    }
+
+    /// The agent's side's first part of starting an agent: what's asked is
+    /// checked, and where the agent is to run is named for the files' side
+    /// to make ready (ADR 0169).
+    pub(crate) fn acp_start_plan(
+        &mut self,
+        thread: Option<&str>,
+        clone: Option<&Path>,
+        agent: &str,
+        mut options: StartOptions,
+    ) -> Result<StartPlan, CoreError> {
         let info = std::iter::once(registry::local_agent(&silt_exe()))
             .chain(registry::all(&self.data_dir))
             .find(|candidate| candidate.id == agent)
@@ -744,7 +759,7 @@ impl Core {
         {
             return Err(CoreError::Invalid("a chat starts in a folder of its own, not in a thread or clone".into()));
         }
-        let (thread, checkout_id, checkout) = match (thread, clone) {
+        let place = match (thread, clone) {
             (Some(selector), _) => {
                 if options.base.is_some() || options.here || options.visibility.is_some() || continues.is_some() {
                     return Err(CoreError::Invalid(
@@ -755,35 +770,54 @@ impl Core {
                 if self.acp.get(&thread).is_some_and(|run| run.state.running()) {
                     return Err(CoreError::Invalid("an agent is already running in this thread".into()));
                 }
+                Place::Thread(thread)
+            }
+            (None, Some(clone)) => Place::Clone { clone: clone.to_owned(), here: options.here, base: options.base.clone() },
+            (None, None) if options.chat => {
+                if options.preset.is_none() {
+                    options.preset = Some(crate::chats::settings(&self.data_dir).preset);
+                }
+                Place::Chat { prompt: options.prompt.clone().unwrap_or_default(), workspace: workspace.id.as_str().to_owned() }
+            }
+            (None, None) => return Err(CoreError::Invalid("pick a thread or a clone to start the agent in".into())),
+        };
+        Ok(StartPlan { info, options, workspace, attachments, continues, copy_to, reach, place })
+    }
+
+    /// The files' side's part of starting an agent: the thread's checkout,
+    /// with what changed in it meanwhile taken in, or a new thread's.
+    pub(crate) async fn place_agent(&mut self, place: Place) -> Result<AgentPlaced, CoreError> {
+        let (thread, checkout_id, checkout) = match place {
+            Place::Thread(thread) => {
                 let (checkout_id, checkout) = self.checkout_for_agent(thread).await?;
                 self.take_in_what_changed_meanwhile(checkout_id).await?;
                 (thread, checkout_id, checkout)
             }
-            (None, Some(clone)) => {
-                let created = self.create_thread(clone, !options.here, false, options.base.as_deref()).await?;
+            Place::Clone { clone, here, base } => {
+                let created = self.create_thread(&clone, !here, false, base.as_deref()).await?;
                 if let Some(commit) = created.head {
                     self.record_bundle(created.family, created.thread, &created.repo, commit, &[]).await?;
                 }
-                if let Some(visibility) = options.visibility.clone() {
-                    self.register_thread_now(created.thread).await?;
-                    self.set_visibility(clone, Some(&created.thread.to_string()), visibility).await?;
-                }
                 (created.thread, created.checkout_id, created.checkout)
             }
-            (None, None) if options.chat => {
-                let folder = crate::chats::new_folder_in(
-                    &self.data_dir,
-                    options.prompt.as_deref().unwrap_or_default(),
-                    Some(workspace.id.as_str()),
-                )?;
+            Place::Chat { prompt, workspace } => {
+                let folder = crate::chats::new_folder_in(&self.data_dir, &prompt, Some(workspace.as_str()))?;
                 let created = self.create_thread(&folder, false, false, None).await?;
-                if options.preset.is_none() {
-                    options.preset = Some(crate::chats::settings(&self.data_dir).preset);
-                }
                 (created.thread, created.checkout_id, created.checkout)
             }
-            (None, None) => return Err(CoreError::Invalid("pick a thread or a clone to start the agent in".into())),
         };
+        Ok(AgentPlaced { thread, checkout_id, checkout })
+    }
+
+    /// The agent's side's second part: the agent started where the files'
+    /// side made ready.
+    pub(crate) async fn acp_start_placed(&mut self, plan: StartPlan, placed: AgentPlaced) -> Result<String, CoreError> {
+        let StartPlan { info, mut options, workspace, attachments, continues, copy_to, reach, place } = plan;
+        let AgentPlaced { thread, checkout_id, checkout } = placed;
+        if let (Place::Clone { clone, .. }, Some(visibility)) = (&place, options.visibility.clone()) {
+            self.register_thread_now(thread).await?;
+            self.set_visibility(clone, Some(&thread.to_string()), visibility).await?;
+        }
         if let Some(chat) = continues
             && let (Some(to), Some(from)) = (&copy_to, self.chat_folder_here(chat))
         {
@@ -3405,6 +3439,38 @@ fn streamed_only(run: &AcpRun, event: &AcpEvent) -> Option<(AgentState, Option<S
         _ => false,
     };
     adds.then(|| (run.shown(), run.error.clone()))
+}
+
+/// Where an agent is to run, for the files' side to make ready.
+#[derive(Debug, Clone)]
+pub(crate) enum Place {
+    /// The thread's checkout, made from a clone if this machine has none.
+    Thread(ThreadId),
+    /// A new thread of `clone`, in the clone itself with `here`.
+    Clone { clone: PathBuf, here: bool, base: Option<String> },
+    /// A new chat, in a folder of its own.
+    Chat { prompt: String, workspace: String },
+}
+
+/// Where the files' side made an agent's place ready.
+#[derive(Debug, Clone)]
+pub(crate) struct AgentPlaced {
+    pub(crate) thread: ThreadId,
+    pub(crate) checkout_id: CheckoutId,
+    pub(crate) checkout: PathBuf,
+}
+
+/// An agent's start as the agent's side checked it, to go on from once the
+/// files' side has made its place ready (ADR 0169).
+pub(crate) struct StartPlan {
+    info: silt_acp::registry::AgentInfo,
+    options: StartOptions,
+    workspace: silt_workspace::Workspace,
+    attachments: Given,
+    continues: Option<ThreadId>,
+    copy_to: Option<PathBuf>,
+    reach: Option<silt_workspace::Reach>,
+    pub(crate) place: Place,
 }
 
 #[cfg(test)]

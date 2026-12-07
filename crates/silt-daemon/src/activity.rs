@@ -1,0 +1,143 @@
+//! What the agent's side tells the files' side of its sessions (ADR 0169):
+//! who is at work where, and which tool of theirs is open or just closed.
+//! The files' side credits what a watcher finds from it, as the one core
+//! did from its own sessions, without asking the agent's side anything.
+
+use std::collections::HashSet;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Instant;
+
+use silt_agents::Capture;
+use silt_store::CheckoutId;
+use silt_types::ThreadId;
+
+use crate::attribution;
+use crate::core::Core;
+
+/// One session as attribution reads it.
+#[derive(Debug, Clone)]
+pub(crate) struct Working {
+    pub(crate) agent: String,
+    pub(crate) session: String,
+    pub(crate) thread: ThreadId,
+    pub(crate) checkout: CheckoutId,
+    pub(crate) capture: Capture,
+    pub(crate) live: bool,
+    pub(crate) in_turn: bool,
+    pub(crate) open_tool: Option<String>,
+    pub(crate) closed_tool: Option<(String, Instant)>,
+    pub(crate) turn_closed: Option<Instant>,
+}
+
+/// An agent that is running but hasn't written its session yet.
+#[derive(Debug, Clone)]
+pub(crate) struct Starting {
+    pub(crate) agent: String,
+    pub(crate) thread: ThreadId,
+    pub(crate) checkout: CheckoutId,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Activity {
+    pub(crate) sessions: Vec<Working>,
+    pub(crate) pending: Vec<Starting>,
+    /// The threads an agent works in.
+    pub(crate) at_work: HashSet<ThreadId>,
+}
+
+impl Activity {
+    /// The sessions at any of the checkouts `here`, as attribution takes
+    /// them, for a change in `thread`'s checkout.
+    pub(crate) fn states(&self, here: &HashSet<CheckoutId>, thread: ThreadId) -> Vec<attribution::SessionState<'_>> {
+        self.sessions
+            .iter()
+            .filter(|session| here.contains(&session.checkout))
+            .map(|session| attribution::SessionState {
+                agent: &session.agent,
+                session: &session.session,
+                own: session.thread == thread,
+                capture: session.capture,
+                live: session.live,
+                in_turn: session.in_turn,
+                open_tool: session.open_tool.as_deref(),
+                closed_tool: session.closed_tool.as_ref().map(|(tool, at)| (tool.as_str(), *at)),
+                turn_closed: session.turn_closed,
+            })
+            .collect()
+    }
+
+    /// The agent starting at one of the checkouts `here`, its own thread's
+    /// before another's.
+    pub(crate) fn starting(&self, here: &HashSet<CheckoutId>, thread: ThreadId) -> Option<attribution::Pending<'_>> {
+        self.pending
+            .iter()
+            .filter(|pending| here.contains(&pending.checkout))
+            .min_by_key(|pending| pending.thread != thread)
+            .map(|pending| attribution::Pending { agent: &pending.agent, own: pending.thread == thread })
+    }
+
+    /// Whether a running agent on `checkout` marks its turns only in its
+    /// transcript.
+    pub(crate) fn marks_from_transcripts(&self, checkout: CheckoutId) -> bool {
+        self.pending.iter().any(|pending| pending.checkout == checkout)
+            || self
+                .sessions
+                .iter()
+                .any(|session| session.checkout == checkout && session.live && session.capture != Capture::Hooks)
+    }
+}
+
+/// The latest the agent's side told, shared with the files' side.
+#[derive(Clone, Default)]
+pub(crate) struct Told(Arc<RwLock<Arc<Activity>>>);
+
+impl Told {
+    pub(crate) fn now(&self) -> Arc<Activity> {
+        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn tell(&self, activity: Activity) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(activity);
+    }
+}
+
+impl Core {
+    /// Tells the files' side how the sessions stand, at the end of each of
+    /// the agent's side's turns.
+    pub(crate) fn tell_files(&self) {
+        let sessions = self
+            .sessions
+            .iter()
+            .filter(|session| session.live || session.in_turn || session.closed_tool.is_some() || session.turn_closed.is_some())
+            .map(|session| Working {
+                agent: session.record.agent.clone(),
+                session: session.record.session_id.clone(),
+                thread: session.record.thread,
+                checkout: session.record.checkout_id,
+                capture: session.agent.capture(),
+                live: session.live,
+                in_turn: session.in_turn,
+                open_tool: self.open_tool(&session.record.session_id).map(str::to_owned),
+                closed_tool: session.closed_tool.clone(),
+                turn_closed: session.turn_closed,
+            })
+            .collect();
+        let pending = self
+            .pending
+            .iter()
+            .map(|pending| Starting {
+                agent: pending.agent.id().to_owned(),
+                thread: pending.thread,
+                checkout: pending.checkout_id,
+            })
+            .collect();
+        let at_work = self
+            .acp
+            .keys()
+            .copied()
+            .chain(self.pending.iter().map(|pending| pending.thread))
+            .chain(self.sessions.iter().filter(|session| session.live).map(|session| session.record.thread))
+            .collect();
+        self.told.tell(Activity { sessions, pending, at_work });
+    }
+}

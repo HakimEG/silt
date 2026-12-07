@@ -128,7 +128,8 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     listen_for_agents(&crate::paths::agents_socket_in(data_dir), doors(false))?;
     // Without a turn, so hooks capturing meanwhile don't wait on a long
     // load; what they store is taken in at the first turn.
-    let role = files_reach.clone().map(|other| Role { side: Side::Agent, other, log: log.clone() });
+    let told = crate::activity::Told::default();
+    let role = files_reach.clone().map(|other| Role { side: Side::Agent, other, log: log.clone(), told: told.clone() });
     let mut core = match Core::load_behind(front.clone(), store.clone(), actor, data_dir, events.clone(), role).await {
         Ok(core) => core,
         Err(error) => {
@@ -148,7 +149,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     // The files' side loads once the agent's has, which does what's done
     // once for the daemon.
     let files_side = files.map(|((files_events, files_inbox), files_views)| {
-        let role = Role { side: Side::Files, other: Reach::new(events.clone()), log };
+        let role = Role { side: Side::Files, other: Reach::new(events.clone()), log, told };
         let ticked = files_events.clone();
         let (store, data_dir) = (store.clone(), data_dir.to_owned());
         let runtime = tokio::runtime::Handle::current();
@@ -346,6 +347,9 @@ async fn turns(
         }
         if core.is_agents() {
             core.tell_front();
+        }
+        if core.side == Some(Side::Agent) {
+            core.tell_files();
         }
         if let Err(error) = core.end_turn().await {
             warn!(%error, "could not note what the store holds");

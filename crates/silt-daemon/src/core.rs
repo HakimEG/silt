@@ -371,6 +371,8 @@ pub struct Core {
     pub(crate) side: Option<crate::log_hub::Side>,
     /// The way to the daemon's other side, when it has two (ADR 0169).
     pub(crate) other: Option<crate::sides::Reach>,
+    /// How the agent's side's sessions stand, as it last told (ADR 0169).
+    pub(crate) told: crate::activity::Told,
     /// The store's count of thread and checkout rows written, as last
     /// read here: the daemon's other side writes them too.
     pub(crate) records_seen: u64,
@@ -866,9 +868,9 @@ impl Core {
         front: Option<crate::front::FrontDoor>,
         role: Option<crate::sides::Role>,
     ) -> Result<Self, CoreError> {
-        let (side, other, log) = match role {
-            Some(role) => (Some(role.side), Some(role.other), role.log),
-            None => (None, None, crate::log_hub::LogHub::new(store.clone())),
+        let (side, other, log, told) = match role {
+            Some(role) => (Some(role.side), Some(role.other), role.log, role.told),
+            None => (None, None, crate::log_hub::LogHub::new(store.clone()), crate::activity::Told::default()),
         };
         // Only the daemon is given one, to answer from before it has loaded.
         let resident = front.is_some();
@@ -942,6 +944,7 @@ impl Core {
             stale_digests: Vec::new(),
             side,
             other,
+            told,
             records_seen: 0,
             unapplied: HashMap::new(),
             watchers: front.watchers(),
@@ -2011,7 +2014,9 @@ impl Core {
             self.settle_changes(checkout, paths, noticed);
             return;
         }
-        self.tail_marked_sessions(checkout).await;
+        // The agent's side reads transcripts; with two sides it's nudged to,
+        // and has told how its sessions stand.
+        self.to_agent(move |agents| Box::pin(agents.tail_marked_sessions(checkout))).await;
         // What the marks just read asked of the checkout comes before what
         // the watcher heard, as it was theirs.
         if let Err(error) = self.work_through_files().await {
@@ -2176,6 +2181,9 @@ impl Core {
 
     /// Whether an agent works in the thread: running, starting, or awaited.
     pub(crate) fn agent_at_work(&self, thread: ThreadId) -> bool {
+        if self.side == Some(crate::log_hub::Side::Files) {
+            return self.told.now().at_work.contains(&thread);
+        }
         self.running(thread).is_ok()
             || self.pending.iter().any(|pending| pending.thread == thread)
             || self.sessions.iter().any(|session| session.record.thread == thread && session.live)

@@ -1518,6 +1518,9 @@ impl Core {
     /// Whether a running agent on `checkout` marks its turns only in its
     /// transcript.
     pub(crate) fn marks_from_transcripts(&self, checkout: CheckoutId) -> bool {
+        if self.side == Some(crate::log_hub::Side::Files) {
+            return self.told.now().marks_from_transcripts(checkout);
+        }
         self.pending.iter().any(|pending| pending.checkout_id == checkout)
             || self.sessions.iter().any(|session| {
                 session.record.checkout_id == checkout && session.live && session.agent.capture() != Capture::Hooks
@@ -1553,9 +1556,16 @@ impl Core {
             return false;
         };
         let here: HashSet<CheckoutId> = self.rows_at(&held.record.path).collect();
-        let transcript_agent = self.sessions.iter().any(|session| {
-            here.contains(&session.record.checkout_id) && session.live && session.agent.capture() == Capture::Transcript
-        });
+        let transcript_agent = if self.side == Some(crate::log_hub::Side::Files) {
+            let told = self.told.now();
+            told.sessions
+                .iter()
+                .any(|session| here.contains(&session.checkout) && session.live && session.capture == Capture::Transcript)
+        } else {
+            self.sessions.iter().any(|session| {
+                here.contains(&session.record.checkout_id) && session.live && session.agent.capture() == Capture::Transcript
+            })
+        };
         transcript_agent
             && noticed.elapsed() < attribution::MARK_SETTLE
             && matches!(self.author_noticed(checkout, noticed), Author::User | Author::Agent { tool_use_id: None, .. })
@@ -1567,6 +1577,12 @@ impl Core {
         };
         let thread = held.record.thread;
         let here: HashSet<CheckoutId> = self.rows_at(&held.record.path).collect();
+        // The files' side of a daemon goes by what the agent's side told.
+        if self.side == Some(crate::log_hub::Side::Files) {
+            let told = self.told.now();
+            let (sessions, pending) = (told.states(&here, thread), told.starting(&here, thread));
+            return attribution::author(self.importing, &sessions, self.deciding.as_deref(), pending, noticed);
+        }
         let sessions: Vec<attribution::SessionState<'_>> = self
             .sessions
             .iter()

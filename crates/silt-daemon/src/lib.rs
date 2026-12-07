@@ -1,4 +1,5 @@
 mod acp;
+mod activity;
 mod agent_memory;
 mod artifacts;
 mod asks;

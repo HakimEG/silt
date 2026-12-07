@@ -28,7 +28,7 @@ impl Request {
                 Routed::Carried => Routed::Agent,
                 side => side,
             },
-            Self::StartSession { .. } => Routed::Carried,
+            Self::StartSession { .. } | Self::AcpStart { .. } => Routed::Carried,
             Self::Record { .. }
             | Self::Recording { .. }
             | Self::StopRecording { .. }
@@ -151,6 +151,20 @@ async fn carry(agents: &Reach, files: &Reach, request: Request) -> Response {
                     })
                 });
                 Ok(started)
+            }
+            .await;
+            to_response(started)
+        }
+        Request::AcpStart { thread, clone, agent, options } => {
+            let started = async {
+                let plan = agents
+                    .call(move |core| {
+                        Box::pin(async move { core.acp_start_plan(thread.as_deref(), clone.as_deref(), &agent, options) })
+                    })
+                    .await??;
+                let place = plan.place.clone();
+                let placed = files.call(move |core| Box::pin(core.place_agent(place))).await??;
+                agents.call(move |core| Box::pin(core.acp_start_placed(plan, placed))).await?
             }
             .await;
             to_response(started)

@@ -29,6 +29,8 @@ pub(crate) struct Role {
     /// The way to the other side.
     pub(crate) other: Reach,
     pub(crate) log: LogHub,
+    /// What the agent's side tells of its sessions.
+    pub(crate) told: crate::activity::Told,
 }
 
 /// Work for a side to do in a turn of its own.
