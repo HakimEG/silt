@@ -106,7 +106,29 @@ impl Core {
         parents: Frontier,
         op: Op,
     ) -> Result<Delta, CoreError> {
-        let actor = self.thread_actor(thread);
+        self.append_op_as(self.thread_actor(thread), family_id, thread, parents, op).await
+    }
+
+    /// [`Self::append_op`] for what the files' side learns of a thread, as
+    /// its own actor ([`Self::files_actor`]).
+    pub(crate) async fn append_files_op(
+        &mut self,
+        family_id: FamilyId,
+        thread: ThreadId,
+        parents: Frontier,
+        op: Op,
+    ) -> Result<Delta, CoreError> {
+        self.append_op_as(self.files_actor(thread), family_id, thread, parents, op).await
+    }
+
+    async fn append_op_as(
+        &mut self,
+        actor: silt_types::ActorId,
+        family_id: FamilyId,
+        thread: ThreadId,
+        parents: Frontier,
+        op: Op,
+    ) -> Result<Delta, CoreError> {
         let family = self.families.get_mut(&family_id).expect("caller loaded the family");
         let delta = family.delta(actor, thread, Author::User, crate::core::now_ms(), parents, op);
         family.apply(delta.clone(), &mut HashMap::new())?;

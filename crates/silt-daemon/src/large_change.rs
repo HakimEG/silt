@@ -105,9 +105,9 @@ impl Core {
             change.batches.pop_front();
         }
         let mut vanished = std::mem::take(&mut change.vanished);
-        self.recording_as = Some(author);
+        let before = self.recording_as.replace(author);
         let recorded = self.record_chunk(checkout, &chunk, &mut vanished).await;
-        self.recording_as = None;
+        self.recording_as = before;
         let gone = recorded.unwrap_or_else(|error| {
             warn!(%error, %checkout, "could not record part of a large change");
             Vec::new()

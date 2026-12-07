@@ -113,6 +113,8 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     // After the requests that came during the load: rows a crash left
     // unwritten, then a store from an older Silt compacted.
     core.views = views;
+    // What's asked of a checkout is done after the event that asked.
+    core.defers_files = true;
     core.tell_front();
     core.queue_index_pending();
     core.start_lan_if_wanted().await;
@@ -213,6 +215,9 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             Event::Control(event) => core.control_event(event).await,
             Event::RememberClone { cwd } => core.remember_clone(&cwd).await,
         }
+        // What the event asked of checkouts: its own deltas are recorded
+        // and told already.
+        let _ = core.work_through_files().await;
         core.tell_front();
         if let Err(error) = core.end_turn().await {
             warn!(%error, "could not note what the store holds");

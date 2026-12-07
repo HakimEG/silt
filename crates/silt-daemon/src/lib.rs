@@ -28,6 +28,7 @@ mod edited;
 mod erase;
 mod families;
 mod files;
+mod files_queue;
 mod first_scan;
 pub mod folders;
 mod forks;

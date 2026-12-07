@@ -14,11 +14,14 @@ use std::time::Duration;
 use silt_agents::Capture;
 use silt_agents::claude::HookInput;
 use silt_log::TurnMark;
-use silt_store::Store;
+use silt_store::{CheckoutId, Store};
+use silt_types::ThreadId;
+use tokio::sync::oneshot;
 
 use crate::capture_lock::{CaptureLock, Turn};
-use crate::core::{Ahead, Core, CoreError, now_ms};
-use crate::protocol::HookReply;
+use crate::core::{Ahead, Core, CoreError, now_ms, to_response};
+use crate::files_queue::Waited;
+use crate::protocol::{HookReply, Response};
 
 /// How long a hook waits for its turn at writing before it gives up, so a
 /// daemon stopped while writing can't hang the agent.
@@ -87,14 +90,92 @@ enum Scan {
     Checkout,
 }
 
+/// A hook's step up to what it asked of its checkout: done, or with its
+/// mark and its answer left for once that's recorded.
+pub(crate) enum Begun {
+    Done(HookReply),
+    Scanning(Marked),
+}
+
+/// A hook's mark, to record once what it asked of its checkout is done:
+/// the changes found are then the tool's whose end it marks, or the
+/// person's before the prompt it marks.
+#[derive(Debug)]
+pub(crate) struct Marked {
+    event: String,
+    session_id: String,
+    thread: ThreadId,
+    pub(crate) checkout: CheckoutId,
+    mark: TurnMark,
+}
+
+/// A hook whose mark and answer wait for what it asked of its checkout.
+pub(crate) struct Parked {
+    marked: Marked,
+    reply: oneshot::Sender<Response>,
+}
+
 impl Core {
+    /// Takes a hook: its step up to what it asks of its checkout now, and
+    /// its mark and answer once that's done, which in a daemon is after
+    /// this event (ADR 0169). The agent waits for its hook as it always
+    /// has; nothing else waits with it.
+    pub(crate) async fn hook_asked(&mut self, event: &str, input: serde_json::Value, reply: oneshot::Sender<Response>) {
+        let begun = match serde_json::from_value::<HookInput>(input) {
+            Ok(input) => self.capture_begin(event, &input).await,
+            Err(error) => {
+                let _ = reply.send(Response::error(error));
+                return;
+            }
+        };
+        let marked = match begun {
+            Ok(Begun::Scanning(marked)) => marked,
+            Ok(Begun::Done(answer)) => {
+                let _ = reply.send(to_response(Ok(answer)));
+                return;
+            }
+            Err(error) => {
+                let _ = reply.send(to_response::<HookReply>(Err(error)));
+                return;
+            }
+        };
+        // Behind an earlier hook still waiting too, so marks stay in order.
+        if self.files.pending(marked.checkout) {
+            let waited = self.files.wait(marked.checkout);
+            self.parked.insert(waited, Parked { marked, reply });
+            return;
+        }
+        let _ = reply.send(to_response(self.capture_finish(marked).await));
+    }
+
+    /// What `waited` for a checkout's queue is reached: a hook's mark is
+    /// recorded and the hook answered.
+    pub(crate) async fn reached(&mut self, waited: Waited) {
+        if let Some(Parked { marked, reply }) = self.parked.remove(&waited) {
+            let _ = reply.send(to_response(self.capture_finish(marked).await));
+        }
+    }
+
     /// Captures what `event` of the session in `input` marks, and returns
-    /// what the agent should hear.
+    /// what the agent should hear. All of it is done once this returns,
+    /// what it asks of the checkout too.
     pub(crate) async fn capture(&mut self, event: &str, input: &HookInput) -> Result<HookReply, CoreError> {
+        match self.capture_begin(event, input).await? {
+            Begun::Done(reply) => Ok(reply),
+            Begun::Scanning(marked) => {
+                self.work_through_files().await?;
+                self.capture_finish(marked).await
+            }
+        }
+    }
+
+    /// The hook's step up to and including what it asks of its checkout,
+    /// which a daemon does after this event (ADR 0169).
+    pub(crate) async fn capture_begin(&mut self, event: &str, input: &HookInput) -> Result<Begun, CoreError> {
         let session_id = input.session_id.as_str();
         self.read_log_of(session_id);
         let Some(session) = self.session(session_id) else {
-            return Ok(HookReply::default());
+            return Ok(Begun::Done(HookReply::default()));
         };
         let (thread, checkout, hooked, cwd, agent) = (
             session.record.thread,
@@ -110,7 +191,7 @@ impl Core {
                 if input.reason.as_deref() != Some("clear") {
                     self.store.session_ended(&agent, session_id, now_ms()).await?;
                 }
-                return Ok(HookReply::default());
+                return Ok(Begun::Done(HookReply::default()));
             }
             "SessionStart" => self.store.session_revived(&agent, session_id, now_ms()).await?,
             _ => self.store.session_seen(&agent, session_id, now_ms()).await?,
@@ -134,13 +215,13 @@ impl Core {
         let source = input.source.as_deref();
         if event == "SessionStart" && hooked && matches!(source, Some("startup" | "resume" | "clear")) {
             let greeting = self.greet(thread, source != Some("clear")).await?;
-            return Ok(HookReply { additional_context: greeting });
+            return Ok(Begun::Done(HookReply { additional_context: greeting }));
         }
         // Agents without hooks mark their turns in their transcripts.
         let mark = hooked.then(|| mark_of(event, input)).flatten();
         let compacted = event == "SessionStart" && source == Some("compact");
         if hooked && mark.is_none() && !compacted {
-            return Ok(HookReply::default());
+            return Ok(Begun::Done(HookReply::default()));
         }
         self.tail_session(session_id).await?;
         if compacted && hooked {
@@ -148,21 +229,34 @@ impl Core {
             if let Some(peers) = self.greet(thread, false).await? {
                 context = format!("{context}\n\n{peers}");
             }
-            return Ok(HookReply { additional_context: Some(context) });
+            return Ok(Begun::Done(HookReply { additional_context: Some(context) }));
         }
-        if let Some(mark) = mark {
-            if let Some(path) = edited_by(event, input) {
-                self.read_ahead(checkout, &absolute(&cwd, vec![path])).await?;
-            }
-            match scan_for(event, input) {
-                Scan::Nothing => {}
-                Scan::Paths(paths) => self.scan_named(checkout, absolute(&cwd, paths), session_id).await?,
-                Scan::Checkout => self.scan_ended(checkout).await?,
-            }
-            self.record_turn(session_id, mark).await?;
+        let Some(mark) = mark else {
+            return Ok(Begun::Done(HookReply { additional_context: self.heard_with(event, thread).await? }));
+        };
+        if let Some(path) = edited_by(event, input) {
+            self.read_ahead(checkout, &absolute(&cwd, vec![path])).await?;
         }
-        // Other agents' messages reach a busy agent after its next tool call.
-        let additional_context = match event {
+        match scan_for(event, input) {
+            Scan::Nothing => {}
+            Scan::Paths(paths) => self.scan_named(checkout, absolute(&cwd, paths), session_id).await?,
+            Scan::Checkout => self.scan_ended(checkout).await?,
+        }
+        Ok(Begun::Scanning(Marked { event: event.to_owned(), session_id: session_id.to_owned(), thread, checkout, mark }))
+    }
+
+    /// The rest of a hook's step, once what it asked of its checkout is
+    /// done: its mark, and what the agent should hear.
+    pub(crate) async fn capture_finish(&mut self, marked: Marked) -> Result<HookReply, CoreError> {
+        let Marked { event, session_id, thread, mark, .. } = marked;
+        self.record_turn(&session_id, mark).await?;
+        Ok(HookReply { additional_context: self.heard_with(&event, thread).await? })
+    }
+
+    /// What the agent hears with a hook's answer. Other agents' messages
+    /// reach a busy agent after its next tool call.
+    async fn heard_with(&mut self, event: &str, thread: ThreadId) -> Result<Option<String>, CoreError> {
+        Ok(match event {
             "UserPromptSubmit" => {
                 let parts: Vec<String> =
                     [self.prompt_context(thread).await, self.take_messages(thread).await?].into_iter().flatten().collect();
@@ -170,8 +264,7 @@ impl Core {
             }
             "PostToolUse" => self.take_messages(thread).await?,
             _ => None,
-        };
-        Ok(HookReply { additional_context })
+        })
     }
 }
 

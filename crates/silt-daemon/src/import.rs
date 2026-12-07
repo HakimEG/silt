@@ -391,7 +391,7 @@ impl Core {
         if files.is_empty() {
             return Ok(());
         }
-        let actor = self.thread_actor(thread);
+        let actor = self.files_actor(thread);
         let family = self.families.get_mut(&family_id).expect("projected above");
         // `import` applies them; storing them is what's left.
         let created = import(family, actor, thread, None, &files, now_ms())?;

@@ -12,6 +12,7 @@ use silt_store::CheckoutId;
 use silt_types::{FamilyId, ThreadId};
 
 use crate::core::{Core, CoreError};
+use crate::files_queue::{ToolEnded, Work};
 
 impl Core {
     /// Whether this process holds `checkout`, to ask anything of it.
@@ -21,21 +22,23 @@ impl Core {
 
     /// A tool or a turn ended in `checkout`: what changed there since was
     /// made by it, in every thread whose agent works in that clone
-    /// (ADR 0089). Nothing waits on it, so a large change is queued.
+    /// (ADR 0089). Who that is is settled now; the comparing is queued.
     pub(crate) async fn scan_ended(&mut self, checkout: CheckoutId) -> Result<(), CoreError> {
         for row in self.rows_sharing(checkout) {
-            self.rescan_ended(row).await?;
+            let author = self.author_for(row);
+            self.files.push(row, Work::Scan { author });
         }
-        Ok(())
+        self.files_asked().await
     }
 
     /// The same for the thread's own checkout alone, as its sessions end or
     /// are taken over.
     pub(crate) async fn scan_ended_here(&mut self, checkout: CheckoutId) -> Result<(), CoreError> {
-        if self.holds_checkout(checkout) {
-            self.rescan_ended(checkout).await?;
+        if !self.holds_checkout(checkout) {
+            return Ok(());
         }
-        Ok(())
+        let author = self.author_for(checkout);
+        self.ask_files(checkout, Work::Scan { author }).await
     }
 
     /// A file tool of the session ended, naming the files it wrote: those
@@ -48,15 +51,18 @@ impl Core {
         session_id: &str,
     ) -> Result<(), CoreError> {
         self.deciding = Some(session_id.to_owned());
-        let ingested = async {
-            for row in self.rows_sharing(checkout) {
-                self.ingest_paths(row, paths.clone()).await?;
-            }
-            Ok::<_, CoreError>(())
+        for row in self.rows_sharing(checkout) {
+            let author = self.author_for(row);
+            self.files.push(row, Work::Named { paths: paths.clone(), author });
         }
-        .await;
         self.deciding = None;
-        ingested
+        self.files_asked().await
+    }
+
+    /// Does what was just queued, unless this is a daemon, which gets to
+    /// it after the event that asked.
+    async fn files_asked(&mut self) -> Result<(), CoreError> {
+        if self.defers_files { Ok(()) } else { Box::pin(self.work_through_files()).await }
     }
 
     /// A tool is about to edit `paths`: they're read first, so what they
@@ -76,7 +82,7 @@ impl Core {
         std::iter::once(checkout).chain(self.sharing(checkout)).collect()
     }
 
-    /// Keeps the git state a tool call starts at, and records when it ends
+    /// Keeps the git state a tool call starts at, and asks when it ends
     /// whether git rewrote the worktree meanwhile, so the edits credited to
     /// it read as git's (ADR 0069). In the shared step, as a hook's process
     /// may see the start and another the end (ADR 0018).
@@ -112,14 +118,21 @@ impl Core {
         let Ok(started) = started.parse::<silt_git::GitState>() else {
             return Ok(());
         };
-        let repo = &self.checkouts[&checkout].repo;
+        // After the tool's own scan, as what it edited is read from the log.
+        self.ask_files(checkout, Work::ToolGit(ToolEnded { session: reference, family, thread, tool_use_id, started })).await
+    }
+
+    /// Records that git rewrote the worktree during a tool call, if it did.
+    pub(crate) async fn tool_ended_git(&mut self, checkout: CheckoutId, ended: ToolEnded) -> Result<(), CoreError> {
+        let ToolEnded { session, family, thread, tool_use_id, started } = ended;
+        let repo = &self.checkout(checkout)?.repo;
         let rewritten = repo.rewritten_since(&started)
-            || (started.has_stash() && repo.applied_from_stash(&self.paths_edited_by(family, thread, &reference, &tool_use_id)));
-        if !rewritten {
+            || (started.has_stash() && repo.applied_from_stash(&self.paths_edited_by(family, thread, &session, &tool_use_id)));
+        if !rewritten || !self.families().contains_key(&family) {
             return Ok(());
         }
         let head = self.families()[&family].thread_head(thread);
-        self.append_op(family, thread, head, Op::Git(GitOp::Rewrote { session: reference, tool_use_id })).await?;
+        self.append_files_op(family, thread, head, Op::Git(GitOp::Rewrote { session, tool_use_id })).await?;
         Ok(())
     }
 
@@ -155,8 +168,15 @@ mod tests {
         ["acp.rs", "asks.rs", "capture.rs", "judges.rs", "peers.rs", "queue.rs", "recorder.rs", "sessions.rs", "spool.rs"];
 
     /// What only the files' side calls: its doorway stands for each.
-    const INSIDE: [&str; 6] =
-        [".rescan_ended(", ".rescan(", ".ingest_paths(", ".capture_ahead(", ".ingest_changes(", ".ingest_files("];
+    const INSIDE: [&str; 7] = [
+        ".rescan_ended(",
+        ".rescan(",
+        ".ingest_paths(",
+        ".capture_ahead(",
+        ".ingest_changes(",
+        ".ingest_files(",
+        ".tool_ended_git(",
+    ];
 
     /// What `sessions.rs` still does of the files' side: a thread's first
     /// listing as it's made, until threads are made on the files' side.

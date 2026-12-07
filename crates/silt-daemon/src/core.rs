@@ -364,6 +364,14 @@ pub struct Core {
     pub(crate) positions: HashMap<FamilyId, i64>,
     /// What's answered without a turn of this core, and what it's told (ADR 0169).
     pub(crate) front: crate::front::FrontDoor,
+    /// What's asked of each checkout, in order (ADR 0169).
+    pub(crate) files: crate::files_queue::FilesQueues,
+    /// Whether what's asked of a checkout waits until after the event that
+    /// asked, as in a daemon, rather than being done as it's asked.
+    pub(crate) defers_files: bool,
+    /// Hooks whose marks and answers wait for what they asked of their
+    /// checkouts.
+    pub(crate) parked: HashMap<crate::files_queue::Waited, crate::capture::Parked>,
     /// What recovery forks this daemon made, for `silt auth status`.
     pub(crate) recoveries: Vec<String>,
     /// The same, by thread, for the web UI's reconcile page.
@@ -465,6 +473,10 @@ pub struct Core {
     pub(crate) large_scan_dismissed: Option<HashMap<String, HashSet<String>>>,
     pub(crate) large_scan_limits: crate::large_scan::Limits,
 }
+
+/// What sets the files' side's actors apart from the threads'
+/// ([`Core::files_actor`]).
+const FILES_ACTOR: u128 = 0x66696c_65735f73_6964655f_6163746f;
 
 /// Pulled deltas whose search rows are written in one turn of the daemon.
 const INDEX_BATCH: i64 = 5000;
@@ -889,6 +901,9 @@ impl Core {
             positions: HashMap::new(),
             watchers: front.watchers(),
             front,
+            files: crate::files_queue::FilesQueues::default(),
+            defers_files: false,
+            parked: HashMap::new(),
             recoveries: Vec::new(),
             recovered: Vec::new(),
             uploaded: std::sync::Arc::default(),
@@ -955,6 +970,9 @@ impl Core {
         if matches!(request, Request::Hook { .. }) && reply.is_closed() {
             return;
         }
+        if let Request::Hook { event, input } = request {
+            return self.hook_asked(&event, input, reply).await;
+        }
         if let Request::OnServer { server, asking } = request {
             let server = server.trim_end_matches('/').to_owned();
             if !self.remotes.iter().any(|remote| remote.config.url == server) {
@@ -976,7 +994,7 @@ impl Core {
                     Ok(thread) if self.hook_session_elsewhere(&input, &thread) => {
                         Response::error("a run's hooks speak for its own thread's sessions only")
                     }
-                    Ok(_) => self.hook(&event, input).await,
+                    Ok(_) => return self.hook_asked(&event, input, reply).await,
                     Err(error) => to_response::<()>(Err(error)),
                 };
                 let _ = reply.send(answer);
@@ -1549,6 +1567,7 @@ impl Core {
                 };
                 to_response(started)
             }
+            // Wrapped for a server, where its answer can't wait.
             Request::Hook { event, input } => self.hook(&event, input).await,
             Request::ImportCandidates { paths, agent } => to_response(self.import_candidates(&paths, agent.as_deref()).await),
             Request::Import { candidate } => to_response(self.import_session(candidate).await),
@@ -1948,6 +1967,11 @@ impl Core {
             return;
         }
         self.tail_marked_sessions(checkout).await;
+        // What the marks just read asked of the checkout comes before what
+        // the watcher heard, as it was theirs.
+        if let Err(error) = self.work_through_files().await {
+            warn!(%error, %checkout, "could not record what a tool or a turn changed");
+        }
         if self.awaits_tool_marks(checkout, noticed) {
             self.settle_changes(checkout, paths, noticed);
             return;
@@ -2197,7 +2221,7 @@ impl Core {
             return Ok(());
         }
         let head = family.thread_head(thread);
-        self.append_op(family_id, thread, head, Op::Git(GitOp::Made { spans })).await?;
+        self.append_files_op(family_id, thread, head, Op::Git(GitOp::Made { spans })).await?;
         Ok(())
     }
 
@@ -3551,7 +3575,7 @@ impl Core {
         };
         self.push_to_mirror(family_id, thread, repo, commit);
         let blob = self.store.blobs().put(&bytes).await?;
-        let actor = self.thread_actor(thread);
+        let actor = self.files_actor(thread);
         let family = self.families.get_mut(&family_id).expect("thread's family is loaded");
         let op = Op::Git(GitOp::Bundle { commits: vec![commit], blob });
         let delta = family.delta(actor, thread, Author::Import, now_ms(), family.thread_head(thread), op);
@@ -3598,7 +3622,7 @@ impl Core {
         }
         let branch = checkout.repo.head_branch()?;
         let repo = Repo::discover(&checkout.record.path)?;
-        let actor = self.thread_actor(thread);
+        let actor = self.files_actor(thread);
         let family = self.families.get_mut(&family_id).expect("checkout's family is loaded");
         let op = Op::Git(GitOp::Committed { commit: head, branch });
         let delta = family.delta(actor, thread, Author::User, now_ms(), family.thread_head(thread), op);
@@ -4003,6 +4027,17 @@ impl Core {
 
     pub(crate) fn thread_actor(&self, thread: ThreadId) -> ActorId {
         self.actor.derive(thread.0)
+    }
+
+    /// The actor for what this daemon learns of a thread from its files that
+    /// is no checkout's tree: git's commits, bundles and rewrites, and a tree
+    /// imported later. The files' side writes as it, and the agent's side as
+    /// [`Self::thread_actor`], so each actor's deltas stay one chain
+    /// whichever side wrote last (ADR 0169). Derived from this machine's
+    /// actor, not the thread's, which anyone who reads the thread knows
+    /// (ADR 0016).
+    pub(crate) fn files_actor(&self, thread: ThreadId) -> ActorId {
+        self.actor.derive(FILES_ACTOR).derive(thread.0)
     }
 
     /// Starts a new thread in `from`'s family at `from`'s current head.
