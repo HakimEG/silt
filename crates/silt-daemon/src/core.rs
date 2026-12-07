@@ -360,8 +360,12 @@ pub struct Core {
     pub(crate) waiting: crate::loading::Waiting,
     /// Families whose stored digests don't say what the store holds.
     pub(crate) stale_digests: Vec<FamilyId>,
-    /// The position of each family's last stored delta this daemon holds.
-    pub(crate) positions: HashMap<FamilyId, i64>,
+    /// Where deltas are appended, and what others appended is noticed
+    /// (ADR 0169).
+    pub(crate) log: crate::log_hub::LogHub,
+    /// Which of the daemon's sides this is; none in a process that does
+    /// both, as a hook's.
+    pub(crate) side: Option<crate::log_hub::Side>,
     /// What's answered without a turn of this core, and what it's told (ADR 0169).
     pub(crate) front: crate::front::FrontDoor,
     /// What's asked of each checkout, in order (ADR 0169).
@@ -658,7 +662,7 @@ impl Core {
         });
         // Before reading anything, as loading doesn't hold up other writers:
         // catching up afterwards takes in what they stored meanwhile.
-        core.positions = core.store.positions().await?;
+        core.log.start().await?;
         core.clones = core
             .store
             .clones()
@@ -841,6 +845,7 @@ impl Core {
         let loader = if resident { Some(crate::families::Loader::start(data_dir)?) } else { None };
         let mut core = Self {
             lan: crate::lan::Lan::new(data_dir, bus.clone()),
+            log: crate::log_hub::LogHub::new(store.clone()),
             store,
             actor,
             families: crate::families::Families::new(loader),
@@ -898,7 +903,7 @@ impl Core {
             digests: HashMap::new(),
             waiting: crate::loading::Waiting::default(),
             stale_digests: Vec::new(),
-            positions: HashMap::new(),
+            side: None,
             watchers: front.watchers(),
             front,
             files: crate::files_queue::FilesQueues::default(),
@@ -2939,7 +2944,8 @@ impl Core {
         let entries = self.checkout(checkout_id)?.bridge.entries();
         let files: Vec<_> = paths.iter().map(|path| (path.as_str(), entries.get(path).map(stored_entry))).collect();
         let blobs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
-        let written = self.store.append_captured(family_id, deltas, checkout_id, &files, &blobs).await;
+        let write = self.store.append_captured(family_id, deltas, checkout_id, &files, &blobs);
+        let written = self.log.commit(self.side, family_id, deltas, write).await;
         self.persisted(family_id, deltas, written).await
     }
 
@@ -3392,14 +3398,16 @@ impl Core {
         rows: &[SearchRow],
         read: Option<SessionRead<'_>>,
     ) -> Result<(), CoreError> {
-        let written = self.store.append_deltas_with(family_id, deltas, rows, read).await;
+        let write = self.store.append_deltas_with(family_id, deltas, rows, read);
+        let written = self.log.commit(self.side, family_id, deltas, write).await;
         self.persisted(family_id, deltas, written).await
     }
 
     /// [`Self::persist_with`] for deltas pulled from a server, whose search
     /// rows are written afterwards, by [`Event::IndexPending`].
     pub(crate) async fn persist_unindexed(&mut self, family_id: FamilyId, deltas: &[Delta]) -> Result<(), CoreError> {
-        let written = self.store.append_deltas_unindexed(family_id, deltas).await;
+        let write = self.store.append_deltas_unindexed(family_id, deltas);
+        let written = self.log.commit(self.side, family_id, deltas, write).await;
         let persisted = self.persisted(family_id, deltas, written).await;
         self.queue_index_pending();
         persisted

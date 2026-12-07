@@ -19,23 +19,25 @@ use crate::sessions::read_recorded;
 impl Core {
     /// Takes in what others stored since this daemon's last turn.
     pub(crate) async fn catch_up_with_store(&mut self) -> Result<(), CoreError> {
-        if !self.store.changed().await? {
+        let taken = self.log.take(self.side, |family| self.follows(family)).await?;
+        if !taken.changed {
             return Ok(());
         }
         for record in self.store.threads().await? {
             self.threads.entry(record.id).or_insert(record);
         }
         let mut grown = Vec::new();
-        for (family_id, position) in self.store.positions().await? {
-            let known = self.positions.get(&family_id).copied();
-            if known.is_some_and(|known| known >= position) || !self.follows(family_id) {
-                continue;
-            }
-            let deltas = self.store.deltas_after(family_id, known.unwrap_or(-1)).await?;
-            let fresh = self.take_in(family_id, known.is_none(), deltas).await?;
-            self.announce_family(family_id, &fresh);
-            self.positions.insert(family_id, position);
-            grown.push((family_id, fresh));
+        for mut taken in taken.grown {
+            let (family, deltas) = (taken.family, std::mem::take(&mut taken.deltas));
+            let fresh = match self.take_in(family, taken.first, deltas).await {
+                Ok(fresh) => fresh,
+                Err(error) => {
+                    self.log.put_back(&taken).await;
+                    return Err(error);
+                }
+            };
+            self.announce_family(family, &fresh);
+            grown.push((family, fresh));
         }
         // A checkout held already may have been given to another thread.
         for record in self.store.checkouts().await? {
@@ -83,10 +85,7 @@ impl Core {
     /// Remembers what the store holds at the end of this daemon's turn, so
     /// what it wrote itself isn't taken in again.
     pub(crate) async fn end_turn(&mut self) -> Result<(), CoreError> {
-        if self.store.changed().await? {
-            self.positions = self.store.positions().await?;
-        }
-        Ok(())
+        Ok(self.log.settle().await?)
     }
 
     /// Adds `deltas`, stored by another writer, to the family here, or loads
@@ -200,7 +199,7 @@ mod tests {
         let (events, _inbox) = mpsc::unbounded_channel();
         let mut core = Core::load(store, ActorId(1), data.path(), events).await.expect("loads");
         // As if the load noted the store's positions before that was stored.
-        core.positions.insert(FAMILY, -1);
+        core.log.unsee(FAMILY).await;
         core.catch_up_with_store().await.expect("takes in");
         assert_eq!(core.families[&FAMILY].log(), [early]);
     }

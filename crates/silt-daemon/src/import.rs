@@ -265,7 +265,7 @@ impl Core {
         self.threads.insert(thread, record);
         let mut family = Family::new();
         let deltas = import(&mut family, self.thread_actor(thread), thread, base.map(|commit| (commit, None)), &[], started)?;
-        self.store.append_deltas(family_id, &deltas).await?;
+        self.log.commit(self.side, family_id, &deltas, self.store.append_deltas(family_id, &deltas)).await?;
         self.families.insert(family_id, family);
         self.announce_family(family_id, &deltas);
         self.store

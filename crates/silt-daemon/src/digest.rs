@@ -124,7 +124,7 @@ impl Core {
         let stored = self.store.digests().await?;
         let mut stale = Vec::new();
         for family in families {
-            let position = self.positions.get(family).copied().unwrap_or(-1);
+            let position = self.log.position(*family).await.unwrap_or(-1);
             match stored.get(family).filter(|digest| digest.position == position).and_then(Digest::decode) {
                 Some(digest) => {
                     self.digests.insert(*family, digest);

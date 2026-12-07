@@ -1,0 +1,321 @@
+//! The one place deltas are appended to the store, and where what others
+//! appended is noticed (ADR 0169). Each side of the daemon writes through
+//! it, one transaction at a time, and is handed at the start of each of its
+//! turns what was committed since by the other side or by another process,
+//! in the order the store took it. A delta therefore reaches the other side
+//! only once it's stored, with everything it builds on stored before it,
+//! and the store's order is the one every copy of the log is read in.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use silt_log::Delta;
+use silt_store::{Store, StoreError};
+use silt_types::FamilyId;
+use tokio::sync::Mutex;
+
+/// The daemon's two sides (ADR 0169), each with its own copy of a family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(not(test), expect(dead_code, reason = "a daemon has one side until the files' side has its loop (#582)"))]
+pub(crate) enum Side {
+    /// The conversation: threads, sessions and agents.
+    Agent,
+    /// Checkouts and what's recorded of them.
+    Files,
+}
+
+/// What one commit added to a family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Grown {
+    pub(crate) family: FamilyId,
+    pub(crate) deltas: Vec<Delta>,
+    /// The first this process hears of the family.
+    pub(crate) first: bool,
+    /// Where the family ended before these, for what another process stored.
+    after: Option<i64>,
+    /// Stored by another process, which wrote more than deltas: what this
+    /// process keeps beside the family is read again.
+    pub(crate) elsewhere: bool,
+}
+
+/// What a turn starts from.
+#[derive(Debug, Default)]
+pub(crate) struct Taken {
+    /// Whether anyone committed anything to the store since the last look.
+    pub(crate) changed: bool,
+    pub(crate) grown: Vec<Grown>,
+}
+
+#[derive(Clone)]
+pub(crate) struct LogHub(Arc<Hub>);
+
+struct Hub {
+    store: Store,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// The position of each family's last stored delta this process wrote
+    /// or took in.
+    positions: HashMap<FamilyId, i64>,
+    /// What each side has yet to take in, in the order it was committed;
+    /// `None` is a process with one side, a hook's or a test's.
+    waiting: HashMap<Option<Side>, Vec<Grown>>,
+}
+
+impl LogHub {
+    pub(crate) fn new(store: Store) -> Self {
+        Self(Arc::new(Hub { store, state: Mutex::default() }))
+    }
+
+    /// Starts from what the store holds now: whoever loads a family after
+    /// this reads at least that much of it.
+    pub(crate) async fn start(&self) -> Result<(), StoreError> {
+        let mut state = self.0.state.lock().await;
+        state.positions = self.0.store.positions().await?;
+        Ok(())
+    }
+
+    /// `side` takes turns here from now on: what any other side commits
+    /// waits for it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the files' side joins once it has a loop of its own (#582)"))]
+    pub(crate) async fn join(&self, side: Side) {
+        self.0.state.lock().await.waiting.entry(Some(side)).or_default();
+    }
+
+    /// The position of the family's last stored delta taken in here.
+    pub(crate) async fn position(&self, family: FamilyId) -> Option<i64> {
+        self.0.state.lock().await.positions.get(&family).copied()
+    }
+
+    /// Runs `write`, a transaction that appends `deltas` to `family`, with
+    /// no other commit between it and noting where the family then ends,
+    /// and leaves the deltas for every other side.
+    pub(crate) async fn commit<W>(&self, by: Option<Side>, family: FamilyId, deltas: &[Delta], write: W) -> Result<(), StoreError>
+    where
+        W: Future<Output = Result<(), StoreError>>,
+    {
+        let mut state = self.0.state.lock().await;
+        write.await?;
+        let first = !state.positions.contains_key(&family);
+        if let Some(position) = self.0.store.position(family).await? {
+            state.positions.insert(family, position);
+        }
+        if deltas.is_empty() {
+            return Ok(());
+        }
+        for (side, waiting) in &mut state.waiting {
+            if *side != by {
+                waiting.push(Grown { family, deltas: deltas.to_vec(), first, after: None, elsewhere: false });
+            }
+        }
+        Ok(())
+    }
+
+    /// The family's log was replaced in the store: its sides read it again
+    /// themselves, and nothing stored before counts as still to take in.
+    pub(crate) async fn replaced(&self, family: FamilyId) -> Result<(), StoreError> {
+        let mut state = self.0.state.lock().await;
+        match self.0.store.position(family).await? {
+            Some(position) => state.positions.insert(family, position),
+            None => state.positions.remove(&family),
+        };
+        for waiting in state.waiting.values_mut() {
+            waiting.retain(|grown| grown.family != family);
+        }
+        Ok(())
+    }
+
+    /// What was committed since `side`'s last turn that it doesn't hold: by
+    /// another side, and by other processes for the families `follows`
+    /// says this process takes in.
+    pub(crate) async fn take(&self, side: Option<Side>, follows: impl Fn(FamilyId) -> bool) -> Result<Taken, StoreError> {
+        let mut state = self.0.state.lock().await;
+        state.waiting.entry(side).or_default();
+        let changed = self.0.store.changed().await?;
+        if changed {
+            for (family, position) in self.0.store.positions().await? {
+                let known = state.positions.get(&family).copied();
+                if known.is_some_and(|known| known >= position) || !follows(family) {
+                    continue;
+                }
+                let deltas = self.0.store.deltas_after(family, known.unwrap_or(-1)).await?;
+                state.positions.insert(family, position);
+                let grown = Grown { family, deltas, first: known.is_none(), after: known, elsewhere: true };
+                state.waiting.values_mut().for_each(|waiting| waiting.push(grown.clone()));
+            }
+        }
+        let grown = state.waiting.get_mut(&side).map(std::mem::take).unwrap_or_default();
+        Ok(Taken { changed, grown })
+    }
+
+    /// What another process stored couldn't be taken in: it's read again at
+    /// the next turn.
+    pub(crate) async fn put_back(&self, grown: &Grown) {
+        if !grown.elsewhere {
+            return;
+        }
+        let mut state = self.0.state.lock().await;
+        match grown.after {
+            Some(after) => state.positions.insert(grown.family, after),
+            None => state.positions.remove(&grown.family),
+        };
+        self.0.store.unseen().await;
+    }
+
+    /// The end of a turn in a process with one side, which wrote under the
+    /// capture lock: what the store holds now is its own, so it isn't
+    /// taken in again.
+    pub(crate) async fn settle(&self) -> Result<(), StoreError> {
+        let mut state = self.0.state.lock().await;
+        if self.0.store.changed().await? {
+            state.positions = self.0.store.positions().await?;
+        }
+        Ok(())
+    }
+
+    /// As if this process had read none of the family yet.
+    #[cfg(test)]
+    pub(crate) async fn unsee(&self, family: FamilyId) {
+        self.0.state.lock().await.positions.insert(family, -1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use silt_log::{Author, ConvOp, Family, Op};
+    use silt_store::ThreadRecord;
+    use silt_types::{ActorId, ThreadId};
+
+    use super::*;
+
+    const FAMILY: FamilyId = FamilyId(1);
+    const THREAD: ThreadId = ThreadId(1);
+
+    /// The next delta of a log, by `actor`.
+    fn next(log: &[Delta], actor: u128, title: &str) -> Delta {
+        let mut family = Family::new();
+        for delta in log {
+            family.apply(delta.clone(), &mut HashMap::new()).expect("applies");
+        }
+        family.delta(
+            ActorId(actor),
+            THREAD,
+            Author::User,
+            1,
+            family.thread_head(THREAD),
+            Op::Conv(ConvOp::Title(title.to_owned())),
+        )
+    }
+
+    async fn store() -> (tempfile::TempDir, Store) {
+        let data = tempfile::tempdir().expect("temp dir");
+        let store = Store::open(data.path()).await.expect("opens");
+        let thread = ThreadRecord {
+            id: THREAD,
+            family: FAMILY,
+            repo_root: data.path().to_owned(),
+            repo: "example.com/repo".into(),
+            created_ms: 1,
+            owner: String::new(),
+        };
+        store.create_thread(&thread).await.expect("thread");
+        (data, store)
+    }
+
+    async fn taken(hub: &LogHub, side: Side) -> Vec<Grown> {
+        hub.take(Some(side), |_| true).await.expect("takes").grown
+    }
+
+    #[tokio::test]
+    async fn a_sides_commit_waits_for_the_other_side_alone_in_the_stores_order() {
+        let (_data, store) = store().await;
+        let hub = LogHub::new(store.clone());
+        hub.start().await.expect("starts");
+        hub.join(Side::Agent).await;
+        hub.join(Side::Files).await;
+
+        let said = next(&[], 1, "said");
+        hub.commit(
+            Some(Side::Agent),
+            FAMILY,
+            std::slice::from_ref(&said),
+            store.append_deltas(FAMILY, std::slice::from_ref(&said)),
+        )
+        .await
+        .expect("commits");
+        let found = next(std::slice::from_ref(&said), 2, "found");
+        hub.commit(
+            Some(Side::Files),
+            FAMILY,
+            std::slice::from_ref(&found),
+            store.append_deltas(FAMILY, std::slice::from_ref(&found)),
+        )
+        .await
+        .expect("commits");
+
+        let for_files = taken(&hub, Side::Files).await;
+        assert_eq!(for_files.iter().map(|grown| &grown.deltas[..]).collect::<Vec<_>>(), [[said.clone()]]);
+        assert!(for_files[0].first && !for_files[0].elsewhere);
+        let for_agent = taken(&hub, Side::Agent).await;
+        assert_eq!(for_agent.iter().map(|grown| &grown.deltas[..]).collect::<Vec<_>>(), [[found.clone()]]);
+        assert!(!for_agent[0].first, "its own commit told it of the family");
+        assert!(taken(&hub, Side::Files).await.is_empty() && taken(&hub, Side::Agent).await.is_empty(), "once each");
+        assert_eq!(store.deltas(FAMILY).await.expect("reads"), [said, found], "as the store took them");
+    }
+
+    #[tokio::test]
+    async fn what_another_process_stored_reaches_every_side_once() {
+        let (data, store) = store().await;
+        let hub = LogHub::new(store.clone());
+        hub.start().await.expect("starts");
+        hub.join(Side::Agent).await;
+        hub.join(Side::Files).await;
+        assert!(taken(&hub, Side::Agent).await.is_empty());
+
+        let hook = Store::open(data.path()).await.expect("another process opens it");
+        let stored = next(&[], 3, "from a hook");
+        hook.append_deltas(FAMILY, std::slice::from_ref(&stored)).await.expect("appends");
+
+        // Whichever side has its turn first finds it, for both.
+        let for_files = taken(&hub, Side::Files).await;
+        assert_eq!(for_files.len(), 1);
+        assert!(for_files[0].elsewhere && for_files[0].deltas == [stored.clone()]);
+        let for_agent = taken(&hub, Side::Agent).await;
+        assert!(for_agent.len() == 1 && for_agent[0].elsewhere && for_agent[0].deltas == [stored]);
+        assert!(taken(&hub, Side::Files).await.is_empty() && taken(&hub, Side::Agent).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_could_not_be_taken_in_is_handed_out_again() {
+        let (data, store) = store().await;
+        let hub = LogHub::new(store.clone());
+        hub.start().await.expect("starts");
+        let hook = Store::open(data.path()).await.expect("another process opens it");
+        let stored = next(&[], 3, "from a hook");
+        hook.append_deltas(FAMILY, std::slice::from_ref(&stored)).await.expect("appends");
+
+        let first = hub.take(None, |_| true).await.expect("takes").grown;
+        assert_eq!(first.len(), 1);
+        hub.put_back(&first[0]).await;
+        let again = hub.take(None, |_| true).await.expect("takes");
+        assert!(again.changed && again.grown == first, "the same, at the next turn");
+        assert!(hub.take(None, |_| true).await.expect("takes").grown.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_family_not_followed_is_left_for_when_it_is() {
+        let (data, store) = store().await;
+        let hub = LogHub::new(store.clone());
+        hub.start().await.expect("starts");
+        let hook = Store::open(data.path()).await.expect("another process opens it");
+        let stored = next(&[], 3, "from a hook");
+        hook.append_deltas(FAMILY, std::slice::from_ref(&stored)).await.expect("appends");
+
+        assert!(hub.take(None, |_| false).await.expect("takes").grown.is_empty());
+        hook.append_deltas(FAMILY, &[next(std::slice::from_ref(&stored), 3, "more")]).await.expect("appends");
+        let grown = hub.take(None, |_| true).await.expect("takes").grown;
+        assert_eq!(grown.iter().map(|grown| grown.deltas.len()).sum::<usize>(), 2, "all of it since it was last read");
+    }
+}

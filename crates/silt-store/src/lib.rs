@@ -644,6 +644,12 @@ impl Store {
         Ok(watch.seen.replace(version) != Some(version))
     }
 
+    /// Has the next [`Self::changed`] say the database changed, for a
+    /// caller that couldn't take in what it last found there.
+    pub async fn unseen(&self) {
+        self.watch.lock().await.seen = None;
+    }
+
     /// The position of each family's last stored delta.
     pub async fn positions(&self) -> Result<HashMap<FamilyId, i64>, StoreError> {
         let rows = sqlx::query!("SELECT family_id, seq FROM family_positions").fetch_all(&self.pool).await?;
