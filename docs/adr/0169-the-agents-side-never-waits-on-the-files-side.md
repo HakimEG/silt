@@ -1,6 +1,6 @@
 # 0169: The agent's side never waits on the files' side
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-07
 - Amends: [ADR 0128](0128-a-pages-views-go-ahead-of-an-agents-capture.md) (one core for everything, its views answered between steps)
 - Builds on: [ADR 0018](0018-daemon-optional-capture.md), [ADR 0127](0127-switching-threads-waits-for-nothing-else.md), [ADR 0143](0143-capture-reads-files-off-the-core.md)
@@ -35,34 +35,56 @@ Only the thread's files were being worked on. Everything else waited because it 
   - the Changes tab's views: diffs, `DiffStats`, a file at a version, commits;
   - git's side of a thread.
 - **Shared services, kept short:**
-  - the store, its writes in small transactions;
-  - sync;
-  - the lamport clock;
+  - the store, and the log service that appends to it in small transactions;
+  - sync's pushes;
   - the bus.
 
 ### How the two share a family
-- **Two in-memory copies, one log.** Each side holds its own copy of a family. It applies its own deltas at once, and the other side's as they arrive in-process, as two machines' copies do. A delta's id is `(actor, lamport)`, not a per-actor chain, so both sides write as the machine's one actor. A shared lamport counter keeps their ids distinct. Concurrent deltas from the two sides merge as any concurrent edits do.
-- **Applying is cheap; producing is slow.** The slow part of a file change is the disk: listing, reading, hashing. That stays on the files' side. The agent's side only applies the deltas that come of it, a chunk per turn, so 75,000 moves reach the thread's history without holding its conversation.
-- **Who made a change crosses as a fact.** The agent's side publishes when each run's tools opened and closed. The files' side credits a change by when it was noticed, or by the author fixed when a tool's end asked for a rescan (as #581 does).
-- **A tool's end asks; it doesn't wait.** The rescan after a tool or a turn ended is a message to the files' side, merged with any already in flight for that checkout.
-- **Reading ahead of an edit doesn't wait on a queue.** A file a tool is about to edit is read on a blocking thread straight away, and its content handed to the files' side as the base to record, so the edit is still an edit when the files' side is behind.
-- **What needs the files recorded waits for them, and says so.** Handing a thread to another machine, forking it, opening or merging a merge request, and reverting all wait for the files' side to catch up on that thread, while showing how many files are left.
-- **The store isn't held long by either side.** SQLite has one writer at a time. The files' side writes in batches bounded by time as well as size, so the agent's side's writes get in between.
+- **Two in-memory copies, one log.** Each side holds its own copy of a family. It applies its own deltas at once, and the other side's as they arrive in-process, as two machines' copies do.
+- **Each actor has one writing side.** An actor's deltas must form one chain: the graph refuses a delta that doesn't descend from its actor's previous one (`CausalGraph::validate`), and version vectors rely on it. So the two sides can't write as one actor. The log already keeps them apart:
+  - the agent's side writes as the thread's actor: the conversation, turn marks, the lease, forks, merges, merge requests, comments and page data;
+  - the files' side writes as each checkout's actor and its files' actors, as checkouts always have, and as one more actor derived from the thread's for what it learns that is no checkout's tree: git's commits, bundles and rewrites, and a tree imported later.
+
+  Each copy takes its lamports from its own graph; ids differ by actor, so no clock is shared. A process recording on its own (ADR 0018) uses the same actors with one copy.
+- **One append path, and the store's order is the order.** A log service shared by both sides is the only thing that appends deltas. It writes one transaction at a time, bounded by time as well as size, and takes the capture lock for each transaction rather than for a whole event, so a hook recording in its own process gets its turn too. A side passes a delta on to the other only once its transaction is committed. The other side then always holds a delta's parents, and the store's order stays the one a reload, a push and every other machine take the deltas in. The service also notices what another process stored, and hands it to both sides.
+- **The agent's copy holds no file's text.** It applies the files' side's deltas as the server does, without their base texts (ADR 0078), and never reads a file's state. The files' side holds full copies, only of families with a checkout here, and takes the snapshots.
+- **Applying is cheap; producing is slow.** The slow part of a file change is the disk: listing, reading, hashing, comparing. That stays on the files' side. The agent's side only applies the deltas that come of it, a batch per turn, so 75,000 moves reach the thread's history without holding its conversation.
+- **The files' side works from a queue per checkout,** a step per turn of its loop, in the order things were asked or noticed:
+  - a scan asked for when a tool or a turn ended, **its author fixed when asked** (as #581 does for a large change);
+  - a watcher's change, credited by when it was noticed, from the times each run's tools opened and closed, which the agent's side publishes;
+  - a file read ahead of an edit: read on a blocking thread straight away, and queued as that file at that moment, so the edit is still an edit, and a change before it still its own, when both are recorded late;
+  - git's state at a tool's start and end, which then comes after that tool's scan, as it must;
+  - other machines' deltas to write to disk;
+  - a flush, answered once everything queued before it is recorded.
+- **Sync.** Pushing reads the store's positions, so it stays with the log service: another machine follows the conversation without waiting for files. What's pulled is applied by the files' side, which has the base texts, and reaches the agent's side as any of its deltas do.
+
+### What waits, and for how long
+Who made a change and which turn it belongs to follow from the order the log took things in: a turn's changes are those its next prompt's mark comes after. Three rules keep that:
+- **A hook's answer waits for its own scan,** as it always has, and its mark is recorded after it. The agent's side doesn't wait: it sets the answer aside until the files' side is done. A hook that stops waiting is left to itself, as today.
+- **A prompt's mark waits for the scans already asked for on its thread, for at most 2 s,** then goes ahead. A rescan of a 137k-file folder takes about 0.6 s, so ordinary turns keep their boundaries. Past that, the last turn's late changes show under the new turn, and the Changes tab says the files are behind.
+- **What needs the files recorded waits for them, and says so.** Handing a thread to another machine, forking it, pulling, opening or merging a merge request, and reverting all flush the thread's queue first, while showing how many files are left.
+
+Nothing else on the agent's side waits.
 
 ### What the page shows
 The Changes tab says when the files' side is behind and by how many files ("Recording 12,400 files…"). It updates as chunks land. Everything else on the thread's page goes on as usual.
 
 ### In order, each its own pull request
-1. **The front door off the core.** Answer `Ping`, `AgentHomes`, `DaemonBuild`, `OpenWeb` and `ThemeCss` without queueing behind the core. That alone ends the hangs of `silt` commands and of switching machines.
-2. **The shared lamport clock and a store writer** that keeps transactions short, with both sides' writes going through it.
-3. **The files' side as its own loop.** It takes checkouts, watchers, bridges, capture and disk writes, with its own copy of each family. Deltas, tool marks and rescan requests cross between the sides as messages.
-4. **The Changes tab's views move to the files' side**, with the "behind" state on the page.
-5. **A budget per event on each side, enforced by the perf tests:** 100 ms in the perf build, 300 ms on a cloud session or a runner, as `capture.view_wait` allows.
+1. **The front door off the core.** Answer `Ping`, `AgentHomes`, `DaemonBuild`, `RestartWhenIdle`, `OpenWeb` and `ThemeCss` without queueing behind the core. That alone ends the hangs of `silt` commands and of switching machines.
+2. **A boundary in the code, with one loop still.** The files' side's entry points are named, and the agent's side's modules call only those; a test fails when one reaches past them.
+3. **Scans become queued work, with one loop still:** the queue per checkout, authors fixed when asked, the tool times published, the hook's answer set aside, the prompt's bound, and the files' side's own actor. This is where the order changes, so it lands, and is tested, by itself.
+4. **The log service:** one append path, short transactions, the capture lock per transaction.
+5. **The files' side as its own loop,** with its own copy of each family. The entry points of step 2 become messages.
+6. **The Changes tab's views move to the files' side**, with the "behind" state on the page.
+7. **A budget per event on each side, enforced by the perf tests:** 100 ms in the perf build, 300 ms on a cloud session or a runner, as `capture.view_wait` allows.
 
 ## Consequences
 - The agent's thread, its permissions and questions, switching machines and `silt` commands stay responsive whatever the files' side is doing. A slow disk shows as a Changes tab that's behind and says so.
-- Each held family is in memory twice. The agent's copy doesn't need file contents, only the tree and the conversation, so a copy that leaves them unmaterialized is the first thing to measure in step 3.
+- A family with a checkout here is in memory twice. The agent's copy holds the graph, the tree and the conversation, not the files' texts or states; what it costs is measured before step 5.
+- A thread's log gets one more actor on each machine, for the files' side's git facts. Earlier deltas keep theirs.
 - Some actions wait on the files' side by design (handoff, fork, merge requests, revert): they need the files.
-- A thread's history may show a turn's file summary later than its messages.
+- A thread's history may show a turn's file summary later than its messages. When the files' side is more than 2 s behind at a prompt, the last turn's late changes count to the new turn, in its diff and for a fork or a revert at that turn.
+- Another machine's deltas wait for the files' side to apply them, so they can arrive late while a large change is recorded, until step 7 bounds its events.
 - A process recording on its own (ADR 0018) still runs both in one process, one after the other, as it has nothing to answer meanwhile.
-- More moving parts: two loops, messages between them and a shared clock. Tests drive each side's events, as `first_scan` and `large_change` already do with one.
+- More moving parts: two loops, messages between them and a log service. Tests drive each side's events, as `first_scan` and `large_change` already do with one, and check over interleavings of the two sides' commits that both copies and a reload from the store agree.
+- Other long work on the agent's side isn't files and isn't moved by this: a server asked inside an event, a snapshot encoded, the store vacuumed. Step 7's budget names what is left.
