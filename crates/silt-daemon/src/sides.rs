@@ -122,7 +122,7 @@ impl Core {
             (Some(Side::Files), Some(agent)) => {
                 let done = agent.call(job).await?;
                 // What it wrote is taken in before going on from it.
-                self.catch_up_with_store().await?;
+                Box::pin(self.catch_up_with_store()).await?;
                 Ok(done)
             }
             _ => Ok(job(self).await),

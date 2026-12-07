@@ -26,9 +26,9 @@ impl Core {
     pub(crate) async fn scan_ended(&mut self, checkout: CheckoutId) -> Result<(), CoreError> {
         for row in self.rows_sharing(checkout) {
             let author = self.author_for(row);
-            self.files.push(row, Work::Scan { author });
+            self.ask_files(row, Work::Scan { author }).await?;
         }
-        self.files_asked().await
+        Ok(())
     }
 
     /// The same for the thread's own checkout alone, as its sessions end or
@@ -50,28 +50,24 @@ impl Core {
         paths: Vec<PathBuf>,
         session_id: &str,
     ) -> Result<(), CoreError> {
-        self.deciding = Some(session_id.to_owned());
         for row in self.rows_sharing(checkout) {
+            self.deciding = Some(session_id.to_owned());
             let author = self.author_for(row);
-            self.files.push(row, Work::Named { paths: paths.clone(), author });
+            self.deciding = None;
+            self.ask_files(row, Work::Named { paths: paths.clone(), author }).await?;
         }
-        self.deciding = None;
-        self.files_asked().await
-    }
-
-    /// Does what was just queued, unless this is a daemon, which gets to
-    /// it after the event that asked.
-    async fn files_asked(&mut self) -> Result<(), CoreError> {
-        if self.defers_files { Ok(()) } else { Box::pin(self.work_through_files()).await }
+        Ok(())
     }
 
     /// A tool is about to edit `paths`: they're read first, so what they
-    /// held before the edit is recorded as it was.
-    pub(crate) async fn read_ahead(&mut self, checkout: CheckoutId, paths: &[PathBuf]) -> Result<(), CoreError> {
-        if !self.holds_checkout(checkout) {
-            return Ok(());
+    /// held before the edit is recorded as it was. Whether anything was
+    /// asked of the checkout for it.
+    pub(crate) async fn read_ahead(&mut self, checkout: CheckoutId, paths: &[PathBuf]) -> Result<bool, CoreError> {
+        if !self.holds_checkout(checkout) || paths.is_empty() {
+            return Ok(false);
         }
-        self.capture_ahead(checkout, paths).await
+        self.ask_files(checkout, Work::Ahead { paths: paths.to_vec() }).await?;
+        Ok(true)
     }
 
     /// `checkout` and the other checkouts at its path, if it's held.

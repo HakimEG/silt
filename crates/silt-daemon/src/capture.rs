@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 
 use crate::capture_lock::{CaptureLock, Turn};
 use crate::core::{Ahead, Core, CoreError, now_ms, to_response};
-use crate::files_queue::Waited;
+use crate::files_queue::{Waited, Work};
 use crate::protocol::{HookReply, Response};
 
 /// How long a hook waits for its turn at writing before it gives up, so a
@@ -107,6 +107,8 @@ pub(crate) struct Marked {
     thread: ThreadId,
     pub(crate) checkout: CheckoutId,
     mark: TurnMark,
+    /// Whether the hook asked anything of its checkout.
+    asked: bool,
 }
 
 /// A hook whose mark and answer wait for what it asked of its checkout.
@@ -139,10 +141,17 @@ impl Core {
                 return;
             }
         };
-        // Behind an earlier hook still waiting too, so marks stay in order.
-        if self.files.pending(marked.checkout) {
-            let waited = self.files.wait(marked.checkout);
+        // What it asked of its checkout is done on the files' side, or
+        // after this event. A hook that asked nothing still waits behind an
+        // earlier one of its checkout, so marks stay in order.
+        let behind = self.parked.values().any(|parked| parked.marked.checkout == marked.checkout);
+        let asked = marked.asked && (self.defers_files || self.side.is_some());
+        if asked || behind || self.files.pending(marked.checkout) {
+            let (waited, checkout) = (self.files.waited(), marked.checkout);
             self.parked.insert(waited, Parked { marked, reply });
+            if let Err(error) = self.ask_files(checkout, Work::Reached(waited)).await {
+                tracing::warn!(%error, "could not wait for what a hook asked of its checkout");
+            }
             return;
         }
         let _ = reply.send(to_response(self.capture_finish(marked).await));
@@ -234,15 +243,22 @@ impl Core {
         let Some(mark) = mark else {
             return Ok(Begun::Done(HookReply { additional_context: self.heard_with(event, thread).await? }));
         };
+        let mut asked = false;
         if let Some(path) = edited_by(event, input) {
-            self.read_ahead(checkout, &absolute(&cwd, vec![path])).await?;
+            asked = self.read_ahead(checkout, &absolute(&cwd, vec![path])).await?;
         }
         match scan_for(event, input) {
             Scan::Nothing => {}
-            Scan::Paths(paths) => self.scan_named(checkout, absolute(&cwd, paths), session_id).await?,
-            Scan::Checkout => self.scan_ended(checkout).await?,
+            Scan::Paths(paths) => {
+                self.scan_named(checkout, absolute(&cwd, paths), session_id).await?;
+                asked = true;
+            }
+            Scan::Checkout => {
+                self.scan_ended(checkout).await?;
+                asked = true;
+            }
         }
-        Ok(Begun::Scanning(Marked { event: event.to_owned(), session_id: session_id.to_owned(), thread, checkout, mark }))
+        Ok(Begun::Scanning(Marked { event: event.to_owned(), session_id: session_id.to_owned(), thread, checkout, mark, asked }))
     }
 
     /// The rest of a hook's step, once what it asked of its checkout is

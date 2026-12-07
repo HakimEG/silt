@@ -18,6 +18,7 @@ use silt_types::{FamilyId, ThreadId};
 use tracing::warn;
 
 use crate::core::{Core, CoreError};
+use crate::log_hub::Side;
 
 /// One thing asked of a checkout.
 #[derive(Debug)]
@@ -26,6 +27,8 @@ pub(crate) enum Work {
     Scan { author: Author },
     /// Compare these paths: what changed in them was made by `author`.
     Named { paths: Vec<PathBuf>, author: Author },
+    /// A tool is about to edit these files: they're read first.
+    Ahead { paths: Vec<PathBuf> },
     /// A tool of `session` ended: whether git rewrote the worktree during
     /// it, now that what it changed is recorded.
     ToolGit(ToolEnded),
@@ -59,12 +62,10 @@ impl FilesQueues {
         self.work.entry(checkout).or_default().push_back(work);
     }
 
-    /// A new thing to wait for, queued behind all that's asked of `checkout`.
-    pub(crate) fn wait(&mut self, checkout: CheckoutId) -> Waited {
+    /// A new thing to wait for a checkout's queue to reach.
+    pub(crate) fn waited(&mut self) -> Waited {
         self.next += 1;
-        let waited = Waited(self.next);
-        self.push(checkout, Work::Reached(waited));
-        waited
+        Waited(self.next)
     }
 
     /// Whether anything is still asked of `checkout`.
@@ -86,8 +87,13 @@ impl FilesQueues {
 
 impl Core {
     /// Queues `work` for `checkout`, and does it now unless this is a
-    /// daemon, which gets to it after the event that asked.
+    /// daemon, which gets to it after the event that asked: on its files'
+    /// side, when it has two.
     pub(crate) async fn ask_files(&mut self, checkout: CheckoutId, work: Work) -> Result<(), CoreError> {
+        if self.side == Some(Side::Agent) {
+            self.to_files(move |files| Box::pin(async move { files.files.push(checkout, work) })).await;
+            return Ok(());
+        }
         self.files.push(checkout, work);
         if self.defers_files { Ok(()) } else { Box::pin(self.work_through_files()).await }
     }
@@ -114,7 +120,9 @@ impl Core {
     async fn do_work(&mut self, checkout: CheckoutId, work: Work) -> Result<(), CoreError> {
         match work {
             // A checkout let go of since has nothing left to compare.
-            Work::Scan { .. } | Work::Named { .. } | Work::ToolGit(_) if !self.holds_checkout(checkout) => Ok(()),
+            Work::Scan { .. } | Work::Named { .. } | Work::Ahead { .. } | Work::ToolGit(_) if !self.holds_checkout(checkout) => {
+                Ok(())
+            }
             Work::Scan { author } => {
                 let before = self.recording_as.replace(author);
                 let scanned = self.rescan_ended(checkout).await;
@@ -127,9 +135,11 @@ impl Core {
                 self.recording_as = before;
                 scanned
             }
+            Work::Ahead { paths } => self.capture_ahead(checkout, &paths).await,
             Work::ToolGit(ended) => self.tool_ended_git(checkout, ended).await,
+            // Whoever waits is on the agent's side.
             Work::Reached(waited) => {
-                self.reached(waited).await;
+                self.to_agent(move |agents| Box::pin(agents.reached(waited))).await;
                 Ok(())
             }
         }

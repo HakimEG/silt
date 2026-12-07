@@ -1,0 +1,175 @@
+//! Which side of a daemon with two answers a request (ADR 0169), and the
+//! requests that need both in order, which the task that took one carries
+//! from side to side: it waits for each, so neither side waits for the
+//! other.
+
+use tokio::sync::{mpsc, oneshot};
+
+use crate::core::{Event, to_response};
+use crate::protocol::{Request, Response};
+use crate::sides::Reach;
+
+/// Who answers a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Routed {
+    /// The agent's side: the conversation, and whatever names no checkout.
+    Agent,
+    /// The files' side: what reads or writes a checkout.
+    Files,
+    /// Both, in order.
+    Carried,
+}
+
+impl Request {
+    pub(crate) fn routed(&self) -> Routed {
+        match self {
+            Self::Scoped { asking, .. } | Self::OnServer { asking, .. } => match asking.routed() {
+                // Its wrapper is checked where its first part is.
+                Routed::Carried => Routed::Agent,
+                side => side,
+            },
+            Self::StartSession { .. } => Routed::Carried,
+            Self::Record { .. }
+            | Self::Recording { .. }
+            | Self::StopRecording { .. }
+            | Self::Unwritten { .. }
+            | Self::Waiting { .. }
+            | Self::LargeScans
+            | Self::IgnoreLargeScan { .. }
+            | Self::DismissLargeScan { .. }
+            | Self::WarnAgain { .. }
+            | Self::Blame { .. }
+            | Self::BrowserDeltas { .. }
+            | Self::Fork { .. }
+            | Self::Resume { .. }
+            | Self::Pull { .. }
+            | Self::Revert { .. }
+            | Self::MrCreate { .. }
+            | Self::MrApprove { .. } => Routed::Files,
+            _ => Routed::Agent,
+        }
+    }
+}
+
+/// One side's queues: what only reads a page's view ahead of the rest
+/// (ADR 0127).
+#[derive(Clone)]
+pub(crate) struct Door {
+    events: mpsc::UnboundedSender<Event>,
+    views: mpsc::UnboundedSender<Event>,
+}
+
+impl Door {
+    pub(crate) fn new(events: mpsc::UnboundedSender<Event>, views: mpsc::UnboundedSender<Event>) -> Self {
+        Self { events, views }
+    }
+
+    fn send(&self, request: Request, reply: oneshot::Sender<Response>) -> bool {
+        let to = if request.is_view() { &self.views } else { &self.events };
+        to.send(Event::Request(request, reply)).is_ok()
+    }
+
+    fn reach(&self) -> Reach {
+        Reach::new(self.events.clone())
+    }
+}
+
+/// The ways into a daemon's sides.
+#[derive(Clone)]
+pub(crate) struct Doors {
+    agent: Door,
+    files: Option<Door>,
+}
+
+impl Doors {
+    /// A daemon with one side, which answers everything.
+    pub(crate) fn one(agent: Door) -> Self {
+        Self { agent, files: None }
+    }
+
+    pub(crate) fn two(agent: Door, files: Door) -> Self {
+        Self { agent, files: Some(files) }
+    }
+
+    /// The agent's side's queue of events, for what is its alone.
+    pub(crate) fn agents_events(&self) -> &mpsc::UnboundedSender<Event> {
+        &self.agent.events
+    }
+
+    /// Sends `request` to whoever answers it, to answer on `reply`.
+    /// Whether the daemon still takes requests.
+    pub(crate) fn send(&self, request: Request, reply: oneshot::Sender<Response>) -> bool {
+        let Some(files) = &self.files else {
+            return self.agent.send(request, reply);
+        };
+        match request.routed() {
+            Routed::Agent => self.agent.send(request, reply),
+            Routed::Files => files.send(request, reply),
+            Routed::Carried => {
+                let (agent, files) = (self.agent.reach(), files.reach());
+                tokio::spawn(async move {
+                    let _ = reply.send(carry(&agent, &files, request).await);
+                });
+                true
+            }
+        }
+    }
+}
+
+/// Answers a request that needs both sides, asking each for its part in
+/// turn.
+async fn carry(agents: &Reach, files: &Reach, request: Request) -> Response {
+    match request {
+        Request::StartSession { cwd, agent, session_id, isolated, existing, cloud } => {
+            let started = async {
+                let (asked, id) = (agent.clone(), session_id.clone());
+                let known = agents
+                    .call(move |core| Box::pin(async move { core.session_known(&asked, id.as_deref(), existing) }))
+                    .await??;
+                if let Some(known) = known {
+                    return Ok(known);
+                }
+                let placed =
+                    files.call(move |core| Box::pin(async move { core.place_session(&cwd, isolated, existing).await })).await??;
+                let (asked, to_bundle) = (agent.clone(), placed.clone());
+                let started = agents
+                    .call(move |core| {
+                        Box::pin(async move {
+                            let started = core.session_placed(&asked, session_id.as_deref(), &placed).await?;
+                            match cloud {
+                                Some(cloud) => core.mark_cloud(started, &asked, cloud).await,
+                                None => Ok(started),
+                            }
+                        })
+                    })
+                    .await??;
+                files.send(move |core| {
+                    Box::pin(async move {
+                        if let Err(error) = core.bundle_placed(&to_bundle).await {
+                            tracing::warn!(%error, "could not keep the clone's commit for other machines");
+                        }
+                    })
+                });
+                Ok(started)
+            }
+            .await;
+            to_response(started)
+        }
+        request => Response::error(format!("no side answers {request:?} alone")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_is_answered_where_what_it_needs_is() {
+        assert_eq!(Request::Threads.routed(), Routed::Agent);
+        assert_eq!(Request::LargeScans.routed(), Routed::Files);
+        let hook = Request::Hook { event: "Stop".into(), input: serde_json::Value::Null };
+        assert_eq!(hook.routed(), Routed::Agent, "a hook's mark is the conversation's; what it asks of files is sent on");
+        let wrapped = Request::OnServer { server: "https://silt.example".into(), asking: Box::new(Request::LargeScans) };
+        assert_eq!(wrapped.routed(), Routed::Files);
+    }
+}

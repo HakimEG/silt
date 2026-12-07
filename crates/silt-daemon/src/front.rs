@@ -13,11 +13,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use silt_git::Repo;
 use silt_store::Store;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 use tracing::warn;
 
 use crate::core::{CoreError, Event, ExeStamp, to_response};
 use crate::protocol::{BusEvent, DaemonBuild, Request, Response};
+use crate::route::Doors;
 use crate::watch::{Watched, Watchers};
 use crate::web::WebInfo;
 
@@ -27,8 +28,8 @@ pub(crate) struct FrontDoor(Arc<Front>);
 struct Front {
     data_dir: PathBuf,
     store: Store,
-    events: mpsc::UnboundedSender<Event>,
-    views: mpsc::UnboundedSender<Event>,
+    /// The ways into the daemon's sides, for the web UI it starts.
+    doors: Doors,
     bus: broadcast::Sender<BusEvent>,
     themes: Arc<Themes>,
     /// The program this daemon started from, and that file as it was then,
@@ -92,21 +93,14 @@ impl Themes {
 }
 
 impl FrontDoor {
-    /// `views` is where the web UI it starts sends what only reads a page.
-    pub(crate) fn new(
-        data_dir: &Path,
-        store: Store,
-        events: mpsc::UnboundedSender<Event>,
-        views: mpsc::UnboundedSender<Event>,
-        resident: bool,
-    ) -> Self {
+    /// `doors` are where the web UI it starts sends its requests.
+    pub(crate) fn new(data_dir: &Path, store: Store, doors: Doors, resident: bool) -> Self {
         let bus = broadcast::channel(crate::bus::CAPACITY).0;
         let themes = Arc::new(Themes::new(data_dir, bus.clone(), Watchers::new(), resident));
         Self(Arc::new(Front {
             data_dir: data_dir.to_owned(),
             store,
-            events,
-            views,
+            doors,
             bus,
             themes,
             exe: std::env::current_exe().ok().and_then(|exe| ExeStamp::of(&exe).map(|stamp| (exe, stamp))),
@@ -177,7 +171,7 @@ impl FrontDoor {
                     crate::media::prune_previews(&data_dir, store.blobs());
                 })
                 .await;
-                crate::web::start(front.events.clone(), front.views.clone(), front.bus.clone(), Arc::clone(&front.themes)).await
+                crate::web::start(front.doors.clone(), front.bus.clone(), Arc::clone(&front.themes)).await
             })
             .await?;
         Ok(web)
@@ -211,7 +205,7 @@ impl FrontDoor {
         };
         let (root, remembered) = found?;
         if remembered {
-            let _ = self.0.events.send(Event::RememberClone { cwd });
+            let _ = self.0.doors.agents_events().send(Event::RememberClone { cwd });
         }
         let known = self.0.clones.read().unwrap_or_else(PoisonError::into_inner).contains(&root);
         (known || remembered).then_some(root)
@@ -265,6 +259,8 @@ pub(crate) fn agent_homes() -> Vec<(&'static str, Option<String>)> {
 mod tests {
     use std::time::Duration;
 
+    use tokio::sync::mpsc;
+
     use super::*;
 
     /// A front door whose core takes nothing: its queues are held, never read.
@@ -280,7 +276,7 @@ mod tests {
         let store = Store::open(data.path()).await.expect("opens");
         let (events, inbox) = mpsc::unbounded_channel();
         let (views, viewed) = mpsc::unbounded_channel();
-        let front = FrontDoor::new(data.path(), store, events, views, true);
+        let front = FrontDoor::new(data.path(), store, Doors::one(crate::route::Door::new(events, views)), true);
         Unanswered { front, _inbox: inbox, _views: viewed, data }
     }
 

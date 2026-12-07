@@ -406,8 +406,12 @@ impl Core {
         self.announce(crate::protocol::BusEvent::Inbox);
         self.syncs.entry(family_id).or_default().appended_from_server(at, fresh.len() as u64);
         if self.families.contains_key(&family_id) {
-            self.lease_changes(&fresh, &heads_before).await?;
-            self.update_checkouts(family_id, &fresh).await?;
+            // With two sides, the files' side does these as it takes the
+            // deltas in.
+            if self.is_files() {
+                self.lease_changes(&fresh, &heads_before).await?;
+                self.update_checkouts(family_id, &fresh).await?;
+            }
             self.announce_requests(family_id, &fresh).await;
         }
         Ok(stopped)
@@ -444,6 +448,7 @@ impl Core {
 
     /// Writes deltas made elsewhere into this family's checkouts.
     pub(crate) async fn update_checkouts(&mut self, family_id: FamilyId, deltas: &[Delta]) -> Result<(), CoreError> {
+        self.files_side()?;
         let ids: Vec<CheckoutId> =
             self.checkouts.iter().filter(|(_, checkout)| checkout.family == family_id).map(|(id, _)| *id).collect();
         for id in ids {

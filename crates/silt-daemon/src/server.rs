@@ -17,6 +17,7 @@ use crate::core::{Core, CoreError, Event};
 use crate::front::FrontDoor;
 use crate::log_hub::{LogHub, Side};
 use crate::protocol::{Request, Response};
+use crate::route::{Door, Doors};
 use crate::sides::{Reach, Role};
 
 const TAIL_INTERVAL: Duration = Duration::from_millis(300);
@@ -95,12 +96,23 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     // Taking requests before everything is loaded: they wait in the queue
     // for the load, and come before the rescans it queues (ADR 0034).
     let views = crate::core::Views::default();
-    // What a command or the app asks first is answered from here on,
-    // whatever the core is doing (ADR 0169).
-    let front = FrontDoor::new(data_dir, store.clone(), events.clone(), views.sender.clone(), true);
     // With two sides, the files' side has a queue, a loop and a thread of
     // its own, and the two share the log.
     let files = two_sides().then(|| (mpsc::unbounded_channel(), crate::core::Views::default()));
+    let doors = |ahead: bool| {
+        let door = |events: &mpsc::UnboundedSender<Event>, views: &mpsc::UnboundedSender<Event>| {
+            Door::new(events.clone(), if ahead { views.clone() } else { events.clone() })
+        };
+        match &files {
+            Some(((files_events, _), files_views)) => {
+                Doors::two(door(&events, &views.sender), door(files_events, &files_views.sender))
+            }
+            None => Doors::one(door(&events, &views.sender)),
+        }
+    };
+    // What a command or the app asks first is answered from here on,
+    // whatever the core is doing (ADR 0169).
+    let front = FrontDoor::new(data_dir, store.clone(), doors(true), true);
     let log = LogHub::new(store.clone());
     if files.is_some() {
         log.start().await?;
@@ -108,11 +120,12 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
         log.join(Side::Files).await;
     }
     let files_reach = files.as_ref().map(|((events, _), _)| Reach::new(events.clone()));
-    let queues = Queues { events: events.clone(), views: views.sender.clone(), front: Some(front.clone()) };
+    let queues = Queues { doors: doors(true), front: Some(front.clone()) };
     let (answered, mut answered_rx) = mpsc::unbounded_channel();
     listen(socket, queues, answered)?;
+    // A sandboxed run's requests get no place ahead of the rest.
     #[cfg(unix)]
-    listen_for_agents(&crate::paths::agents_socket_in(data_dir), events.clone())?;
+    listen_for_agents(&crate::paths::agents_socket_in(data_dir), doors(false))?;
     // Without a turn, so hooks capturing meanwhile don't wait on a long
     // load; what they store is taken in at the first turn.
     let role = files_reach.clone().map(|other| Role { side: Side::Agent, other, log: log.clone() });
@@ -445,7 +458,7 @@ fn listen(socket: &Path, queues: Queues, answered: mpsc::UnboundedSender<()>) ->
 /// reaches it may ask only what a run's token allows, so the person's
 /// authority never enters a sandbox.
 #[cfg(unix)]
-fn listen_for_agents(socket: &Path, events: mpsc::UnboundedSender<Event>) -> Result<(), RunError> {
+fn listen_for_agents(socket: &Path, doors: Doors) -> Result<(), RunError> {
     use std::os::unix::fs::PermissionsExt as _;
     if socket.exists() {
         fs::remove_file(socket)?;
@@ -459,7 +472,7 @@ fn listen_for_agents(socket: &Path, events: mpsc::UnboundedSender<Event>) -> Res
             if stream.peer_cred().is_ok_and(|peer| peer.uid() == me) {
                 let (answered, _) = mpsc::unbounded_channel();
                 // A sandboxed run's requests get no place ahead of the rest.
-                let queues = Queues { events: events.clone(), views: events.clone(), front: None };
+                let queues = Queues { doors: doors.clone(), front: None };
                 tokio::spawn(serve_as(stream, queues, answered, Authority::Run));
             }
         }
@@ -509,8 +522,7 @@ async fn serve(stream: impl AsyncRead + AsyncWrite + Send + 'static, queues: Que
 /// at all (ADR 0169).
 #[derive(Clone)]
 struct Queues {
-    events: mpsc::UnboundedSender<Event>,
-    views: mpsc::UnboundedSender<Event>,
+    doors: Doors,
     /// None for a sandboxed run's connections, which may ask none of it.
     front: Option<FrontDoor>,
 }
@@ -545,8 +557,7 @@ async fn serve_as(
                 }
                 let hook = matches!(request, Request::Hook { .. });
                 let (reply, response) = oneshot::channel();
-                let to = if request.is_view() { &queues.views } else { &queues.events };
-                if to.send(Event::Request(request, reply)).is_err() {
+                if !queues.doors.send(request, reply) {
                     break;
                 }
                 let answer = if hook {
@@ -620,10 +631,11 @@ mod tests {
         let store = Store::open(data.path()).await.expect("opens");
         let (events, inbox) = mpsc::unbounded_channel();
         let (views, viewed) = mpsc::unbounded_channel();
-        let front = FrontDoor::new(data.path(), store, events.clone(), views.clone(), true);
+        let doors = Doors::one(Door::new(events, views));
+        let front = FrontDoor::new(data.path(), store, doors.clone(), true);
         let (client, server) = tokio::io::duplex(1 << 16);
         let (answered, _) = mpsc::unbounded_channel();
-        tokio::spawn(serve(server, Queues { events, views, front: Some(front) }, answered));
+        tokio::spawn(serve(server, Queues { doors, front: Some(front) }, answered));
         let (read, write) = tokio::io::split(client);
         Connection { lines: BufReader::new(read).lines(), write, inbox, _views: viewed, _data: data }
     }
@@ -669,10 +681,11 @@ mod tests {
         let data = tempfile::tempdir().expect("temp dir");
         let store = Store::open(data.path()).await.expect("opens");
         let (events, _inbox) = mpsc::unbounded_channel();
-        let front = FrontDoor::new(data.path(), store, events.clone(), events.clone(), true);
+        let doors = Doors::one(Door::new(events.clone(), events));
+        let front = FrontDoor::new(data.path(), store, doors.clone(), true);
         let (client, server) = tokio::io::duplex(1 << 16);
         let (answered, _) = mpsc::unbounded_channel();
-        let queues = Queues { events: events.clone(), views: events, front: Some(front) };
+        let queues = Queues { doors, front: Some(front) };
         tokio::spawn(serve_as(server, queues, answered, Authority::Run));
         let (read, mut write) = tokio::io::split(client);
         write.write_all(b"{\"request\":\"open_web\",\"cwd\":null,\"once\":false}\n").await.expect("sends");

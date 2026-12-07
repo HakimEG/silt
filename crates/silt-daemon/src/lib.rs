@@ -75,6 +75,7 @@ mod revert;
 mod review;
 mod room_mux;
 mod rooms;
+mod route;
 mod sample;
 pub mod sandbox;
 mod server;

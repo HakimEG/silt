@@ -641,7 +641,8 @@ impl Core {
         events: mpsc::UnboundedSender<Event>,
     ) -> Result<Self, CoreError> {
         let views = Views::default();
-        let front = crate::front::FrontDoor::new(data_dir, store.clone(), events.clone(), views.sender.clone(), true);
+        let doors = crate::route::Doors::one(crate::route::Door::new(events.clone(), views.sender.clone()));
+        let front = crate::front::FrontDoor::new(data_dir, store.clone(), doors, true);
         let mut core = Self::load_behind(front, store, actor, data_dir, events, None).await?;
         core.views = views;
         Ok(core)
@@ -873,7 +874,8 @@ impl Core {
         let resident = front.is_some();
         let views = Views::default();
         let front = front.unwrap_or_else(|| {
-            crate::front::FrontDoor::new(data_dir, store.clone(), events.clone(), views.sender.clone(), false)
+            let doors = crate::route::Doors::one(crate::route::Door::new(events.clone(), views.sender.clone()));
+            crate::front::FrontDoor::new(data_dir, store.clone(), doors, false)
         });
         let models = std::sync::Arc::new(crate::models::LocalModelsHere::new(data_dir, store.clone()));
         let bus = front.bus().clone();
@@ -2032,6 +2034,7 @@ impl Core {
     /// rescan that follows registering a new thread's watches would read
     /// every file again.
     pub(crate) async fn ingest_changes(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
+        self.files_side()?;
         let mut changes = self.list_changes(checkout_id, paths.clone()).await?;
         if self.queues(checkout_id, &changes) {
             self.leave_unsettled(checkout_id, paths, &mut changes.worklist, &changes.unsettled);
@@ -2295,6 +2298,7 @@ impl Core {
     /// A change still queued is recorded first, as callers rely on all
     /// that's on disk being recorded once this returns.
     pub(crate) async fn ingest_paths(&mut self, checkout_id: CheckoutId, paths: Vec<PathBuf>) -> Result<(), CoreError> {
+        self.files_side()?;
         self.finish_large_change(checkout_id).await;
         let mut planned = self.plan_ingest(checkout_id, paths).await?;
         self.leave_to_first_capture(checkout_id, &mut planned.worklist);
@@ -2305,6 +2309,7 @@ impl Core {
     /// on: a change too large to record in one turn of the core is queued
     /// (#579), as who made it is known now.
     pub(crate) async fn rescan_ended(&mut self, checkout: CheckoutId) -> Result<(), CoreError> {
+        self.files_side()?;
         let root = self.checkout(checkout)?.record.path.clone();
         let mut changes = self.list_changes(checkout, vec![root]).await?;
         if self.queues(checkout, &changes) {
@@ -3165,6 +3170,7 @@ impl Core {
         actions: Vec<DiskAction>,
         force: bool,
     ) -> Result<Vec<String>, CoreError> {
+        self.files_side()?;
         let actions = self.without_case_clashes(checkout_id, actions)?;
         let mut changed_meanwhile = Vec::new();
         for action in actions {
@@ -3405,6 +3411,12 @@ impl Core {
         author: Author,
         op: ConvOp,
     ) -> Result<Delta, CoreError> {
+        // The conversation is the agent's side's to write (ADR 0169).
+        if self.side == Some(crate::log_hub::Side::Files) {
+            return self
+                .on_agent(move |agents| Box::pin(async move { agents.append_conv(family_id, thread, author, op).await }))
+                .await?;
+        }
         self.append_conv_with(family_id, thread, author, op, Vec::new(), None).await
     }
 
@@ -3491,7 +3503,11 @@ impl Core {
     ) -> Result<(), CoreError> {
         let Err(error) = written else {
             self.snapshot_if_due(family_id).await;
-            self.announce_family(family_id, deltas);
+            // With two sides the agent's answers what a page shows, and
+            // tells of the files' side's deltas once it has taken them in.
+            if self.is_agents() {
+                self.announce_family(family_id, deltas);
+            }
             return Ok(());
         };
         if let Err(reload) = self.reload_family(family_id).await {
@@ -3562,6 +3578,11 @@ impl Core {
     }
 
     pub(crate) async fn snapshot_if_due(&mut self, family_id: FamilyId) {
+        // A snapshot covers the first so many deltas of a log as the store
+        // has them, which is the order of the agent's side's copy alone.
+        if self.side == Some(crate::log_hub::Side::Files) {
+            return;
+        }
         let draining = |session: &&crate::sessions::Session| self.draining.contains(&session.record.session_id);
         if self.sessions.iter().filter(draining).any(|session| session.family == family_id) {
             return;
@@ -3655,6 +3676,7 @@ impl Core {
 
     /// Records commits made in checkouts since the last look, with bundles.
     pub(crate) async fn check_commits(&mut self) -> Result<(), CoreError> {
+        self.files_side()?;
         let ids: Vec<CheckoutId> = self.checkouts.keys().copied().collect();
         for id in ids {
             if let Err(error) = self.check_commit(id).await {
@@ -4124,6 +4146,13 @@ impl Core {
         at: Option<Frontier>,
         visibility: Option<Visibility>,
     ) -> Result<ThreadId, CoreError> {
+        // A thread starts with a delta of its own actor's, the agent's
+        // side's to write (ADR 0169).
+        if self.side == Some(crate::log_hub::Side::Files) {
+            return self
+                .on_agent(move |agents| Box::pin(async move { agents.fork_thread_at(from, at, visibility).await }))
+                .await?;
+        }
         let source = self.threads[&from].clone();
         let fork = ThreadId(uuid::Uuid::now_v7().as_u128());
         let record = ThreadRecord { id: fork, created_ms: now_ms(), owner: self.own_user(from), ..source.clone() };
