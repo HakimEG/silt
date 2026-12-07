@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-07
 - Amends: [ADR 0061](0061-dictation-on-this-machine.md) (a cloud service, chosen per machine, beside the local model), [ADR 0079](0079-voice-in-a-page.md) (where `dictation` is offered)
+- Builds on: [ADR 0093](0093-silt-sandboxes-the-agents-it-starts.md) (secrets in the keyring), [ADR 0134](0134-no-telemetry-and-an-offline-switch.md) (Offline)
 
 ## Context
 Dictation runs on this machine's streaming model (ADR 0061). It's English only (#193), less accurate than a large model, and needs `silt-voice` and an 80 MB model. ADR 0061 rejected a cloud service because it sends audio off the machine and needs an account. Both are true, and some people accept them for better words in more languages.
@@ -40,6 +41,7 @@ ElevenLabs' Scribe has a realtime WebSocket API: 16 kHz PCM in, partial and comm
 - **What the microphone says:** its tooltip says where the voice goes, "stays on this machine" or "goes to ElevenLabs". While a take runs, the bar under the box names ElevenLabs.
 - **Scribe chosen without a key:** the first press offers to open Settings › Dictation rather than downloading a model.
 - **In a page:** ADR 0079's `dictation` follows the chosen engine. A page's take with Scribe goes to ElevenLabs too, and the consent prompt says so.
+- **Offline** (ADR 0134) stops Scribe. Someone who turns Offline on expects their voice to stay put, though a take is something they ask for each time. The microphone says dictation through ElevenLabs is off while offline, and Settings › Dictation says why. Local takes go on.
 
 ## Consequences
 - **Better words, in more languages,** for people who choose to send their voice to ElevenLabs. Local stays the default, and nothing changes for those who don't choose Scribe.
