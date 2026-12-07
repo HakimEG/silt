@@ -3,8 +3,17 @@
 //! it, one transaction at a time, and is handed at the start of each of its
 //! turns what was committed since by the other side or by another process,
 //! in the order the store took it. A delta therefore reaches the other side
-//! only once it's stored, with everything it builds on stored before it,
-//! and the store's order is the one every copy of the log is read in.
+//! only once it's stored, with everything it builds on stored before it.
+//!
+//! **The agent's side's copy of a log is in the store's order.** A log's
+//! positions name its deltas: a snapshot covers the first so many, and a
+//! push sends from one position to another. So the agent's side, which
+//! takes the snapshots and pushes, holds the log's order for each of its
+//! turns ([`LogHub::order`]): it takes in what was committed before, and
+//! nothing else is committed until its turn ends. The files' side commits
+//! between those turns, and waits for one to end if it must, as it may.
+//! Its own copy is then in another order wherever the two wrote at once,
+//! which is why it keeps nothing that counts positions.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,7 +25,6 @@ use tokio::sync::Mutex;
 
 /// The daemon's two sides (ADR 0169), each with its own copy of a family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(not(test), expect(dead_code, reason = "a daemon has one side until the files' side has its loop (#582)"))]
 pub(crate) enum Side {
     /// The conversation: threads, sessions and agents.
     Agent,
@@ -52,7 +60,12 @@ pub(crate) struct LogHub(Arc<Hub>);
 struct Hub {
     store: Store,
     state: Mutex<State>,
+    /// Held by whoever may commit now.
+    order: Arc<Mutex<()>>,
 }
+
+/// The log's order, held: nothing else is committed until it's dropped.
+pub(crate) struct Order(#[expect(dead_code, reason = "held for what dropping it lets go of")] tokio::sync::OwnedMutexGuard<()>);
 
 #[derive(Default)]
 struct State {
@@ -66,7 +79,7 @@ struct State {
 
 impl LogHub {
     pub(crate) fn new(store: Store) -> Self {
-        Self(Arc::new(Hub { store, state: Mutex::default() }))
+        Self(Arc::new(Hub { store, state: Mutex::default(), order: Arc::default() }))
     }
 
     /// Starts from what the store holds now: whoever loads a family after
@@ -77,9 +90,14 @@ impl LogHub {
         Ok(())
     }
 
+    /// Holds the log's order for a turn of the agent's side: what the
+    /// files' side commits meanwhile waits for it to be dropped.
+    pub(crate) async fn order(&self) -> Order {
+        Order(Arc::clone(&self.0.order).lock_owned().await)
+    }
+
     /// `side` takes turns here from now on: what any other side commits
     /// waits for it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the files' side joins once it has a loop of its own (#582)"))]
     pub(crate) async fn join(&self, side: Side) {
         self.0.state.lock().await.waiting.entry(Some(side)).or_default();
     }
@@ -91,11 +109,16 @@ impl LogHub {
 
     /// Runs `write`, a transaction that appends `deltas` to `family`, with
     /// no other commit between it and noting where the family then ends,
-    /// and leaves the deltas for every other side.
+    /// and leaves the deltas for every other side. The agent's side holds
+    /// the log's order for its turn already; anyone else waits for it.
     pub(crate) async fn commit<W>(&self, by: Option<Side>, family: FamilyId, deltas: &[Delta], write: W) -> Result<(), StoreError>
     where
         W: Future<Output = Result<(), StoreError>>,
     {
+        let _order = match by {
+            Some(Side::Agent) => None,
+            _ => Some(self.0.order.lock().await),
+        };
         let mut state = self.0.state.lock().await;
         write.await?;
         let first = !state.positions.contains_key(&family);

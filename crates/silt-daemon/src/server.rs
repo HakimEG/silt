@@ -15,7 +15,9 @@ use tracing::warn;
 use crate::capture_lock::CaptureLock;
 use crate::core::{Core, CoreError, Event};
 use crate::front::FrontDoor;
+use crate::log_hub::{LogHub, Side};
 use crate::protocol::{Request, Response};
+use crate::sides::{Reach, Role};
 
 const TAIL_INTERVAL: Duration = Duration::from_millis(300);
 /// How often a daemon with nothing going on looks for new commits and for
@@ -87,7 +89,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     }
     let store = Store::open_long_lived(data_dir).await?;
     let actor = load_actor(data_dir)?;
-    let (events, mut inbox) = mpsc::unbounded_channel();
+    let (events, inbox) = mpsc::unbounded_channel();
     let capture_lock = CaptureLock::open(data_dir)?;
 
     // Taking requests before everything is loaded: they wait in the queue
@@ -96,6 +98,16 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     // What a command or the app asks first is answered from here on,
     // whatever the core is doing (ADR 0169).
     let front = FrontDoor::new(data_dir, store.clone(), events.clone(), views.sender.clone(), true);
+    // With two sides, the files' side has a queue, a loop and a thread of
+    // its own, and the two share the log.
+    let files = two_sides().then(|| (mpsc::unbounded_channel(), crate::core::Views::default()));
+    let log = LogHub::new(store.clone());
+    if files.is_some() {
+        log.start().await?;
+        log.join(Side::Agent).await;
+        log.join(Side::Files).await;
+    }
+    let files_reach = files.as_ref().map(|((events, _), _)| Reach::new(events.clone()));
     let queues = Queues { events: events.clone(), views: views.sender.clone(), front: Some(front.clone()) };
     let (answered, mut answered_rx) = mpsc::unbounded_channel();
     listen(socket, queues, answered)?;
@@ -103,7 +115,8 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     listen_for_agents(&crate::paths::agents_socket_in(data_dir), events.clone())?;
     // Without a turn, so hooks capturing meanwhile don't wait on a long
     // load; what they store is taken in at the first turn.
-    let mut core = match Core::load_behind(front, store, actor, data_dir, events.clone()).await {
+    let role = files_reach.clone().map(|other| Role { side: Side::Agent, other, log: log.clone() });
+    let mut core = match Core::load_behind(front.clone(), store.clone(), actor, data_dir, events.clone(), role).await {
         Ok(core) => core,
         Err(error) => {
             remove_sockets(socket, data_dir);
@@ -119,19 +132,115 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     core.queue_index_pending();
     core.start_lan_if_wanted().await;
     let _ = events.send(Event::Compact);
+    // The files' side loads once the agent's has, which does what's done
+    // once for the daemon.
+    let files_side = files.map(|((files_events, files_inbox), files_views)| {
+        let role = Role { side: Side::Files, other: Reach::new(events.clone()), log };
+        let ticked = files_events.clone();
+        let (store, data_dir) = (store.clone(), data_dir.to_owned());
+        let runtime = tokio::runtime::Handle::current();
+        let thread = std::thread::Builder::new().name("silt-files".to_owned()).spawn(move || {
+            runtime.block_on(files_side(front, store, actor, data_dir, files_events, files_inbox, files_views, role))
+        });
+        (ticked, thread)
+    });
     let tick_events = events.clone();
+    let files_ticks = files_side.as_ref().map(|(events, _)| events.clone());
     let idle = Arc::new(AtomicBool::new(false));
     let ticking_idle = Arc::clone(&idle);
     tokio::spawn(async move {
         loop {
             let wait = if ticking_idle.load(Ordering::Relaxed) { IDLE_TICK } else { TAIL_INTERVAL };
             tokio::time::sleep(wait).await;
+            if let Some(files) = &files_ticks {
+                let _ = files.send(Event::Tick);
+            }
             if tick_events.send(Event::Tick).is_err() {
                 break;
             }
         }
     });
 
+    let shutdown = turns(&mut core, inbox, &capture_lock, Some(&idle)).await?;
+    if let Some(reply) = shutdown {
+        let _turn = capture_lock.turn_of(core.side).await?;
+        // The files' side stops what it's writing first.
+        if let Some((files_events, thread)) = files_side {
+            let (stopped, done) = oneshot::channel();
+            if files_events.send(Event::Request(Request::Shutdown, stopped)).is_ok() {
+                let _ = done.await;
+            }
+            if let Ok(thread) = thread {
+                let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+            }
+        }
+        core.writing.stop_all();
+        core.stop_recordings();
+        core.end_agents().await;
+        core.tick().await;
+        core.keep_digests().await;
+        if let Err(error) = core.store.checkpoint().await {
+            warn!(%error, "could not copy the WAL into the database");
+        }
+        remove_sockets(socket, data_dir);
+        let _ = reply.send(Response::ok("shutting down"));
+        let _ = tokio::time::timeout(SHUTDOWN_REPLY_WAIT, answered_rx.recv()).await;
+        hold_until_exit(lock);
+        return Ok(());
+    }
+    remove_sockets(socket, data_dir);
+    hold_until_exit(lock);
+    Ok(())
+}
+
+/// Whether the daemon runs the files' side on a loop of its own (ADR 0169).
+fn two_sides() -> bool {
+    std::env::var_os("SILT_TWO_SIDES").is_some_and(|value| value == "1")
+}
+
+/// The files' side of a daemon with two: its own core, on its own thread,
+/// until it's told to stop.
+#[expect(clippy::too_many_arguments, reason = "all that the daemon's start hands its other side")]
+async fn files_side(
+    front: FrontDoor,
+    store: Store,
+    actor: ActorId,
+    data_dir: std::path::PathBuf,
+    events: mpsc::UnboundedSender<Event>,
+    inbox: mpsc::UnboundedReceiver<Event>,
+    views: crate::core::Views,
+    role: Role,
+) {
+    let lock = match CaptureLock::open(&data_dir) {
+        Ok(lock) => lock,
+        Err(error) => return warn!(%error, "the files' side could not take its turns"),
+    };
+    let mut core = match Core::load_behind(front, store, actor, &data_dir, events, Some(role)).await {
+        Ok(core) => core,
+        Err(error) => return warn!(%error, "the files' side could not load"),
+    };
+    core.views = views;
+    core.defers_files = true;
+    match turns(&mut core, inbox, &lock, None).await {
+        Ok(Some(reply)) => {
+            core.writing.stop_all();
+            core.stop_recordings();
+            core.tick().await;
+            let _ = reply.send(Response::ok("stopped"));
+        }
+        Ok(None) => {}
+        Err(error) => warn!(%error, "the files' side stopped"),
+    }
+}
+
+/// Takes a core's events one at a time until its queue closes or it's told
+/// to shut down, which the caller then does with the answer to give.
+async fn turns(
+    core: &mut Core,
+    mut inbox: mpsc::UnboundedReceiver<Event>,
+    lock: &CaptureLock,
+    idle: Option<&AtomicBool>,
+) -> Result<Option<oneshot::Sender<Response>>, RunError> {
     loop {
         // What a page shows comes first: a thread switched to waits for no
         // capture queued before it.
@@ -140,48 +249,49 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             Some(event) = core.views.receiver.recv() => event,
             event = inbox.recv() => match event {
                 Some(event) => event,
-                None => break,
+                None => return Ok(None),
             },
         };
         let began = Instant::now();
         let what = label(&event);
-        idle.store(core.idle(), Ordering::Relaxed);
-        let _turn = capture_lock.turn().await?;
-        if let Err(error) = core.catch_up_with_store().await {
-            warn!(%error, "could not take in what was recorded without the daemon");
+        if let Some(idle) = idle {
+            idle.store(core.idle(), Ordering::Relaxed);
         }
-        if let Err(error) = core.capture_spooled().await {
+        let _turn = lock.turn_of(core.side).await?;
+        // The agent's side's copy of a log is in the store's order: nothing
+        // else is committed during its turn.
+        let _order = match core.side {
+            Some(Side::Agent) => Some(core.log.order().await),
+            _ => None,
+        };
+        if let Err(error) = core.catch_up_with_store().await {
+            warn!(%error, "could not take in what was recorded elsewhere");
+        }
+        if core.is_agents()
+            && let Err(error) = core.capture_spooled().await
+        {
             warn!(%error, "could not record a hook left for later");
         }
         let Some(event) = core.unless_loading(event) else {
             continue;
         };
         match event {
-            Event::Request(Request::Shutdown, reply) => {
-                core.writing.stop_all();
-                core.stop_recordings();
-                core.end_agents().await;
-                core.tick().await;
-                core.keep_digests().await;
-                if let Err(error) = core.store.checkpoint().await {
-                    warn!(%error, "could not copy the WAL into the database");
-                }
-                remove_sockets(socket, data_dir);
-                let _ = reply.send(Response::ok("shutting down"));
-                let _ = tokio::time::timeout(SHUTDOWN_REPLY_WAIT, answered_rx.recv()).await;
-                hold_until_exit(lock);
-                return Ok(());
-            }
+            Event::Request(Request::Shutdown, reply) => return Ok(Some(reply)),
             Event::Request(request, reply) => core.request(request, reply).await,
             Event::Changed { checkout, paths, noticed, settled } => core.changed(checkout, paths, noticed, settled).await,
-            Event::Loaded { family, result, size, histories } => core.loaded(family, *result, size, histories),
+            Event::Loaded { family, result, size, histories } => {
+                core.loaded(family, *result, size, histories);
+                core.take_in_unapplied(family).await;
+            }
             Event::HistoryRead { thread, whole, copy } => core.history_read(thread, whole.map(|whole| *whole), copy),
             Event::Digests => core.take_stale_digest().await,
             Event::FirstCapture { checkout } => core.capture_first(checkout).await,
             Event::LargeChange { checkout } => core.record_large_change(checkout).await,
             Event::Tick => {
                 core.tick().await;
-                core.restart_if_idle();
+                if core.is_agents() {
+                    core.restart_if_idle();
+                }
             }
             Event::Discovered { token, found } => core.discovered(token, found).await,
             Event::Importing { run, reply } => core.import_next(run, reply).await,
@@ -214,22 +324,29 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
             Event::NotesSettings { server, projects } => core.notes_settings_read(&server, projects),
             Event::Control(event) => core.control_event(event).await,
             Event::RememberClone { cwd } => core.remember_clone(&cwd).await,
+            Event::Job(job) => job(core).await,
         }
         // What the event asked of checkouts: its own deltas are recorded
         // and told already.
-        let _ = core.work_through_files().await;
-        core.tell_front();
+        if core.is_files() {
+            let _ = core.work_through_files().await;
+        }
+        if core.is_agents() {
+            core.tell_front();
+        }
         if let Err(error) = core.end_turn().await {
             warn!(%error, "could not note what the store holds");
         }
         let took = began.elapsed();
         if took >= SLOW_EVENT {
-            warn!(event = %what, ms = took.as_millis(), "an event held the daemon; everything else waited");
+            let side = match core.side {
+                Some(Side::Agent) => "the agent's side",
+                Some(Side::Files) => "the files' side",
+                None => "the daemon",
+            };
+            warn!(event = %what, ms = took.as_millis(), side, "an event held its side; what else it had to do waited");
         }
     }
-    remove_sockets(socket, data_dir);
-    hold_until_exit(lock);
-    Ok(())
 }
 
 /// What kind of event it is, to log. Only a request's name: its fields
@@ -267,6 +384,7 @@ fn label(event: &Event) -> String {
         Event::EscalationWaited { .. } => "EscalationWaited",
         Event::Control(_) => "Control",
         Event::RememberClone { .. } => "RememberClone",
+        Event::Job(_) => "Job",
         Event::NotesSettings { .. } => "NotesSettings",
     };
     name.to_owned()

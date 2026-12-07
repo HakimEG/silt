@@ -79,6 +79,7 @@ mod sample;
 pub mod sandbox;
 mod server;
 mod sessions;
+mod sides;
 mod spool;
 pub mod storage;
 mod sync;

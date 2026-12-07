@@ -21,6 +21,13 @@ use crate::protocol::Request;
 #[derive(Default)]
 pub(crate) struct Waiting(HashMap<FamilyId, Vec<Event>>, Vec<Event>, HashMap<ThreadId, Vec<Event>>);
 
+impl Waiting {
+    /// Whether the family is being loaded for events that wait for it.
+    pub(crate) fn loads(&self, family: &FamilyId) -> bool {
+        self.0.contains_key(family)
+    }
+}
+
 impl Core {
     /// The event, if it can be handled now; else it waits for the families
     /// it names to load.
