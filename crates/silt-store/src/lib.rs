@@ -52,6 +52,8 @@ pub enum StoreError {
     Chunk(#[source] std::io::Error),
     #[error("a delta chunk is in codec {0}, which this build doesn't know")]
     UnknownCodec(i64),
+    #[error("the family's log was replaced; it's read again before anything is appended to it")]
+    Replaced,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

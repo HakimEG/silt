@@ -27,6 +27,12 @@ impl Core {
         if self.side.is_some() {
             self.reread_records().await?;
         }
+        for family in taken.replaced {
+            if let Err(error) = self.read_again(family).await {
+                warn!(%error, %family, "could not read again a family whose log was replaced; it's let go of");
+                self.let_go(family);
+            }
+        }
         // A daemon's other side writes to the store all the time, so with
         // two only what another process's deltas show counts as its writing.
         let elsewhere = match self.side {
@@ -101,6 +107,17 @@ impl Core {
         Ok(())
     }
 
+    /// Reads again a family whose log the daemon's other side replaced, as
+    /// when it purges a thread: the copy here holds what's gone. One with
+    /// no thread left is forgotten.
+    async fn read_again(&mut self, family: FamilyId) -> Result<(), CoreError> {
+        if !self.threads.values().any(|record| record.family == family) {
+            self.families.remove(&family);
+            return Ok(());
+        }
+        if self.families.is_loaded(&family) { self.reload_family(family).await } else { Ok(()) }
+    }
+
     /// Reads thread and checkout records again when the daemon's other side
     /// wrote any since this one last looked: it keeps them in memory too.
     async fn reread_records(&mut self) -> Result<(), CoreError> {
@@ -140,6 +157,11 @@ impl Core {
                 }
             }
             self.threads.insert(thread, record);
+        }
+        // A thread purged on the agent's side takes its checkouts with it.
+        if self.side == Some(Side::Files) {
+            let threads = &self.threads;
+            self.checkouts.retain(|_, checkout| threads.contains_key(&checkout.record.thread));
         }
         // The files' side holds each checkout as it makes or moves it; the
         // agent's side only keeps where they are.

@@ -15,7 +15,7 @@
 //! Its own copy is then in another order wherever the two wrote at once,
 //! which is why it keeps nothing that counts positions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use silt_log::Delta;
@@ -62,6 +62,9 @@ pub(crate) struct Taken {
     /// Whether anyone committed anything to the store since the last look.
     pub(crate) changed: bool,
     pub(crate) grown: Vec<Grown>,
+    /// The families whose logs another side replaced in the store: this
+    /// side's copies of them are read again.
+    pub(crate) replaced: Vec<FamilyId>,
 }
 
 #[derive(Clone)]
@@ -85,6 +88,9 @@ struct State {
     /// What each side has yet to take in, in the order it was committed;
     /// `None` is a process with one side, a hook's or a test's.
     waiting: HashMap<Option<Side>, Vec<Grown>>,
+    /// The families each side holds a copy of from before their logs were
+    /// replaced: it appends nothing to them until it has read them again.
+    replaced: HashMap<Option<Side>, HashSet<FamilyId>>,
 }
 
 impl LogHub {
@@ -131,6 +137,10 @@ impl LogHub {
             _ => Some(self.0.order.lock().await),
         };
         let mut state = self.0.state.lock().await;
+        // What it would append descends from deltas that may be gone.
+        if state.replaced.get(&by).is_some_and(|replaced| replaced.contains(&family)) {
+            return Err(StoreError::Replaced);
+        }
         write.await?;
         let first = !state.positions.contains_key(&family);
         if let Some(position) = self.0.store.position(family).await? {
@@ -147,16 +157,22 @@ impl LogHub {
         Ok(())
     }
 
-    /// The family's log was replaced in the store: its sides read it again
-    /// themselves, and nothing stored before counts as still to take in.
-    pub(crate) async fn replaced(&self, family: FamilyId) -> Result<(), StoreError> {
+    /// `by` replaced the family's log in the store, and holds it as it is
+    /// now. Nothing stored before counts as still to take in, and every
+    /// other side reads the family again at its next turn, appending
+    /// nothing to it before.
+    pub(crate) async fn replaced(&self, by: Option<Side>, family: FamilyId) -> Result<(), StoreError> {
         let mut state = self.0.state.lock().await;
         match self.0.store.position(family).await? {
             Some(position) => state.positions.insert(family, position),
             None => state.positions.remove(&family),
         };
-        for waiting in state.waiting.values_mut() {
+        let State { waiting, replaced, .. } = &mut *state;
+        for (side, waiting) in waiting {
             waiting.retain(|grown| grown.family != family);
+            if *side != by {
+                replaced.entry(*side).or_default().insert(family);
+            }
         }
         Ok(())
     }
@@ -181,7 +197,8 @@ impl LogHub {
             }
         }
         let grown = state.waiting.get_mut(&side).map(std::mem::take).unwrap_or_default();
-        Ok(Taken { changed, grown })
+        let replaced = state.replaced.remove(&side).unwrap_or_default().into_iter().collect();
+        Ok(Taken { changed, grown, replaced })
     }
 
     /// What another process stored couldn't be taken in: it's read again at
@@ -260,6 +277,51 @@ mod tests {
 
     async fn taken(hub: &LogHub, side: Side) -> Vec<Grown> {
         hub.take(Some(side), |_| true).await.expect("takes").grown
+    }
+
+    #[tokio::test]
+    async fn a_replaced_log_is_read_again_by_the_other_side_before_it_appends() {
+        let (_data, store) = store().await;
+        let hub = LogHub::new(store.clone());
+        hub.start().await.expect("starts");
+        hub.join(Side::Agent).await;
+        hub.join(Side::Files).await;
+        let by = |side| By { side: Some(side), projected: true };
+        let (said, gone) = (next(&[], 1, "said"), next(&[], 3, "gone"));
+        let both = [said.clone(), gone.clone()];
+        hub.commit(by(Side::Agent), FAMILY, &both, store.append_deltas(FAMILY, &both)).await.expect("commits");
+
+        // The agent's side purges what `gone` was part of.
+        store.replace_deltas(FAMILY, std::slice::from_ref(&said)).await.expect("replaces");
+        hub.replaced(Some(Side::Agent), FAMILY).await.expect("notes it");
+
+        // The files' side still holds `gone`, and what it would append
+        // descends from it.
+        let found = next(&both, 2, "found");
+        let refused = hub
+            .commit(
+                by(Side::Files),
+                FAMILY,
+                std::slice::from_ref(&found),
+                store.append_deltas(FAMILY, std::slice::from_ref(&found)),
+            )
+            .await;
+        assert!(matches!(refused, Err(StoreError::Replaced)), "{refused:?}");
+        assert_eq!(store.deltas(FAMILY).await.expect("reads"), [said.clone()], "nothing of it was stored");
+
+        let taken = hub.take(Some(Side::Files), |_| true).await.expect("takes");
+        assert_eq!(taken.replaced, [FAMILY]);
+        assert!(taken.grown.is_empty(), "what was committed before is read with the family");
+        let found = next(std::slice::from_ref(&said), 2, "found");
+        hub.commit(
+            by(Side::Files),
+            FAMILY,
+            std::slice::from_ref(&found),
+            store.append_deltas(FAMILY, std::slice::from_ref(&found)),
+        )
+        .await
+        .expect("commits once it has read the family again");
+        assert!(hub.take(Some(Side::Agent), |_| true).await.expect("takes").replaced.is_empty(), "who replaced it holds it");
     }
 
     #[tokio::test]
