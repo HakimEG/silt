@@ -35,6 +35,12 @@ url=http://127.0.0.1:$port
 server_pid=
 
 finish() {
+    status=$?
+    # What the Windows daemon logged says why a step failed.
+    if [ "$status" -ne 0 ] && [ -f "${win:-}/silt/daemon.log" ]; then
+        echo "wsl-handoff: the Windows daemon's log ends:" >&2
+        tail -n 60 "$win/silt/daemon.log" >&2 || true
+    fi
     native daemon stop >/dev/null 2>&1 || true
     on_wsl 'silt daemon stop' >/dev/null 2>&1 || true
     [ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null || true
