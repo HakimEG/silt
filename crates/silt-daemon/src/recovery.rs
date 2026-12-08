@@ -13,7 +13,13 @@ use tracing::warn;
 
 use silt_store::CheckoutId;
 
-use crate::core::{Core, CoreError, RepoBases};
+use std::time::{Duration, Instant};
+
+use crate::core::{Core, CoreError, Event, RepoBases};
+
+/// How long before a recovery that didn't happen, as with the server out
+/// of reach, is asked for again.
+const RECOVER_AGAIN: Duration = Duration::from_secs(60);
 
 impl Core {
     pub(crate) async fn recover_diverged(&mut self, family_id: FamilyId) -> Result<(), CoreError> {
@@ -83,6 +89,33 @@ impl Core {
             });
         }
         Ok(())
+    }
+
+    /// Recovers the family in a turn of its own, as when a push collides
+    /// with the server's history. A checkout's change was refused because
+    /// the log holds deltas of the checkout's own actor that it never
+    /// wrote: Silt's data here is from a backup older than them, and they
+    /// were pulled before anything new was written here, so nothing
+    /// collided for the server to refuse. Without this the checkout could
+    /// record nothing more.
+    pub(crate) fn recover_later(&mut self, family: FamilyId) {
+        if self.recovering.get(&family).is_some_and(|asked| asked.elapsed() < RECOVER_AGAIN) {
+            return;
+        }
+        self.recovering.insert(family, Instant::now());
+        let job: crate::sides::Job = Box::new(move |core| {
+            Box::pin(async move {
+                if let Err(error) = core.recover_diverged(family).await {
+                    warn!(%error, %family, "could not recover a family whose checkout is older than its log");
+                }
+            })
+        });
+        // The agent's side syncs, and so recovers; it holds the family first.
+        let events = match (self.side, &self.other) {
+            (Some(crate::log_hub::Side::Files), Some(agents)) => agents.events(),
+            _ => &self.events,
+        };
+        let _ = events.send(Event::JobFor { family, job });
     }
 
     /// Moves `from`'s checkouts and sessions here to `to`, with fresh actors,

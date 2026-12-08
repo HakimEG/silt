@@ -405,6 +405,8 @@ pub struct Core {
     pub(crate) parked: HashMap<crate::files_queue::Waited, crate::capture::Parked>,
     /// What recovery forks this daemon made, for `silt auth status`.
     pub(crate) recoveries: Vec<String>,
+    /// The families a recovery was last asked for, and when.
+    pub(crate) recovering: HashMap<FamilyId, Instant>,
     /// The same, by thread, for the web UI's reconcile page.
     pub(crate) recovered: Vec<silt_proto::view::RecoveryView>,
     /// Blobs this daemon already sent the server, so a retried push doesn't
@@ -993,6 +995,7 @@ impl Core {
             defers_files: false,
             parked: HashMap::new(),
             recoveries: Vec::new(),
+            recovering: HashMap::new(),
             recovered: Vec::new(),
             uploaded: std::sync::Arc::default(),
             fetches: crate::sync::BlobFetches::default(),
@@ -2930,6 +2933,13 @@ impl Core {
             };
             if let Err(error) = staged {
                 warn!(%error, path, "could not record a change to a file");
+                // The log holds deltas of this checkout's own actor that
+                // the checkout never wrote: it's from before them.
+                if error.breaks_its_actors_chain()
+                    && let Some(family) = self.checkouts.get(&checkout_id).map(|checkout| checkout.family)
+                {
+                    self.recover_later(family);
+                }
             }
             if batch.is_full() {
                 again.extend(self.flush(checkout_id, &mut batch).await);
@@ -4711,6 +4721,20 @@ impl Core {
             Ok(()) => tracing::info!(exe = %exe.display(), "no agent works now; restarting on the build asked for"),
             Err(error) => warn!(%error, exe = %exe.display(), "could not restart the daemon; `silt daemon restart` does"),
         }
+    }
+}
+
+impl CoreError {
+    /// Whether a delta was refused for not descending from its own actor's
+    /// last one in the log.
+    fn breaks_its_actors_chain(&self) -> bool {
+        use silt_crdt::CausalError::BrokenActorChain;
+        use silt_log::LogError::Causal;
+        matches!(
+            self,
+            Self::Log(Causal(BrokenActorChain { .. }))
+                | Self::Bridge(silt_checkout::BridgeError::Log(Causal(BrokenActorChain { .. })))
+        )
     }
 }
 
