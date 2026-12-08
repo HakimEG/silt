@@ -388,6 +388,10 @@ impl Core {
             self.org_policies.insert(key, OrgPolicy { org, server: server.to_owned(), policy });
             changed = true;
         }
+        // The daemon's other side reads them again from the store.
+        if changed {
+            self.store.records_changed();
+        }
         if changed {
             self.announce(crate::protocol::BusEvent::Threads);
             self.install_org_plugins();

@@ -589,7 +589,7 @@ impl Core {
         self.take_running_elsewhere(server, listing.running);
         self.take_machines(listing.devices, listing.made_on);
         for info in listing.threads {
-            self.collaborators.insert(info.id, info.collaborators.clone());
+            self.collaborators.set(info.id, info.collaborators.clone());
             if let Some(known) = self.threads.get(&info.id) {
                 // A chat another machine made a project of (ADR 0059).
                 if silt_types::is_chat(&known.repo) && !silt_types::is_chat(&info.repo) && !info.repo.is_empty() {
@@ -657,7 +657,7 @@ impl Core {
             .threads
             .values()
             .map(|thread| {
-                let collaborators = self.collaborators.get(&thread.id).cloned().unwrap_or_default();
+                let collaborators = self.collaborators.of(thread.id);
                 (thread.id, thread.owner.clone(), collaborators, self.deleted.contains(&thread.id))
             })
             .collect();

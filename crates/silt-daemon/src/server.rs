@@ -120,6 +120,10 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
         log.start().await?;
         log.join(Side::Agent).await;
         log.join(Side::Files).await;
+        log.wakes(Side::Agent, events.clone()).await;
+        if let Some(((files_events, _), _)) = &files {
+            log.wakes(Side::Files, files_events.clone()).await;
+        }
     }
     let queues = Queues { doors: doors(true), front: Some(front.clone()) };
     let (answered, mut answered_rx) = mpsc::unbounded_channel();
