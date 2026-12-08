@@ -106,6 +106,7 @@ import type {
   LanView,
   BlobState,
   WaitingFile,
+  FilesBehind,
   HandoffView,
   StorageView,
   StorageKept,
@@ -512,6 +513,8 @@ export const api = {
   /** The thread's files this machine's checkouts don't write (ADR 0045); a daemon's only. */
   unwritten: (id: string) => request<string[]>('GET', `${thread(id)}/unwritten`),
   waiting: (id: string) => request<WaitingFile[]>('GET', `${thread(id)}/waiting`),
+  /** How far behind this machine is in recording the thread's files (ADR 0169); answered without waiting for them. */
+  filesBehind: (id: string) => request<FilesBehind>('GET', `${thread(id)}/behind`),
   handoff: (id: string) => request<HandoffView>('GET', `${thread(id)}/handoff`),
   handOff: (id: string) => request<HandoffView>('POST', `${thread(id)}/handoff`),
   stopHandoff: (id: string) => request<HandoffView>('POST', `${thread(id)}/handoff/stop`),

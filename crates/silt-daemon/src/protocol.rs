@@ -23,6 +23,7 @@ impl Request {
                 | Request::Commits { .. }
                 | Request::Unwritten { .. }
                 | Request::Waiting { .. }
+                | Request::FilesBehind { .. }
                 | Request::LargeScans
                 | Request::Handoff { .. }
                 | Request::Comments { .. }
@@ -424,6 +425,11 @@ pub enum Request {
     /// The thread's files its checkouts here leave as they are on disk until
     /// their content arrives, and why (ADR 0146).
     Waiting {
+        thread: String,
+    },
+    /// How far behind this machine is in recording the thread's files
+    /// (ADR 0169). Answered without waiting for them.
+    FilesBehind {
         thread: String,
     },
     /// The thread's Handoff section: what's only on which machine, and this
@@ -3193,6 +3199,9 @@ pub enum BusEvent {
     Agent { thread: String, status: Option<Box<AgentStatus>> },
     /// The thread's queue of prompts changed.
     Queue { thread: String },
+    /// How far behind this machine is in recording the thread's files
+    /// changed (ADR 0169).
+    Files { thread: String },
     /// A piece of what the agent says, thinks or a tool prints, as it comes.
     /// A tool's pieces name the tool call; one that `restart`s replaces
     /// what came before it rather than following it.
@@ -3272,7 +3281,8 @@ impl BusEvent {
             Self::Thread { thread, .. }
             | Self::Agent { thread, .. }
             | Self::AgentText { thread, .. }
-            | Self::Queue { thread } => Some(format!("thread:{thread}")),
+            | Self::Queue { thread }
+            | Self::Files { thread } => Some(format!("thread:{thread}")),
             Self::Inbox => Some("inbox".to_owned()),
             Self::Mrs => Some("mrs".to_owned()),
             Self::Importing { .. } => Some("import".to_owned()),
@@ -3457,6 +3467,7 @@ mod tests {
             silt_proto::view::RecordLimitView::decl(&config),
             silt_proto::view::WaitingFile::decl(&config),
             silt_proto::view::Waiting::decl(&config),
+            silt_proto::view::FilesBehind::decl(&config),
             silt_proto::view::HeldFile::decl(&config),
             silt_proto::view::OnlyOn::decl(&config),
             silt_proto::view::HandoffFileState::decl(&config),

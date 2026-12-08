@@ -91,6 +91,7 @@ import { AccessPanel, Approvals } from './Sandbox'
 import { CommentThread } from './CommentThread'
 import { CopyLink } from './CopyLink'
 import { DiffPanel } from './DiffPanel'
+import { RecordingNote } from './RecordingNote'
 import { DiffView } from './DiffView'
 import { FilesByStats } from './StatDiff'
 import { HandoffBody, OnlyHereNote } from './Handoff'
@@ -2474,6 +2475,7 @@ function ThreadBody({
                                     <Unwritten thread={thread} />
                                     <WaitingNote thread={thread} onShow={() => setTab('details')} />
                                     <OnlyHereNote thread={thread} onShow={() => setTab('details')} />
+                                    <RecordingNote thread={thread} />
                                     <DiffPanel
                                       thread={thread}
                                       onCommented={reloadComments}

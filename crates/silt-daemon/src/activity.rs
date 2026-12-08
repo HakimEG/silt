@@ -124,17 +124,41 @@ impl Behind {
         self.0.read().unwrap_or_else(PoisonError::into_inner).get(&checkout).copied().unwrap_or_default()
     }
 
-    fn say(&self, left: HashMap<CheckoutId, Left>) {
+    /// Says it, and returns the checkouts it differs for from what was
+    /// last said.
+    fn say(&self, left: HashMap<CheckoutId, Left>) -> Vec<CheckoutId> {
         let mut said = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        if **said != left {
+        let changed: Vec<CheckoutId> = said
+            .keys()
+            .chain(left.keys())
+            .filter(|checkout| said.get(checkout) != left.get(checkout))
+            .copied()
+            .collect::<HashSet<CheckoutId>>()
+            .into_iter()
+            .collect();
+        if !changed.is_empty() {
             *said = Arc::new(left);
         }
+        changed
     }
 }
 
 impl Core {
+    /// How far behind this machine is in recording `thread`'s files, as
+    /// the files' side last said: read without asking it (ADR 0169).
+    pub(crate) fn files_behind(&self, thread: ThreadId) -> silt_proto::view::FilesBehind {
+        let mut behind = silt_proto::view::FilesBehind::default();
+        for (id, _) in self.checkouts.iter().filter(|(_, checkout)| checkout.record.thread == thread) {
+            behind.files += self.behind.of(*id).files as u64;
+            behind.looking |= self.files.waited_long(*id);
+        }
+        behind.looking &= behind.files == 0;
+        behind
+    }
+
     /// Says how much the files' side still has to record, at the end of
-    /// each of its turns.
+    /// each of its turns, and tells the pages of the threads it changed
+    /// for.
     pub(crate) fn tell_agents(&self) {
         let mut left: HashMap<CheckoutId, Left> = HashMap::new();
         for (checkout, queued) in &self.first_captures {
@@ -143,7 +167,11 @@ impl Core {
         for (checkout, files) in self.large_changes_left() {
             left.entry(checkout).or_default().files += files;
         }
-        self.behind.say(left);
+        for checkout in self.behind.say(left) {
+            if let Some(held) = self.checkouts.get(&checkout) {
+                self.announce(crate::protocol::BusEvent::Files { thread: held.record.thread.to_string() });
+            }
+        }
     }
 
     /// Tells the files' side how the sessions stand, at the end of each of

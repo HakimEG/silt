@@ -381,8 +381,7 @@ pub(crate) async fn turn(
     }
     match core.side {
         Some(Side::Agent) => core.tell_files(),
-        Some(Side::Files) => core.tell_agents(),
-        None => {}
+        Some(Side::Files) | None => core.tell_agents(),
     }
     if let Err(error) = core.end_turn().await {
         warn!(%error, "could not note what the store holds");

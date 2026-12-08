@@ -189,6 +189,7 @@ fn api_routes() -> Router<Web> {
         .route("/api/threads/{id}/unwritten", get(unwritten))
         .route("/api/threads/{id}/commits", get(commits))
         .route("/api/threads/{id}/waiting", get(waiting))
+        .route("/api/threads/{id}/behind", get(files_behind))
         .route("/api/threads/{id}/handoff", get(handoff).post(hand_off))
         .route("/api/threads/{id}/handoff/stop", post(stop_handoff))
         .route("/api/graph", get(graph))
@@ -860,6 +861,10 @@ async fn unwritten(State(web): State<Web>, Path(thread): Path<String>) -> HttpRe
 
 async fn waiting(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
     ask(&web, Request::Waiting { thread }).await
+}
+
+async fn files_behind(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {
+    ask(&web, Request::FilesBehind { thread }).await
 }
 
 async fn handoff(State(web): State<Web>, Path(thread): Path<String>) -> HttpResponse {

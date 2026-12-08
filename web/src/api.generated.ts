@@ -375,7 +375,7 @@ export type ChoiceAsked = {
  */
 value: string, label: string, description: string | null, };
 
-export type BusEvent = { "event": "threads" } | { "event": "thread", thread: string, deltas: number, } | { "event": "agent", thread: string, status: AgentStatus | null, } | { "event": "queue", thread: string, } | { "event": "agent_text", thread: string, kind: TextKind, text: string, tool_use_id: string | null, restart: boolean, 
+export type BusEvent = { "event": "threads" } | { "event": "thread", thread: string, deltas: number, } | { "event": "agent", thread: string, status: AgentStatus | null, } | { "event": "queue", thread: string, } | { "event": "files", thread: string, } | { "event": "agent_text", thread: string, kind: TextKind, text: string, tool_use_id: string | null, restart: boolean, 
 /**
  * What the agent says or thinks: how many entries the history had
  * when the words these pieces add to began, as `AgentStatus`'s
@@ -1321,6 +1321,17 @@ size: number | null,
 received: number, why: Waiting, };
 
 export type Waiting = { "state": "asking" } | { "state": "arriving" } | { "state": "uploading", from: string | null, } | { "state": "not_uploaded", from: string | null, } | { "state": "refused", reason: string, } | { "state": "not_kept", from: string | null, } | { "state": "unreachable", error: string, };
+
+export type FilesBehind = { 
+/**
+ * Files found changed and not recorded yet.
+ */
+files: number, 
+/**
+ * Whether something asked of the thread's checkouts has waited more
+ * than a moment, with no count of files to give yet.
+ */
+looking: boolean, };
 
 export type HeldFile = { path: string, 
 /**

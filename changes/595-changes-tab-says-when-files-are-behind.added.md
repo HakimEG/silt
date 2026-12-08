@@ -1,0 +1,2 @@
+- The Changes tab says when this machine is still recording a thread's files, and how many are left: "Recording 12,400 files. The changes here are those recorded so far." The rest of the thread's page goes on meanwhile (ADR 0169).
+  - A thread's diffs are read where its files are recorded, so a large diff no longer holds up the agent's thread, and its file counts are kept until its files change rather than counted again with each line the agent says.

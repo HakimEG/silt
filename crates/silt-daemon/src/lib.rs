@@ -23,6 +23,7 @@ mod design_pages;
 mod design_sync;
 #[cfg(unix)]
 pub mod devices;
+mod diff_kept;
 mod digest;
 mod disk;
 mod edited;

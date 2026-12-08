@@ -60,6 +60,7 @@ pub(crate) fn routes() -> Router<Server> {
         .route("/app/api/threads/{id}/turns", get(turns))
         .route("/app/api/threads/{id}/commits", get(commits))
         .route("/app/api/threads/{id}/waiting", get(waiting))
+        .route("/app/api/threads/{id}/behind", get(files_behind))
         .route("/app/api/threads/{id}/handoff", get(handoff))
         .route("/app/api/graph", get(graph))
         .route("/app/api/threads/{id}/comments", get(comments))
@@ -1820,6 +1821,17 @@ async fn waiting(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<silt_proto::view::WaitingFile>>, ApiError> {
     Ok(Json(waiting_files(&server, &browser, &id).await?))
+}
+
+/// How far behind recording the thread's files is: a server records none,
+/// so never (ADR 0169).
+async fn files_behind(
+    State(server): State<Server>,
+    Extension(browser): Extension<Browser>,
+    Path(id): Path<String>,
+) -> Result<Json<silt_proto::view::FilesBehind>, ApiError> {
+    Readable::load(&server, browser.user).await?.row(&id)?;
+    Ok(Json(silt_proto::view::FilesBehind::default()))
 }
 
 /// The thread's Handoff section: what's only on which machine. The server

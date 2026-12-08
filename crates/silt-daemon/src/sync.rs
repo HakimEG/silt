@@ -885,6 +885,8 @@ impl Core {
         if !self.fetches.fetched(hash, &result, Instant::now()) {
             return;
         }
+        // A diff says whether a file's content is here.
+        self.kept_stats.clear();
         self.fetches.told.lock().expect("never poisoned").remove(&hash);
         let Some((family_id, parked)) = self.fetches.waiting.remove(&hash) else {
             return;

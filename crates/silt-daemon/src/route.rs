@@ -47,6 +47,13 @@ impl Request {
             | Self::IgnoreLargeScan { .. }
             | Self::DismissLargeScan { .. }
             | Self::WarnAgain { .. }
+            // The Changes tab's whole-thread views, which a page asks for
+            // again with every delta: they read versions, so either copy
+            // gives the same. A turn's diff reads where turns ended, which
+            // only the agent's side's copy says.
+            | Self::Diff { turn: None, .. }
+            | Self::DiffStats { turn: None, .. }
+            | Self::FileAt { .. }
             | Self::BrowserDeltas { .. }
             | Self::Fork { .. }
             | Self::Resume { .. }
@@ -229,6 +236,20 @@ mod tests {
     fn a_request_is_answered_where_what_it_needs_is() {
         assert_eq!(Request::Threads.routed(), Routed::Agent);
         assert_eq!(Request::LargeScans.routed(), Routed::Files);
+        let stats =
+            Request::DiffStats { thread: "t".into(), turn: None, to_turn: None, base: None, hide_git: false, hide_others: false };
+        assert_eq!(stats.routed(), Routed::Files, "a diff is read where the files are recorded");
+        let of_a_turn = Request::DiffStats {
+            thread: "t".into(),
+            turn: Some(2),
+            to_turn: None,
+            base: None,
+            hide_git: false,
+            hide_others: false,
+        };
+        assert_eq!(of_a_turn.routed(), Routed::Agent, "where a turn ended is the agent's side's to say");
+        let behind = Request::FilesBehind { thread: "t".into() };
+        assert_eq!(behind.routed(), Routed::Agent, "how far behind the files are is said without waiting for them");
         let hook = Request::Hook { event: "Stop".into(), input: serde_json::Value::Null };
         assert_eq!(hook.routed(), Routed::Agent, "a hook's mark is the conversation's; what it asks of files is sent on");
         let wrapped = Request::OnServer { server: "https://silt.example".into(), asking: Box::new(Request::LargeScans) };

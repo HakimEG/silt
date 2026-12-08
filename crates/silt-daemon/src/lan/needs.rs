@@ -62,6 +62,7 @@ impl Request {
             | Self::Turns { .. }
             | Self::Unwritten { .. }
             | Self::Waiting { .. }
+            | Self::FilesBehind { .. }
             | Self::Handoff { .. }
             | Self::Commits { .. }
             | Self::Graph { .. }

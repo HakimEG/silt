@@ -244,6 +244,7 @@ impl Core {
     /// Lets go of the family, freeing it on a thread of its own: a long
     /// family takes a while to free.
     pub(crate) fn let_go(&mut self, family: FamilyId) {
+        self.kept_stats.forget(family);
         if let Some(held) = self.families.unload(family) {
             std::thread::spawn(move || {
                 drop(held);

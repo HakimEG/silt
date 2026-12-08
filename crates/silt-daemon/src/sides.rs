@@ -37,6 +37,8 @@ pub(crate) struct Role {
     pub(crate) behind: crate::activity::Behind,
     /// What's asked of each checkout.
     pub(crate) files: crate::files_queue::FilesQueues,
+    /// The blobs file pages show.
+    pub(crate) media_files: crate::media::MediaFiles,
 }
 
 impl Role {
@@ -50,6 +52,7 @@ impl Role {
     ) -> (Self, Self) {
         let (told, behind) = (crate::activity::Told::default(), crate::activity::Behind::default());
         let asked = crate::files_queue::FilesQueues::default();
+        let shown = crate::media::MediaFiles::default();
         let role = |side, other: &mpsc::UnboundedSender<Event>| Self {
             side,
             other: Reach::new(other.clone()),
@@ -57,6 +60,7 @@ impl Role {
             told: told.clone(),
             behind: behind.clone(),
             files: asked.clone(),
+            media_files: shown.clone(),
         };
         (role(Side::Agent, files), role(Side::Files, agents))
     }
@@ -211,7 +215,7 @@ pub(crate) mod tests {
     use crate::route::{Door, Doors};
     use crate::server::turn;
 
-    const SESSION: &str = "s1";
+    pub(crate) const SESSION: &str = "s1";
 
     /// A daemon's two sides over one store, each given its turns by the
     /// test, with Claude Code's session `s1` in a clone of one committed
@@ -494,6 +498,35 @@ pub(crate) mod tests {
             assert_eq!(pair.since(before), ["prompt", "created meanwhile.txt"], "what's recorded late shows under the new turn");
             assert!(pair.agent.parked.is_empty());
             pair.agree().await;
+        });
+    }
+
+    #[test]
+    fn the_agents_side_says_when_the_files_side_is_behind_without_asking_it() {
+        on_a_deep_stack(|| async {
+            let mut pair = Pair::start().await;
+            let _prompt = pair.hook("UserPromptSubmit", json!({"prompt": "write it"}));
+            pair.settle().await;
+            let caught_up = silt_proto::view::FilesBehind::default();
+            assert_eq!(pair.agent.files_behind(pair.thread), caught_up);
+
+            let _started = pair.hook("PreToolUse", json!({"tool_name": "Bash", "tool_use_id": "t1"}));
+            std::fs::write(pair.root.join("made.txt"), "by the tool\n").expect("writes");
+            let _ended = pair.hook("PostToolUse", json!({"tool_name": "Bash", "tool_use_id": "t1"}));
+            pair.agent_turns().await;
+            assert_eq!(pair.agent.files_behind(pair.thread), caught_up, "a scan just asked for isn't behind yet");
+
+            // The files' side takes no turn for longer than a scan does.
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            let mut asked = pair.send(Request::FilesBehind { thread: pair.thread.to_string() });
+            pair.agent_turns().await;
+            let Ok(Response::Ok { data }) = asked.try_recv() else {
+                panic!("the agent's side answers by itself");
+            };
+            assert_eq!(data, json!({"files": 0, "looking": true}));
+
+            pair.settle().await;
+            assert_eq!(pair.agent.files_behind(pair.thread), caught_up);
         });
     }
 

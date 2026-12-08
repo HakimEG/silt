@@ -12,6 +12,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use silt_log::{Author, SessionRef};
 use silt_store::CheckoutId;
@@ -72,9 +73,14 @@ pub(crate) struct FilesQueues(Arc<Mutex<Queues>>);
 
 #[derive(Default)]
 struct Queues {
-    work: HashMap<CheckoutId, VecDeque<Work>>,
+    /// Each with when it was asked.
+    work: HashMap<CheckoutId, VecDeque<(Instant, Work)>>,
     next: u64,
 }
+
+/// How long something asked of a checkout waits before a page says the
+/// files are behind: a scan of an ordinary checkout takes less.
+const WAITED_LONG: Duration = Duration::from_secs(1);
 
 impl FilesQueues {
     fn queues(&self) -> std::sync::MutexGuard<'_, Queues> {
@@ -82,7 +88,14 @@ impl FilesQueues {
     }
 
     pub(crate) fn push(&self, checkout: CheckoutId, work: Work) {
-        self.queues().work.entry(checkout).or_default().push_back(work);
+        self.queues().work.entry(checkout).or_default().push_back((Instant::now(), work));
+    }
+
+    /// Whether what's asked of `checkout` has waited long enough to say
+    /// its files are behind.
+    pub(crate) fn waited_long(&self, checkout: CheckoutId) -> bool {
+        let queues = self.queues();
+        queues.work.get(&checkout).and_then(VecDeque::front).is_some_and(|(asked, _)| asked.elapsed() >= WAITED_LONG)
     }
 
     /// A new thing to wait for a checkout's queue to reach.
@@ -103,7 +116,7 @@ impl FilesQueues {
     /// reads the copy, as the edit may be on disk already.
     pub(crate) fn kept_ahead(&self, checkout: CheckoutId) -> HashMap<String, (PathBuf, silt_os::FileStat)> {
         let mut kept = HashMap::new();
-        for work in self.queues().work.get(&checkout).into_iter().flatten() {
+        for (_, work) in self.queues().work.get(&checkout).into_iter().flatten() {
             if let Work::Ahead { kept: Some(ahead), .. } = work {
                 for (path, stat) in &ahead.stats {
                     kept.entry(path.clone()).or_insert_with(|| (ahead.root.clone(), *stat));
@@ -118,7 +131,7 @@ impl FilesQueues {
         let mut queues = self.queues();
         let checkout = *queues.work.iter().find(|(checkout, queue)| !queue.is_empty() && ready(**checkout))?.0;
         let queue = queues.work.get_mut(&checkout)?;
-        let work = queue.pop_front()?;
+        let (_, work) = queue.pop_front()?;
         if queue.is_empty() {
             queues.work.remove(&checkout);
         }

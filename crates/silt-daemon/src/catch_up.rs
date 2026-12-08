@@ -125,6 +125,7 @@ impl Core {
         if std::mem::replace(&mut self.records_seen, written) == written {
             return Ok(());
         }
+        self.kept_stats.clear();
         self.clones = self
             .store
             .clones()

@@ -367,6 +367,7 @@ pub struct Core {
     /// What the views across families read of those not held (ADR 0116).
     pub(crate) digests: HashMap<FamilyId, crate::digest::Digest>,
     pub(crate) waiting: crate::loading::Waiting,
+    pub(crate) kept_stats: crate::diff_kept::KeptStats,
     /// Families whose stored digests don't say what the store holds.
     pub(crate) stale_digests: Vec<FamilyId>,
     /// Where deltas are appended, and what others appended is noticed
@@ -882,11 +883,11 @@ impl Core {
         front: Option<crate::front::FrontDoor>,
         role: Option<crate::sides::Role>,
     ) -> Result<Self, CoreError> {
-        let (side, other, log, told, behind, files) = match role {
-            Some(role) => (Some(role.side), Some(role.other), role.log, role.told, role.behind, role.files),
+        let (side, other, log, told, behind, files, media_files) = match role {
+            Some(role) => (Some(role.side), Some(role.other), role.log, role.told, role.behind, role.files, role.media_files),
             None => {
                 let log = crate::log_hub::LogHub::new(store.clone());
-                (None, None, log, Default::default(), Default::default(), Default::default())
+                (None, None, log, Default::default(), Default::default(), Default::default(), Default::default())
             }
         };
         // Only the daemon is given one, to answer from before it has loaded.
@@ -958,6 +959,7 @@ impl Core {
             blob_check: Default::default(),
             digests: HashMap::new(),
             waiting: crate::loading::Waiting::default(),
+            kept_stats: crate::diff_kept::KeptStats::default(),
             stale_digests: Vec::new(),
             side,
             other,
@@ -980,7 +982,7 @@ impl Core {
             recordings: crate::record::Recordings::default(),
             deferred: Default::default(),
             handoffs: Default::default(),
-            media_files: Default::default(),
+            media_files,
             registry_checked: false,
             asked: HashMap::new(),
             probes: tokio::task::JoinSet::new(),
@@ -1701,7 +1703,9 @@ impl Core {
             Request::DiffStats { thread, turn, to_turn, base, hide_git, hide_others } => {
                 let hide = Hide { git: hide_git, others: hide_others };
                 let turns = TurnRange { turn, to_turn };
-                to_response(self.find_thread(&thread).and_then(|thread| self.diff_stats(thread, turns, base.as_deref(), hide)))
+                to_response(
+                    self.find_thread(&thread).and_then(|thread| self.diff_stats_kept(thread, turns, base.as_deref(), hide)),
+                )
             }
             Request::ThreadSeen { thread, turn, to_turn, base, hide_git, hide_others } => {
                 let hide = Hide { git: hide_git, others: hide_others };
@@ -1793,6 +1797,7 @@ impl Core {
             }
             Request::Unwritten { thread } => to_response(self.find_thread(&thread).map(|thread| self.unwritten(thread))),
             Request::Waiting { thread } => to_response(self.find_thread(&thread).map(|thread| self.waiting_files(thread))),
+            Request::FilesBehind { thread } => to_response(self.find_thread(&thread).map(|thread| self.files_behind(thread))),
             Request::Handoff { thread } => to_response(self.find_thread(&thread).map(|thread| self.handoff_view(thread))),
             Request::HandOff { thread } => to_response(self.find_thread(&thread).and_then(|thread| self.start_handoff(thread))),
             Request::StopHandoff { thread } => to_response(self.find_thread(&thread).map(|thread| self.stop_handoff(thread))),

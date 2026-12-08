@@ -1723,6 +1723,20 @@ pub struct SetRecordLimit {
     pub mib: Option<u32>,
 }
 
+/// How far this machine is behind in recording a thread's files, for the
+/// Changes tab to say so (ADR 0169). A server records none, so it's never
+/// behind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesBehind {
+    /// Files found changed and not recorded yet.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub files: u64,
+    /// Whether something asked of the thread's checkouts has waited more
+    /// than a moment, with no count of files to give yet.
+    pub looking: bool,
+}
+
 /// A file of the thread whose content isn't here yet: a checkout leaves it
 /// as it is on disk until it arrives (ADR 0146). On a server, a file whose
 /// content it doesn't hold whole.

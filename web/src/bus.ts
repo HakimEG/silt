@@ -368,6 +368,9 @@ export function useBusInvalidation() {
       case 'queue':
         refetch(keys.queue(event.thread))
         break
+      case 'files':
+        refetch(keys.filesBehind(event.thread))
+        break
       case 'inbox':
         refetch(['inbox'])
         break
