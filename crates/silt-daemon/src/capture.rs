@@ -200,9 +200,10 @@ impl Core {
     /// after the hook would otherwise not have it yet (ADR 0169).
     async fn mark_and_answer(&mut self, marked: Marked, reply: oneshot::Sender<Response>) {
         let (checkout, session_id) = (marked.checkout, marked.session_id.clone());
-        let ends = matches!(marked.mark, TurnMark::ToolFinished { .. } | TurnMark::Stopped);
+        self.git_asked = false;
         let finished = to_response(self.capture_finish(marked).await);
-        if self.side == Some(Side::Agent) && ends && self.files.pending(checkout) {
+        // Whether it's still queued or the files' side is at it by now.
+        if self.side == Some(Side::Agent) && std::mem::take(&mut self.git_asked) {
             let waited = self.files.waited();
             self.parked.insert(waited, Parked { checkout, session_id, waits: Waits::ToAnswer(finished), reply });
             if let Err(error) = self.ask_files(checkout, Work::Reached(waited)).await {
@@ -219,10 +220,11 @@ impl Core {
     /// so the agent's side of a daemon answers once the files' side has
     /// recorded them (ADR 0169).
     pub(crate) async fn answer_once_recorded(&mut self, thread: ThreadId, reply: oneshot::Sender<Response>, response: Response) {
+        // Whether its scan is still queued or the files' side is at it by now.
         let asked = self
             .checkouts
             .iter()
-            .find(|(id, checkout)| checkout.record.thread == thread && self.files.pending(**id))
+            .find(|(_, checkout)| checkout.record.thread == thread)
             .map(|(id, _)| *id)
             .filter(|_| self.side == Some(Side::Agent));
         let Some(checkout) = asked else {
