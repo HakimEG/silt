@@ -456,15 +456,20 @@ type RoomSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTls
 
 /// What a room's socket hears, up to its first moment or ten quiet seconds.
 async fn heard(socket: &mut RoomSocket) -> Vec<serde_json::Value> {
+    heard_until(socket, "moment").await
+}
+
+/// What a room's socket hears, up to its first `event` or ten quiet seconds.
+async fn heard_until(socket: &mut RoomSocket, event: &str) -> Vec<serde_json::Value> {
     use futures_util::StreamExt as _;
     let mut seen = Vec::new();
     loop {
         let next = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next()).await;
         let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text)))) = next else { return seen };
-        let event: serde_json::Value = serde_json::from_str(&text).expect("json");
-        let moment = event["event"] == "moment";
-        seen.push(event);
-        if moment {
+        let heard: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let last = heard["event"] == event;
+        seen.push(heard);
+        if last {
             return seen;
         }
     }
@@ -510,6 +515,10 @@ async fn a_rooms_moments_reach_a_view_on_another_machine() {
         }
     };
     let mut theirs = join(&bob).await;
+    // A room keeps no moment for a view that joins after it, and each view
+    // joins through its own daemon: Bob is in before Alice speaks.
+    let joined = heard_until(&mut theirs, "joined").await;
+    assert!(joined.iter().any(|event| event["event"] == "joined"), "bob joins: {joined:?}");
     let mut mine = join(&alice).await;
     // Alice owns the thread, so she may emit to any topic.
     mine.send(Message::Text(r#"{"op": "emit", "topic": "move", "data": {"x": 7}}"#.into())).await.expect("emits");

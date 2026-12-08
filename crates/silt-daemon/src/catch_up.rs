@@ -122,7 +122,7 @@ impl Core {
     /// wrote any since this one last looked: it keeps them in memory too.
     async fn reread_records(&mut self) -> Result<(), CoreError> {
         let written = self.store.records_written();
-        if std::mem::replace(&mut self.records_seen, written) == written {
+        if self.records_seen == written {
             return Ok(());
         }
         self.kept_stats.clear();
@@ -181,6 +181,8 @@ impl Core {
                 }
             }
         }
+        // Once read: a failure above has them read again at the next turn.
+        self.records_seen = written;
         Ok(())
     }
 
