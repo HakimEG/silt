@@ -1272,6 +1272,8 @@ pub(crate) fn diff_range<'a>(
     let (start, last_start) = (at(first)?, at(last)?);
     let next = marks.get(last).cloned().unwrap_or_else(|| head.clone());
     let end = turn_end(family, thread, last_start, &next).unwrap_or(next);
+    // Never short of where it starts, which may hold more than the mark.
+    let end = graph.minimize(end.ids().iter().chain(start.ids()).copied());
     Ok(DiffRange::Versions { from: graph.version_vector(start), to: graph.version_vector(&end) })
 }
 
@@ -1335,18 +1337,27 @@ fn imported_version(family: &Family, thread: ThreadId) -> Frontier {
         .log()
         .iter()
         .rev()
-        .find(|delta| {
-            delta.thread == thread
-                && delta.author == Author::Import
-                && matches!(
-                    delta.op,
-                    Op::Create { .. } | Op::SetContent { .. } | Op::Text { .. } | Op::Move { .. } | Op::Delete { .. }
-                )
-        })
+        .find(|delta| delta.thread == thread && delta.author == Author::Import && changes_files(&delta.op))
         .map_or_else(Frontier::root, |delta| Frontier::single(delta.span.last()))
 }
 
-/// The version at the start of each prompt.
+fn changes_files(op: &Op) -> bool {
+    matches!(op, Op::Create { .. } | Op::SetContent { .. } | Op::Text { .. } | Op::Move { .. } | Op::Delete { .. })
+}
+
+/// The last of what the thread's first scan imported: the files it started
+/// from, recorded before anything changed one of them. None when it found
+/// nothing to import.
+fn first_scan_end(family: &Family, thread: ThreadId) -> Option<DeltaId> {
+    family
+        .log()
+        .iter()
+        .filter(|delta| delta.thread == thread && changes_files(&delta.op))
+        .take_while(|delta| delta.author == Author::Import)
+        .last()
+        .map(|delta| delta.span.last())
+}
+
 /// Where the turn from `start` ended, before `next`: at its agent's stop,
 /// with the agent's edits recorded just after it, as transcripts trail them.
 /// What the person did in the clone between turns isn't the turn's (ADR
@@ -1362,11 +1373,17 @@ fn turn_end(family: &Family, thread: ThreadId, start: &Frontier, next: &Frontier
     Some(graph.minimize(std::iter::once(in_turn[stop]).chain(late).map(|delta| delta.span.last())))
 }
 
+/// The version at the start of each prompt: its mark, and with it what the
+/// thread's first scan imported where that was recorded after the mark. A
+/// prompt doesn't wait out a first scan that takes long (ADR 0169), and the
+/// files a thread started from are no turn's change.
 pub(crate) fn prompt_marks(family: &Family, thread: ThreadId) -> Vec<Frontier> {
+    let graph = family.graph();
+    let scanned = first_scan_end(family, thread);
     family
         .conversation(thread)
         .filter(|delta| matches!(&delta.op, Op::Conv(ConvOp::Turn { mark: TurnMark::PromptSubmitted, .. })))
-        .map(|delta| Frontier::single(delta.span.first()))
+        .map(|delta| graph.minimize(std::iter::once(delta.span.first()).chain(scanned)))
         .collect()
 }
 
@@ -1441,6 +1458,50 @@ mod tests {
         assert_eq!(diff_stat(&change).not_kept, Some(lost));
         let here = silt_proto::view::NotKeptFile { size: None, from: None, here: true };
         assert_eq!(here.shown(), "(changed on this machine before it was uploaded)");
+    }
+
+    /// With two sides (ADR 0169), a prompt is marked without waiting out a
+    /// first scan that takes long, so what the thread started from can be
+    /// recorded after its first prompt.
+    #[test]
+    fn what_the_first_scan_imported_after_the_first_prompt_is_no_change_of_its_turn() {
+        let (thread, actor) = (ThreadId(7), silt_types::ActorId(1));
+        let session = silt_log::SessionRef { agent: "claude-code".into(), id: "s1".into() };
+        let agent = Author::Agent { agent: session.agent.clone(), session: session.id.clone(), tool_use_id: Some("t1".into()) };
+        let mark = |mark| Op::Conv(ConvOp::Turn { session: session.clone(), mark });
+        let file = |name: &str, hash| Op::Create {
+            kind: InodeKind::File,
+            parent: silt_crdt::Parent::Root,
+            name: name.into(),
+            content: silt_log::Content::Blob(silt_types::BlobHash([hash; 32])),
+            executable: false,
+        };
+        let mut family = Family::new();
+        let add = |family: &mut Family, author: Author, op: Op| {
+            let delta = family.delta(actor, thread, author, 0, family.thread_head(thread), op);
+            let id = delta.span.last();
+            family.apply(delta, &mut HashMap::new()).expect("applies");
+            id
+        };
+        add(&mut family, Author::User, mark(TurnMark::PromptSubmitted));
+        let draft = add(&mut family, Author::Import, file("DRAFT.md", 1));
+        let made = add(&mut family, agent.clone(), file("made.txt", 2));
+        add(&mut family, Author::User, mark(TurnMark::Stopped));
+        add(&mut family, Author::User, mark(TurnMark::PromptSubmitted));
+        // Read only now, as it was when the thread started (#385).
+        let late = add(&mut family, Author::Import, file("large.bin", 3));
+        let noted = add(&mut family, agent, file("NOTES.md", 4));
+
+        let range = |turn| match diff_range(&family, thread, TurnRange { turn: Some(turn), to_turn: None }, None) {
+            Ok(DiffRange::Versions { from, to }) => (from, to),
+            _ => panic!("a turn's diff runs between versions"),
+        };
+        let (from, to) = range(1);
+        assert!(from.contains(draft), "the first turn starts from the files the thread started with");
+        assert!(!from.contains(made) && to.contains(made), "and holds what its tool made");
+        assert!(!to.contains(late), "a file read later isn't part of that scan");
+        let (from, to) = range(2);
+        assert!(from.contains(made) && !from.contains(noted) && to.contains(noted));
     }
 
     #[tokio::test]
