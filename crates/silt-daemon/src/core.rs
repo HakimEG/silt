@@ -2033,14 +2033,12 @@ impl Core {
         self.answer(reply, response);
     }
 
-    /// Answers whoever asked. The agent's side of a daemon first tells the
-    /// files' side how its sessions stand now: an agent goes on as soon as
-    /// it's answered, and what it then changes is credited from that
-    /// (ADR 0169).
+    /// Answers whoever asked, once what this side publishes for the other
+    /// is current: an agent goes on as soon as it's answered, and what it
+    /// then changes is credited from how its sessions stand, and read
+    /// ahead of an edit while a first scan still runs (ADR 0169).
     pub(crate) fn answer(&self, reply: oneshot::Sender<Response>, response: Response) {
-        if self.side == Some(crate::log_hub::Side::Agent) {
-            self.tell_files();
-        }
+        self.tell_other_side();
         let _ = reply.send(response);
     }
 
