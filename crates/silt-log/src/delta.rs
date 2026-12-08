@@ -263,6 +263,14 @@ impl Op {
     pub fn is_activity(&self) -> bool {
         !matches!(self, Self::Git(_) | Self::Lease { .. })
     }
+
+    /// Whether it makes, changes, moves or removes a file.
+    pub fn changes_files(&self) -> bool {
+        matches!(
+            self,
+            Self::Create { .. } | Self::SetContent { .. } | Self::Text { .. } | Self::Move { .. } | Self::Delete { .. }
+        )
+    }
 }
 
 /// Why a delta is malformed regardless of what it applies to.
