@@ -156,6 +156,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     core.queue_index_pending();
     core.start_lan_if_wanted().await;
     let _ = events.send(Event::Compact);
+    let stopping = Arc::new(AtomicBool::new(false));
     // The files' side loads once the agent's has, which does what's done
     // once for the daemon.
     let files_side = files.map(|((files_events, files_inbox), files_views)| {
@@ -163,8 +164,10 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
         let ticked = files_events.clone();
         let (store, data_dir) = (store.clone(), data_dir.to_owned());
         let runtime = tokio::runtime::Handle::current();
+        let ending = EndsWithItsSide(Arc::clone(&stopping));
         // As deep as the main thread's, which the one core ran on.
         let thread = std::thread::Builder::new().name("silt-files".to_owned()).stack_size(FILES_STACK).spawn(move || {
+            let _ending = ending;
             runtime.block_on(files_side(front, store, actor, data_dir, files_events, files_inbox, files_views, role))
         });
         (ticked, thread)
@@ -190,6 +193,7 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     if let Some(reply) = shutdown {
         let _turn = capture_lock.turn_of(core.side).await?;
         // The files' side stops what it's writing first.
+        stopping.store(true, Ordering::Relaxed);
         if let Some((files_events, thread)) = files_side {
             let (stopped, done) = oneshot::channel();
             if files_events.send(Event::Request(Request::Shutdown, stopped)).is_ok() {
@@ -216,6 +220,21 @@ pub async fn run(data_dir: &Path, socket: &Path) -> Result<(), RunError> {
     remove_sockets(socket, data_dir);
     hold_until_exit(lock);
     Ok(())
+}
+
+/// Ends the daemon when its files' side ends without being told to, as a
+/// panic there or an error its loop can't go on from: half a daemon would
+/// answer for the conversation and refuse everything about files. The next
+/// `silt` command starts a whole one, as after a panic on one loop.
+struct EndsWithItsSide(Arc<AtomicBool>);
+
+impl Drop for EndsWithItsSide {
+    fn drop(&mut self) {
+        if !self.0.load(Ordering::Relaxed) {
+            tracing::error!("the files' side ended by itself; the daemon stops with it");
+            std::process::exit(101);
+        }
+    }
 }
 
 /// Whether the daemon runs the files' side on a loop of its own (ADR 0169).
