@@ -402,6 +402,8 @@ pub struct Core {
     /// Hooks whose marks and answers wait for what they asked of their
     /// checkouts.
     pub(crate) parked: HashMap<crate::files_queue::Waited, crate::capture::Parked>,
+    /// Whether the mark just recorded asked what git did during its tool.
+    pub(crate) git_asked: bool,
     /// What recovery forks this daemon made, for `silt auth status`.
     pub(crate) recoveries: Vec<String>,
     /// The families a recovery was last asked for, and when.
@@ -974,6 +976,7 @@ impl Core {
             files,
             defers_files: false,
             parked: HashMap::new(),
+            git_asked: false,
             recoveries: Vec::new(),
             recovering: HashMap::new(),
             recovered: Vec::new(),
