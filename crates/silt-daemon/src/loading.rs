@@ -54,6 +54,7 @@ impl Core {
                 return None;
             }
             Event::Request(request, _) => self.families_named(request),
+            Event::JobFor { family, .. } => std::iter::once(*family).collect(),
             Event::Changed { checkout, .. } | Event::FirstCapture { checkout } | Event::LargeChange { checkout } => {
                 self.checkouts.get(checkout).map(|held| held.family).into_iter().collect()
             }

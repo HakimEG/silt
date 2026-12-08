@@ -165,6 +165,12 @@ pub enum Event {
     /// Work the other side, or a task carrying a request between the two,
     /// has this side do in a turn of its own (ADR 0169).
     Job(crate::sides::Job),
+    /// The same, once the family it reads is held here, as a request that
+    /// names it waits for it (ADR 0116).
+    JobFor {
+        family: FamilyId,
+        job: crate::sides::Job,
+    },
     /// A server's projects and their git notes settings (ADR 0042).
     NotesSettings {
         server: String,

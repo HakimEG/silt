@@ -70,9 +70,13 @@ impl Core {
         let here = here || repo.is_folder();
         // A fork starts from the source's files as they are.
         self.files_recorded(source).await;
-        let at = turn
-            .map(|turn| self.turn_point(source, turn).ok_or_else(|| CoreError::Invalid(format!("the thread has no turn {turn}"))))
-            .transpose()?;
+        let at = match turn {
+            Some(turn) => {
+                let ended = self.turn_ended(source, turn).await?;
+                Some(ended.ok_or_else(|| CoreError::Invalid(format!("the thread has no turn {turn}")))?.point)
+            }
+            None => None,
+        };
         let fork = self.fork_thread_at(source, at, private.then_some(silt_proto::Visibility::Private)).await?;
         if chat_folder.is_some() {
             self.bind_chat_folder(fork, repo.root()).await?;

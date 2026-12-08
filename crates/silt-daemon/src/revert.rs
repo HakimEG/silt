@@ -4,9 +4,9 @@
 
 use std::path::Path;
 
-use silt_log::{Author, ConvOp, FileView, Op};
+use silt_log::{Author, ConvOp, FileView};
 use silt_proto::view::{Unrestorable, Unrestored};
-use silt_types::{BlobHash, DeltaId, FamilyId, ThreadId};
+use silt_types::{BlobHash, FamilyId, ThreadId};
 
 use crate::core::{Core, CoreError};
 use crate::disk;
@@ -20,12 +20,12 @@ impl Core {
         if self.agent_live(thread) {
             return Err(CoreError::Invalid("an agent is working in this thread; stop it before reverting".into()));
         }
-        let end = self.turn_end(thread, turn).ok_or_else(|| CoreError::Invalid(format!("the thread has no turn {turn}")))?;
+        let ended =
+            self.turn_ended(thread, turn).await?.ok_or_else(|| CoreError::Invalid(format!("the thread has no turn {turn}")))?;
         let family_id = self.threads[&thread].family;
-        let to = last_conversation_before(&self.families[&family_id].log()[..end], thread)
-            .ok_or_else(|| CoreError::Invalid(format!("turn {turn} has no conversation to go back to")))?;
+        let to = ended.said.ok_or_else(|| CoreError::Invalid(format!("turn {turn} has no conversation to go back to")))?;
         let (checkout_id, root) = self.checkout_for_agent(thread).await?;
-        let (files, unrestored) = self.write_turn_files(thread, turn, &root).await?;
+        let (files, unrestored) = self.write_turn_files(thread, &ended.point, &root).await?;
         self.ingest_paths(checkout_id, files.iter().map(|path| root.join(path)).collect()).await?;
         self.append_conv(family_id, thread, Author::User, ConvOp::Rewound { to }).await?;
         Ok(Reverted { thread: thread.to_string(), turn, files, unrestored })
@@ -36,8 +36,8 @@ impl Core {
     /// confirmation names (ADR 0146).
     pub(crate) fn unrestorable(&self, selector: Option<&str>, cwd: &Path, turn: usize) -> Result<Vec<Unrestored>, CoreError> {
         let thread = self.thread_at(selector, cwd)?;
-        let changes =
-            self.since_turn(thread, turn).ok_or_else(|| CoreError::Invalid(format!("the thread has no turn {turn}")))?;
+        let point = self.turn_point(thread, turn).ok_or_else(|| CoreError::Invalid(format!("the thread has no turn {turn}")))?;
+        let changes = self.since_turn(thread, &point);
         Ok(changes
             .into_iter()
             .filter(|change| change.new_path.is_some())
@@ -54,13 +54,12 @@ impl Core {
 
     /// How the files differ between the thread now and as turn `turn` left
     /// them, from now to then.
-    fn since_turn(&self, thread: ThreadId, turn: usize) -> Option<Vec<FileChange>> {
+    fn since_turn(&self, thread: ThreadId, point: &silt_types::Frontier) -> Vec<FileChange> {
         let family_id = self.threads[&thread].family;
-        let point = self.turn_point(thread, turn)?;
         let family = &self.families[&family_id];
         let now = family.graph().version_vector(&family.thread_head(thread));
-        let then = family.graph().version_vector(&point);
-        Some(self.changes(family_id, &now, &then))
+        let then = family.graph().version_vector(point);
+        self.changes(family_id, &now, &then)
     }
 
     /// Writes into the checkout at `root` the files as turn `turn` left
@@ -70,15 +69,12 @@ impl Core {
     async fn write_turn_files(
         &mut self,
         thread: ThreadId,
-        turn: usize,
+        point: &silt_types::Frontier,
         root: &Path,
     ) -> Result<(Vec<String>, Vec<Unrestored>), CoreError> {
         let family_id = self.threads[&thread].family;
-        let changes = self.since_turn(thread, turn).expect("the turn was found");
-        let then = {
-            let family = &self.families[&family_id];
-            family.graph().version_vector(&self.turn_point(thread, turn).expect("the turn was found"))
-        };
+        let changes = self.since_turn(thread, point);
+        let then = self.families[&family_id].graph().version_vector(point);
         let (mut touched, mut unrestored) = (Vec::new(), Vec::new());
         for change in changes {
             let current = change.old_path.as_deref().map(|path| disk::stat(root, path)).transpose()?.flatten();
@@ -142,9 +138,4 @@ impl Core {
 struct Left {
     size: Option<u64>,
     why: Unrestorable,
-}
-
-/// The thread's last conversation delta in `log`, which a revert keeps.
-fn last_conversation_before(log: &[silt_log::Delta], thread: ThreadId) -> Option<DeltaId> {
-    log.iter().rev().find(|delta| delta.thread == thread && matches!(delta.op, Op::Conv(_))).map(|delta| delta.span.last())
 }

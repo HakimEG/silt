@@ -47,7 +47,6 @@ impl Request {
             | Self::IgnoreLargeScan { .. }
             | Self::DismissLargeScan { .. }
             | Self::WarnAgain { .. }
-            | Self::Blame { .. }
             | Self::BrowserDeltas { .. }
             | Self::Fork { .. }
             | Self::Resume { .. }

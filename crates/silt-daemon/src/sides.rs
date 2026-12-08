@@ -20,6 +20,8 @@ use std::pin::Pin;
 
 use tokio::sync::{mpsc, oneshot};
 
+use silt_types::FamilyId;
+
 use crate::core::{Core, CoreError, Event};
 use crate::log_hub::{LogHub, Side};
 
@@ -89,11 +91,24 @@ impl Reach {
         &self,
         job: impl for<'core> FnOnce(&'core mut Core) -> Doing<'core, T> + Send + 'static,
     ) -> Result<T, CoreError> {
+        self.call_holding(None, job).await
+    }
+
+    /// [`Self::call`], once that side holds `family`, which the job reads.
+    async fn call_holding<T: Send + 'static>(
+        &self,
+        family: Option<FamilyId>,
+        job: impl for<'core> FnOnce(&'core mut Core) -> Doing<'core, T> + Send + 'static,
+    ) -> Result<T, CoreError> {
         let (reply, answer) = oneshot::channel();
-        self.send(move |core| {
+        let job: Job = Box::new(move |core| {
             Box::pin(async move {
                 let _ = reply.send(job(core).await);
             })
+        });
+        let _ = self.events.send(match family {
+            Some(family) => Event::JobFor { family, job },
+            None => Event::Job(job),
         });
         answer.await.map_err(|_| CoreError::Invalid("the daemon is stopping".into()))
     }
@@ -147,9 +162,28 @@ impl Core {
         &mut self,
         job: impl for<'core> FnOnce(&'core mut Core) -> Doing<'core, T> + Send + 'static,
     ) -> Result<T, CoreError> {
+        self.on_agent_holding(None, job).await
+    }
+
+    /// [`Self::on_agent`] for what reads `family` there: the agent's side
+    /// holds it by then. Its copy has the log in the store's order, which
+    /// is what says where a turn ended.
+    pub(crate) async fn on_agent_reading<T: Send + 'static>(
+        &mut self,
+        family: FamilyId,
+        job: impl for<'core> FnOnce(&'core mut Core) -> Doing<'core, T> + Send + 'static,
+    ) -> Result<T, CoreError> {
+        self.on_agent_holding(Some(family), job).await
+    }
+
+    async fn on_agent_holding<T: Send + 'static>(
+        &mut self,
+        family: Option<FamilyId>,
+        job: impl for<'core> FnOnce(&'core mut Core) -> Doing<'core, T> + Send + 'static,
+    ) -> Result<T, CoreError> {
         match (self.side, &self.other) {
             (Some(Side::Files), Some(agent)) => {
-                let done = agent.call(job).await?;
+                let done = agent.call_holding(family, job).await?;
                 // What it wrote is taken in before going on from it.
                 Box::pin(self.catch_up_with_store()).await?;
                 Ok(done)
