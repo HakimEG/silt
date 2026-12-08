@@ -222,7 +222,8 @@ async fn a_failed_append_stores_none_of_its_deltas_rows_or_progress() {
         .collect();
     let offset = SessionFileOffset { file: "main".into(), path: PathBuf::from("/t.jsonl"), offset: 99 };
     let read = SessionRead { agent: "claude-code", session_id: "abc", offset: &offset };
-    assert!(store.append_deltas_with(FAMILY, &batch, &rows, Some(read)).await.is_err());
+    let refused = store.append_deltas_with(FAMILY, &batch, &rows, Some(read)).await;
+    assert!(matches!(refused, Err(silt_store::StoreError::IdsTaken)), "{refused:?}");
 
     assert_eq!(store.deltas(FAMILY).await.expect("loads"), appended[..10]);
     assert!(store.search("unindexed", 10).await.expect("search").is_empty());
