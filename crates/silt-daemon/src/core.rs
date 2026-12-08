@@ -771,6 +771,10 @@ impl Core {
             core.recover_plugin_calls().await?;
             core.read_digests(&families).await?;
         }
+        // The files' side looks its checkouts over as it starts, and credits
+        // what it finds from how the sessions stand: told now, not at the
+        // end of the agent's side's first turn, which may come later.
+        core.tell_other_side();
         // Queued rather than done here, so the socket is already taking
         // requests while they run; they still come before any request.
         for checkout in core.checkouts.values().filter(|_| files) {
