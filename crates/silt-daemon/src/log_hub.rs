@@ -307,7 +307,7 @@ mod tests {
             )
             .await;
         assert!(matches!(refused, Err(StoreError::Replaced)), "{refused:?}");
-        assert_eq!(store.deltas(FAMILY).await.expect("reads"), [said.clone()], "nothing of it was stored");
+        assert_eq!(store.deltas(FAMILY).await.expect("reads"), std::slice::from_ref(&said), "nothing of it was stored");
 
         let taken = hub.take(Some(Side::Files), |_| true).await.expect("takes");
         assert_eq!(taken.replaced, [FAMILY]);
