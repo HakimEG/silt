@@ -116,7 +116,10 @@ impl Reach {
         let (reply, answer) = oneshot::channel();
         let job: Job = Box::new(move |core| {
             Box::pin(async move {
-                let _ = reply.send(job(core).await);
+                let done = job(core).await;
+                // Whoever hears this goes on at once.
+                core.tell_other_side();
+                let _ = reply.send(done);
             })
         });
         let _ = self.events.send(match family {
@@ -149,6 +152,18 @@ impl Core {
     /// agent's side.
     pub(crate) fn is_files(&self) -> bool {
         self.side != Some(Side::Agent)
+    }
+
+    /// Publishes what this side keeps for the other to read, as at the end
+    /// of each of its turns, before something is answered that lets its
+    /// asker go on: an agent's side started on a new checkout reads at once
+    /// whether its first scan is still running.
+    pub(crate) fn tell_other_side(&self) {
+        match self.side {
+            Some(Side::Agent) => self.tell_files(),
+            Some(Side::Files) => self.tell_agents(),
+            None => {}
+        }
     }
 
     /// Has the files' side do `job`: in a turn of its own once it gets to
