@@ -82,6 +82,53 @@ fn each_thread_syncs_with_its_own_server_only() {
     assert_eq!(servers(&asked), [world.oss.url.clone()].into(), "one server, when named");
 }
 
+/// `silt auth login` with no code waits for the device to be approved in
+/// the browser, then saves the sign-in.
+#[test]
+fn signing_in_by_approving_the_device_in_the_browser() {
+    use std::io::BufRead as _;
+
+    let root = common::temp_root("silt-auth");
+    let server = Server::start(&root.path().join("server"));
+    let silt_home = root.path().join("silt-home");
+    let mut login = common::silt_command()
+        .args(["auth", "login", "--server", &server.url, "--no-browser", "--name", "laptop"])
+        .env("SILT_HOME", &silt_home)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("login runs");
+    let mut code = String::new();
+    for line in std::io::BufReader::new(login.stderr.take().expect("stderr")).lines() {
+        let line = line.expect("a line");
+        if let Some(at) = line.find("shows the code ") {
+            code = line[at + "shows the code ".len()..].trim_end_matches('.').to_owned();
+        }
+        if !code.is_empty() {
+            break;
+        }
+    }
+    assert!(!code.is_empty(), "the login printed the code to check");
+
+    let browser = common::HostedBrowser::sign_in(&server, "owner", root.path().join("jar"));
+    let approved = std::process::Command::new("curl")
+        .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", "-b"])
+        .arg(&browser.jar)
+        .args(["--data-urlencode", &format!("code={code}"), "--data-urlencode", "action=approve"])
+        .arg(format!("{}/device", server.url))
+        .output()
+        .expect("curl runs");
+    assert_eq!(String::from_utf8_lossy(&approved.stdout), "200", "the device is approved");
+
+    assert!(login.wait().expect("waits").success(), "the login signed in");
+    let status = common::silt_command()
+        .args(["auth", "status"])
+        .env("SILT_HOME", &silt_home)
+        .output()
+        .expect("status runs");
+    let said = String::from_utf8_lossy(&status.stdout);
+    assert!(status.status.success() && said.contains(&server.url), "signed in to the server: {said}");
+}
+
 #[test]
 fn a_project_kept_on_this_machine_syncs_nowhere_until_moved_to_a_server() {
     let world = world();

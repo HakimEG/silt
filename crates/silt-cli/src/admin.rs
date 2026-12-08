@@ -320,10 +320,15 @@ pub fn auth_login(options: LoginOptions) -> Result<(), Exn<CliError>> {
         if !options.no_browser {
             open_browser(&started.verification_url);
         }
-        let waited = runtime.block_on(tokio::time::timeout(
-            Duration::from_secs(started.expires_in_secs),
-            remote::device_wait(&server, &name, &started.device_code, Duration::from_secs(started.interval_secs.max(1))),
-        ));
+        // `timeout` builds its sleep eagerly, which needs the runtime's
+        // context; build it inside `block_on`, not as its argument.
+        let waited = runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(started.expires_in_secs),
+                remote::device_wait(&server, &name, &started.device_code, Duration::from_secs(started.interval_secs.max(1))),
+            )
+            .await
+        });
         match waited {
             Ok(Ok(Some(config))) => config,
             Ok(Ok(None)) | Err(_) => return Err(fail("the sign-in was denied or expired; run `silt auth login` again")),
