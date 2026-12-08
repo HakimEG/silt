@@ -700,7 +700,10 @@ impl Core {
     pub(crate) fn turn_point(&self, thread: ThreadId, turn: usize) -> Option<silt_types::Frontier> {
         let family = self.families.get(&self.threads.get(&thread)?.family)?;
         let end = self.turn_end(thread, turn)?;
-        Some(silt_log::thread_head_in(&family.log()[..end], family.graph(), thread))
+        let head = silt_log::thread_head_in(&family.log()[..end], family.graph(), thread);
+        // Reverting to it removes what wasn't there then, and the files
+        // the thread started from were, whenever they were read.
+        Some(silt_log::with_first_scan(family.log(), family.graph(), thread, &head))
     }
 
     /// [`Self::turn_point`], with the thread's last conversation delta by

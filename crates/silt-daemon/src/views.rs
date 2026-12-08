@@ -1337,25 +1337,8 @@ fn imported_version(family: &Family, thread: ThreadId) -> Frontier {
         .log()
         .iter()
         .rev()
-        .find(|delta| delta.thread == thread && delta.author == Author::Import && changes_files(&delta.op))
+        .find(|delta| delta.thread == thread && delta.author == Author::Import && delta.op.changes_files())
         .map_or_else(Frontier::root, |delta| Frontier::single(delta.span.last()))
-}
-
-fn changes_files(op: &Op) -> bool {
-    matches!(op, Op::Create { .. } | Op::SetContent { .. } | Op::Text { .. } | Op::Move { .. } | Op::Delete { .. })
-}
-
-/// The last of what the thread's first scan imported: the files it started
-/// from, recorded before anything changed one of them. None when it found
-/// nothing to import.
-fn first_scan_end(family: &Family, thread: ThreadId) -> Option<DeltaId> {
-    family
-        .log()
-        .iter()
-        .filter(|delta| delta.thread == thread && changes_files(&delta.op))
-        .take_while(|delta| delta.author == Author::Import)
-        .last()
-        .map(|delta| delta.span.last())
 }
 
 /// Where the turn from `start` ended, before `next`: at its agent's stop,
@@ -1379,7 +1362,7 @@ fn turn_end(family: &Family, thread: ThreadId, start: &Frontier, next: &Frontier
 /// files a thread started from are no turn's change.
 pub(crate) fn prompt_marks(family: &Family, thread: ThreadId) -> Vec<Frontier> {
     let graph = family.graph();
-    let scanned = first_scan_end(family, thread);
+    let scanned = silt_log::first_scan_end(family.log(), thread);
     family
         .conversation(thread)
         .filter(|delta| matches!(&delta.op, Op::Conv(ConvOp::Turn { mark: TurnMark::PromptSubmitted, .. })))

@@ -947,6 +947,25 @@ pub fn thread_head_in(log: &[Delta], graph: &CausalGraph, thread: ThreadId) -> F
     head
 }
 
+/// The last of what the thread's first scan imported: the files it started
+/// from, recorded before anything else changed one of them. None when it
+/// found nothing to import.
+pub fn first_scan_end(log: &[Delta], thread: ThreadId) -> Option<DeltaId> {
+    log.iter()
+        .filter(|delta| delta.thread == thread && delta.op.changes_files())
+        .take_while(|delta| delta.author == Author::Import)
+        .last()
+        .map(|delta| delta.span.last())
+}
+
+/// `version` of `thread`, and with it what the thread's first scan imported
+/// where that was recorded later. A daemon marks a prompt without waiting
+/// out a first scan that takes long (ADR 0169), and the files a thread
+/// started from were there at each of its turns.
+pub fn with_first_scan(log: &[Delta], graph: &CausalGraph, thread: ThreadId, version: &Frontier) -> Frontier {
+    graph.minimize(version.ids().iter().copied().chain(first_scan_end(log, thread)))
+}
+
 /// Where the thread's turn `turn` (from 1) ended (ADR 0029): its head just
 /// before the next turn began, or its head now for its last turn. `None`
 /// when it has no such turn.
@@ -963,7 +982,7 @@ pub fn turn_point_by(
     is_prompt: impl FnMut(&Delta) -> bool,
 ) -> Option<Frontier> {
     let end = turn_end_by(log, thread, turn, is_prompt)?;
-    Some(thread_head_in(&log[..end], graph, thread))
+    Some(with_first_scan(log, graph, thread, &thread_head_in(&log[..end], graph, thread)))
 }
 
 /// How much of the log turn `turn` ended with: the index where the next
