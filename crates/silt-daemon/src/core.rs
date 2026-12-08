@@ -1647,6 +1647,7 @@ impl Core {
                 Response::ok(())
             }
             Request::AgentHomes => Response::ok(crate::front::agent_homes()),
+            Request::LongestEvents { reset } => Response::ok(self.front.longest_events(reset)),
             Request::StartSession { cwd, agent, session_id, isolated, existing, cloud } => {
                 let started = self.start_session(&cwd, &agent, session_id.as_deref(), isolated, existing).await;
                 let started = match (started, cloud) {

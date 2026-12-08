@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::Duration;
 
 use silt_git::Repo;
 use silt_store::Store;
@@ -17,7 +18,7 @@ use tokio::sync::broadcast;
 use tracing::warn;
 
 use crate::core::{CoreError, Event, ExeStamp, to_response};
-use crate::protocol::{BusEvent, DaemonBuild, Request, Response};
+use crate::protocol::{BusEvent, DaemonBuild, LongestEvent, Request, Response};
 use crate::route::Doors;
 use crate::watch::{Watched, Watchers};
 use crate::web::WebInfo;
@@ -42,6 +43,8 @@ struct Front {
     /// The clones the core knows, as it last said.
     clones: RwLock<HashSet<PathBuf>>,
     web: tokio::sync::OnceCell<WebInfo>,
+    /// The longest event each side took a turn for, as each last said.
+    longest: Mutex<Vec<LongestEvent>>,
 }
 
 /// The person's themes, read from their files alone.
@@ -108,6 +111,7 @@ impl FrontDoor {
             restart_when_idle: Mutex::new(None),
             clones: RwLock::default(),
             web: tokio::sync::OnceCell::new(),
+            longest: Mutex::default(),
         }))
     }
 
@@ -218,6 +222,7 @@ impl FrontDoor {
             request,
             Request::AgentHomes
                 | Request::DaemonBuild
+                | Request::LongestEvents { .. }
                 | Request::RestartWhenIdle { .. }
                 | Request::ThemeCss { .. }
                 | Request::OpenWeb { .. }
@@ -229,6 +234,7 @@ impl FrontDoor {
         match request {
             Request::AgentHomes => Response::ok(agent_homes()),
             Request::DaemonBuild => Response::ok(self.build()),
+            Request::LongestEvents { reset } => Response::ok(self.longest_events(reset)),
             Request::RestartWhenIdle { exe } => {
                 self.restart_when_idle(exe);
                 Response::ok(())
@@ -246,6 +252,25 @@ impl FrontDoor {
             Request::OpenWeb { cwd, once } => to_response(self.open_web(cwd, once).await),
             _ => Response::error("that's asked of the daemon's core"),
         }
+    }
+}
+
+impl FrontDoor {
+    /// A side took `took` for a turn on `event`: kept if it's its longest.
+    pub(crate) fn took(&self, side: &str, event: &str, took: Duration) {
+        let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+        let mut longest = self.0.longest.lock().unwrap_or_else(PoisonError::into_inner);
+        match longest.iter_mut().find(|kept| kept.side == side) {
+            Some(kept) if kept.ms >= ms => {}
+            Some(kept) => (kept.event, kept.ms) = (event.to_owned(), ms),
+            None => longest.push(LongestEvent { side: side.to_owned(), event: event.to_owned(), ms }),
+        }
+    }
+
+    /// Each side's longest event so far, starting over with `reset`.
+    pub(crate) fn longest_events(&self, reset: bool) -> Vec<LongestEvent> {
+        let mut longest = self.0.longest.lock().unwrap_or_else(PoisonError::into_inner);
+        if reset { std::mem::take(&mut *longest) } else { longest.clone() }
     }
 }
 
@@ -287,6 +312,25 @@ mod tests {
             Response::Ok { data } => data,
             Response::Error { message } => panic!("refused: {message}"),
         }
+    }
+
+    #[tokio::test]
+    async fn each_sides_longest_event_is_kept_and_told_without_the_core() {
+        let door = unanswered().await;
+        door.front.took("agent", "Hook", Duration::from_millis(40));
+        door.front.took("agent", "Tick", Duration::from_millis(12));
+        door.front.took("files", "Changed (3 paths)", Duration::from_millis(250));
+        let longest = asked(&door.front, Request::LongestEvents { reset: true }).await;
+        assert_eq!(
+            longest,
+            serde_json::json!([
+                {"side": "agent", "event": "Hook", "ms": 40},
+                {"side": "files", "event": "Changed (3 paths)", "ms": 250},
+            ])
+        );
+        door.front.took("agent", "Tick", Duration::from_millis(3));
+        let since = asked(&door.front, Request::LongestEvents { reset: false }).await;
+        assert_eq!(since, serde_json::json!([{"side": "agent", "event": "Tick", "ms": 3}]), "it starts over when asked to");
     }
 
     #[tokio::test]

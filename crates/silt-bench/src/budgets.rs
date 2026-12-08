@@ -133,6 +133,8 @@ pub const DAEMON_STARTUP: &str = "daemon.startup";
 pub const DAEMON_READY: &str = "daemon.ready";
 pub const CHECKOUT_RESCAN: &str = "checkout.rescan";
 pub const CAPTURE_VIEW_WAIT: &str = "capture.view_wait";
+pub const AGENT_EVENT: &str = "daemon.agent_event";
+pub const FILES_EVENT: &str = "daemon.files_event";
 pub const DAEMON_IDLE: &str = "daemon.idle";
 pub const SYNC_PUSH: &str = "sync.push";
 pub const SYNC_PULL: &str = "sync.pull";
@@ -158,6 +160,8 @@ pub const FOLDER_RESTART: &str = "tree.folder.restart";
 
 /// What turns the large working trees' budgets enforced (ADR 0145).
 const TREES_FIXED: &str = "until the stage 1 fixes of #324 land";
+/// What turns the two sides' budgets enforced (ADR 0169).
+const SIDES_FIXED: &str = "until the end of a large change is recorded a bounded number of files a turn (#599)";
 const MIB: u64 = 1 << 20;
 
 pub const BUDGETS: &[Budget] = &[
@@ -232,6 +236,22 @@ pub const BUDGETS: &[Budget] = &[
         cloud: Limit::Time(Duration::from_millis(300)),
         ci: Limit::Time(Duration::from_millis(300)),
         status: Status::Enforced,
+    },
+    Budget {
+        name: AGENT_EVENT,
+        measures: "the longest event of the daemon's agent's side while a command moves 9,000 of a checkout's 20k files",
+        dev: Limit::Time(Duration::from_millis(100)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
+        status: Status::Pending(SIDES_FIXED),
+    },
+    Budget {
+        name: FILES_EVENT,
+        measures: "the longest event of the daemon's files' side while a command moves 9,000 of a checkout's 20k files",
+        dev: Limit::Time(Duration::from_millis(100)),
+        cloud: Limit::Time(Duration::from_millis(300)),
+        ci: Limit::Time(Duration::from_millis(300)),
+        status: Status::Pending(SIDES_FIXED),
     },
     Budget {
         name: DAEMON_IDLE,

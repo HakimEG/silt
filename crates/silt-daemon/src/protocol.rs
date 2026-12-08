@@ -61,6 +61,13 @@ pub enum Request {
     AgentHomes,
     /// Whether this daemon's program was replaced since it started.
     DaemonBuild,
+    /// The longest event each side of the daemon has taken a turn for
+    /// since it started, or since this was last asked with `reset`
+    /// (ADR 0169). Answered without a turn of either side.
+    LongestEvents {
+        #[serde(default)]
+        reset: bool,
+    },
     /// Runs `exe daemon restart` once no agent works in this daemon, as
     /// stopping it now would end their turns.
     RestartWhenIdle {
@@ -1617,6 +1624,17 @@ pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
         cause = source.source();
     }
     message
+}
+
+/// The longest event one side of the daemon took a turn for, as
+/// `Request::LongestEvents` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LongestEvent {
+    /// `agent`, `files`, or `daemon` for one that runs both on one loop.
+    pub side: String,
+    /// What kind of event it was: a request's name, or `Tick`, `Changed`…
+    pub event: String,
+    pub ms: u64,
 }
 
 /// The program a daemon runs, as `Request::DaemonBuild` answers: replaced

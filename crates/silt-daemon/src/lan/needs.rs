@@ -196,6 +196,7 @@ impl Request {
             Self::PageMcp { .. } | Self::ConnectorTools { .. } => PageTools,
             Self::AgentHomes { .. }
             | Self::DaemonBuild { .. }
+            | Self::LongestEvents { .. }
             | Self::RestartWhenIdle { .. }
             | Self::StartSession { .. }
             | Self::Hook { .. }

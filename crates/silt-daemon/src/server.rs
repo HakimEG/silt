@@ -286,13 +286,14 @@ async fn turns(
             return Ok(Some(reply));
         }
         let took = began.elapsed();
+        let (side, named) = match core.side {
+            Some(Side::Agent) => ("agent", "the agent's side"),
+            Some(Side::Files) => ("files", "the files' side"),
+            None => ("daemon", "the daemon"),
+        };
+        core.front.took(side, &what, took);
         if took >= SLOW_EVENT {
-            let side = match core.side {
-                Some(Side::Agent) => "the agent's side",
-                Some(Side::Files) => "the files' side",
-                None => "the daemon",
-            };
-            warn!(event = %what, ms = took.as_millis(), side, "an event held its side; what else it had to do waited");
+            warn!(event = %what, ms = took.as_millis(), side = named, "an event held its side; what else it had to do waited");
         }
     }
 }
