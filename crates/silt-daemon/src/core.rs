@@ -3628,7 +3628,21 @@ impl Core {
         if let Err(reload) = self.reload_family(family_id).await {
             warn!(error = %reload, family = %family_id, "could not reload the family after a failed write");
         }
+        // The other side pulled deltas of this machine's own actors while
+        // these were made with the same ids: Silt's data here is from
+        // before them (ADR 0009).
+        if matches!(error, silt_store::StoreError::IdsTaken) && self.stored_under_their_ids(family_id, deltas).await {
+            self.recover_later(family_id);
+        }
         Err(error.into())
+    }
+
+    /// Whether the store holds another delta under the id of one of
+    /// `deltas`, rather than these same ones written twice.
+    async fn stored_under_their_ids(&self, family_id: FamilyId, deltas: &[Delta]) -> bool {
+        let ids: Vec<silt_types::DeltaId> = deltas.iter().map(|delta| delta.span.first()).collect();
+        let stored = self.store.deltas_by_id(family_id, &ids).await.unwrap_or_default();
+        stored.iter().any(|stored| deltas.iter().any(|delta| delta.span.first() == stored.span.first() && delta != stored))
     }
 
     /// Writes a batch of the search rows still pending for deltas pulled

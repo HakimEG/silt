@@ -54,6 +54,8 @@ pub enum StoreError {
     UnknownCodec(i64),
     #[error("the family's log was replaced; it's read again before anything is appended to it")]
     Replaced,
+    #[error("the family's log already holds a delta under an id of one appended")]
+    IdsTaken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2313,7 +2315,11 @@ async fn append_deltas_in(tx: &mut sqlx::SqliteConnection, family: FamilyId, del
                 .push_bind(silt_log::DELTA_FORMAT)
                 .push_bind(*data);
         });
-        insert.build().execute(&mut *tx).await?;
+        // The one constraint these rows can break is a delta's id.
+        insert.build().execute(&mut *tx).await.map_err(|error| match error {
+            sqlx::Error::Database(refused) if refused.is_unique_violation() => StoreError::IdsTaken,
+            other => StoreError::Database(other),
+        })?;
     }
     Ok(())
 }
