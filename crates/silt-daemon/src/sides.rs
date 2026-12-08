@@ -504,6 +504,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_tools_end_is_answered_once_what_git_did_during_it_is_recorded() {
+        on_a_deep_stack(|| async {
+            let mut pair = Pair::start().await;
+            std::fs::write(pair.root.join("later.txt"), "committed later\n").expect("writes");
+            git(&pair.root, &["add", "."]);
+            git(&pair.root, &["commit", "-q", "-m", "later"]);
+            let _prompt = pair.hook("UserPromptSubmit", json!({"prompt": "go back a commit"}));
+            pair.settle().await;
+            let _started = pair.hook("PreToolUse", json!({"tool_name": "Bash", "tool_use_id": "t1"}));
+            pair.settle().await;
+
+            git(&pair.root, &["reset", "-q", "--hard", "HEAD~1"]);
+            let mut ended = pair.hook("PostToolUse", json!({"tool_name": "Bash", "tool_use_id": "t1"}));
+            let rewrote =
+                |pair: &Pair| pair.log().iter().any(|delta| matches!(delta.op, Op::Git(silt_log::GitOp::Rewrote { .. })));
+            // Its scan, then its mark, which asks what git did meanwhile.
+            pair.agent_turns().await;
+            pair.files_turns().await;
+            pair.agent_turns().await;
+            assert!(!answered(&mut ended) && !rewrote(&pair), "the answer waits for what the mark asked");
+            pair.settle().await;
+            assert!(answered(&mut ended));
+            assert!(rewrote(&pair), "whoever hears the answer reads that git rewrote the worktree");
+            pair.agree().await;
+        });
+    }
+
+    #[test]
+    fn a_sessions_end_is_answered_once_its_last_scan_is_recorded() {
+        on_a_deep_stack(|| async {
+            let mut pair = Pair::start().await;
+            let _prompt = pair.hook("UserPromptSubmit", json!({"prompt": "write it"}));
+            pair.settle().await;
+            let before = pair.log().len();
+            std::fs::write(pair.root.join("last.txt"), "as the agent left\n").expect("writes");
+            let mut ended = pair.send(Request::EndSession { thread: pair.thread.to_string() });
+            pair.agent_turns().await;
+            assert!(!answered(&mut ended), "whoever hears it ended may change the checkout next");
+            pair.settle().await;
+            assert!(answered(&mut ended));
+            assert_eq!(pair.since(before), ["created last.txt"]);
+        });
+    }
+
+    #[test]
     fn who_a_thread_is_shared_with_is_known_to_both_sides() {
         on_a_deep_stack(|| async {
             let pair = Pair::start().await;
