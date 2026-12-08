@@ -172,10 +172,12 @@ impl Core {
     /// Tells the files' side how the sessions stand, at the end of each of
     /// the agent's side's turns.
     pub(crate) fn tell_files(&self) {
+        // Every session not ended, live or not: one a daemon found as it
+        // started may have a tool open, as its log says, before anything
+        // here has heard from it.
         let sessions = self
             .sessions
             .iter()
-            .filter(|session| session.live || session.in_turn || session.closed_tool.is_some() || session.turn_closed.is_some())
             .map(|session| Working {
                 agent: session.record.agent.clone(),
                 session: session.record.session_id.clone(),
