@@ -6,7 +6,8 @@
 //! and the tool result, and mentions every `FAKE_EXPECT` word (dashes for
 //! spaces), then adds `FAKE_SAY` and the line `FAKE_LINE`. With
 //! `FAKE_IN_TOOL` it touches that file during the edit and waits for
-//! `<it>.go`. It starts with `SessionStart` and ends with `SessionEnd`, and
+//! `<it>.go`; a resumed session does the same with `FAKE_EDITED` once the
+//! line is written, its tool still open. It starts with `SessionStart` and ends with `SessionEnd`, and
 //! with `FAKE_HOOK_LOG` writes each hook's output to
 //! `<it>/<session>-<event>`. `FAKE_TRANSLATED` skips the tool result check, for a session
 //! translated from another agent.
@@ -199,6 +200,7 @@ fn resumed(run: &Run, config: &Path) -> Step {
     in_tool()?;
     let line = env::var("FAKE_LINE").unwrap_or_else(|_| "fn home() {}".into());
     append(&run.cwd.join("src").join("main.rs"), &format!("{line}\n"))?;
+    paused("FAKE_EDITED")?;
     run.hook("PostToolUse", &run.edit("PostToolUse", "toolu_2"), None)?;
     run.say(&json!({
         "type": "user",
@@ -536,7 +538,12 @@ fn saved_to(record: &Value) -> Option<String> {
 
 /// Lets a test act while the tool runs: says so, then waits to be let go.
 fn in_tool() -> Step {
-    let Some(flag) = env::var_os("FAKE_IN_TOOL").map(PathBuf::from) else {
+    paused("FAKE_IN_TOOL")
+}
+
+/// Touches the file the variable names, if set, and waits for `<it>.go`.
+fn paused(variable: &str) -> Step {
+    let Some(flag) = env::var_os(variable).map(PathBuf::from) else {
         return Ok(());
     };
     write(&flag, b"")?;

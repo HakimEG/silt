@@ -1582,7 +1582,16 @@ impl Core {
         // The files' side of a daemon goes by what the agent's side told.
         if self.side == Some(crate::log_hub::Side::Files) {
             let told = self.told.now();
-            let (sessions, pending) = (told.states(&here, thread), told.starting(&here, thread));
+            let (mut sessions, pending) = (told.states(&here, thread), told.starting(&here, thread));
+            // Which tool a session has open is in the log, which this side
+            // holds for a checkout it records: the agent's side may have
+            // told before it held the family, as right after it started.
+            if let Some(family) = self.families().get(&held.family) {
+                for state in &mut sessions {
+                    let session = SessionRef { agent: state.agent.to_owned(), id: state.session.to_owned() };
+                    state.open_tool = family.open_tool(&session).or(state.open_tool);
+                }
+            }
             return attribution::author(self.importing, &sessions, self.deciding.as_deref(), pending, noticed);
         }
         let sessions: Vec<attribution::SessionState<'_>> = self
