@@ -137,6 +137,7 @@ impl Core {
             return Ok(());
         };
         // After the tool's own scan, as what it edited is read from the log.
+        self.git_asked = true;
         self.ask_files(checkout, Work::ToolGit(ToolEnded { session: reference, family, thread, tool_use_id, started })).await
     }
 
