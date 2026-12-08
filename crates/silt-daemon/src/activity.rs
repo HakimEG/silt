@@ -103,6 +103,29 @@ impl Told {
     }
 }
 
+/// Who each thread is shared with, as its server last listed it. The
+/// agent's side hears it; both sides read it to tell who may write.
+#[derive(Clone, Default)]
+pub(crate) struct Collaborators(Arc<RwLock<HashMap<ThreadId, Vec<String>>>>);
+
+impl Collaborators {
+    pub(crate) fn of(&self, thread: ThreadId) -> Vec<String> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).get(&thread).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn has(&self, thread: ThreadId, user: &str) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&thread)
+            .is_some_and(|names| names.iter().any(|name| name == user))
+    }
+
+    pub(crate) fn set(&self, thread: ThreadId, names: Vec<String>) {
+        self.0.write().unwrap_or_else(PoisonError::into_inner).insert(thread, names);
+    }
+}
+
 /// What the files' side still has to record of one checkout.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Left {

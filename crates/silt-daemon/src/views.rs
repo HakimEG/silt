@@ -180,7 +180,7 @@ impl Core {
                     location: location.into(),
                     forked_from: logged.forked_from,
                     owner: record.owner.clone(),
-                    collaborators: self.collaborators.get(&record.id).cloned().unwrap_or_default(),
+                    collaborators: self.collaborators.of(record.id),
                     writable: self.may_write(record.id),
                     agent_state: self.shown_state(record.id),
                     background: self.shown_background(record.id),

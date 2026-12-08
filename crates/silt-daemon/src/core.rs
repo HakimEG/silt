@@ -294,7 +294,7 @@ pub struct Core {
     /// listings asked for before that are out of date for it.
     pub(crate) trash_changed: HashMap<ThreadId, Instant>,
     /// Each thread's collaborators, from the server's listing.
-    pub(crate) collaborators: HashMap<ThreadId, Vec<String>>,
+    pub(crate) collaborators: crate::activity::Collaborators,
     /// The threads with a visibility of their own, as the server last listed
     /// them.
     pub(crate) visibility: HashMap<ThreadId, Visibility>,
@@ -882,11 +882,11 @@ impl Core {
         front: Option<crate::front::FrontDoor>,
         role: Option<crate::sides::Role>,
     ) -> Result<Self, CoreError> {
-        let (side, other, log, told, behind, files) = match role {
-            Some(role) => (Some(role.side), Some(role.other), role.log, role.told, role.behind, role.files),
+        let (side, other, log, told, behind, files, collaborators) = match role {
+            Some(role) => (Some(role.side), Some(role.other), role.log, role.told, role.behind, role.files, role.collaborators),
             None => {
                 let log = crate::log_hub::LogHub::new(store.clone());
-                (None, None, log, Default::default(), Default::default(), Default::default())
+                (None, None, log, Default::default(), Default::default(), Default::default(), Default::default())
             }
         };
         // Only the daemon is given one, to answer from before it has loaded.
@@ -923,7 +923,7 @@ impl Core {
             index_queued: false,
             deleted: HashSet::new(),
             trash_changed: HashMap::new(),
-            collaborators: HashMap::new(),
+            collaborators,
             visibility: HashMap::new(),
             clones: HashMap::new(),
             cloud_launches: Vec::new(),
@@ -4146,21 +4146,19 @@ impl Core {
         let Some(record) = self.threads.get(&thread) else {
             return false;
         };
-        user.is_empty()
-            || record.owner.is_empty()
-            || record.owner == user
-            || self.collaborators.get(&thread).is_some_and(|names| names.contains(&user))
+        user.is_empty() || record.owner.is_empty() || record.owner == user || self.collaborators.has(thread, &user)
     }
 
     async fn share(&mut self, selector: &str, user: &str, remove: bool) -> Result<String, CoreError> {
         let thread = self.find_thread(selector)?;
         let remote = self.server_for(thread)?;
         remote.share(thread, user, remove).await.map_err(|source| CoreError::Server { doing: "share the thread", source })?;
-        let names = self.collaborators.entry(thread).or_default();
+        let mut names = self.collaborators.of(thread);
         names.retain(|name| name != user);
         if !remove {
             names.push(user.to_owned());
         }
+        self.collaborators.set(thread, names);
         let short = thread.short();
         Ok(if remove {
             format!("{user} no longer writes into thread {short}")

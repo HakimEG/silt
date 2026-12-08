@@ -21,7 +21,9 @@ use std::sync::Arc;
 use silt_log::Delta;
 use silt_store::{Store, StoreError};
 use silt_types::FamilyId;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
+
+use crate::core::Event;
 
 /// The daemon's two sides (ADR 0169), each with its own copy of a family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,6 +93,22 @@ struct State {
     /// The families each side holds a copy of from before their logs were
     /// replaced: it appends nothing to them until it has read them again.
     replaced: HashMap<Option<Side>, HashSet<FamilyId>>,
+    /// How each side of a daemon is given a turn, and whether it was asked
+    /// to take one since its last.
+    wakes: HashMap<Side, (mpsc::UnboundedSender<Event>, bool)>,
+}
+
+impl State {
+    /// Gives every side but `by` a turn, unless one is already on its way:
+    /// what `by` just did reaches them at the start of it. A side with
+    /// nothing else to do would otherwise hear of it at its next tick.
+    fn wake_others(&mut self, by: Option<Side>) {
+        for (side, (events, asked)) in &mut self.wakes {
+            if Some(*side) != by && !std::mem::replace(asked, true) {
+                let _ = events.send(Event::Job(Box::new(|_| Box::pin(async {}))));
+            }
+        }
+    }
 }
 
 impl LogHub {
@@ -116,6 +134,12 @@ impl LogHub {
     /// waits for it.
     pub(crate) async fn join(&self, side: Side) {
         self.0.state.lock().await.waiting.entry(Some(side)).or_default();
+    }
+
+    /// `side`'s loop reads `events`: it's given a turn when another side
+    /// commits.
+    pub(crate) async fn wakes(&self, side: Side, events: mpsc::UnboundedSender<Event>) {
+        self.0.state.lock().await.wakes.insert(side, (events, false));
     }
 
     /// The position of the family's last stored delta taken in here.
@@ -154,6 +178,7 @@ impl LogHub {
                 waiting.push(Grown { family, deltas: deltas.to_vec(), first, projected, after: None, elsewhere: false });
             }
         }
+        state.wake_others(by);
         Ok(())
     }
 
@@ -174,6 +199,7 @@ impl LogHub {
                 replaced.entry(*side).or_default().insert(family);
             }
         }
+        state.wake_others(by);
         Ok(())
     }
 
@@ -183,6 +209,9 @@ impl LogHub {
     pub(crate) async fn take(&self, side: Option<Side>, follows: impl Fn(FamilyId) -> bool) -> Result<Taken, StoreError> {
         let mut state = self.0.state.lock().await;
         state.waiting.entry(side).or_default();
+        if let Some((_, asked)) = side.and_then(|side| state.wakes.get_mut(&side)) {
+            *asked = false;
+        }
         let changed = self.0.store.changed().await?;
         if changed {
             for (family, position) in self.0.store.positions().await? {

@@ -37,6 +37,8 @@ pub(crate) struct Role {
     pub(crate) behind: crate::activity::Behind,
     /// What's asked of each checkout.
     pub(crate) files: crate::files_queue::FilesQueues,
+    /// Who each thread is shared with.
+    pub(crate) collaborators: crate::activity::Collaborators,
 }
 
 impl Role {
@@ -50,6 +52,7 @@ impl Role {
     ) -> (Self, Self) {
         let (told, behind) = (crate::activity::Told::default(), crate::activity::Behind::default());
         let asked = crate::files_queue::FilesQueues::default();
+        let shared_with = crate::activity::Collaborators::default();
         let role = |side, other: &mpsc::UnboundedSender<Event>| Self {
             side,
             other: Reach::new(other.clone()),
@@ -57,6 +60,7 @@ impl Role {
             told: told.clone(),
             behind: behind.clone(),
             files: asked.clone(),
+            collaborators: shared_with.clone(),
         };
         (role(Side::Agent, files), role(Side::Files, agents))
     }
@@ -259,6 +263,8 @@ pub(crate) mod tests {
             log.start().await.expect("starts");
             log.join(Side::Agent).await;
             log.join(Side::Files).await;
+            log.wakes(Side::Agent, agent_events.clone()).await;
+            log.wakes(Side::Files, files_events.clone()).await;
             let (agents_role, files_role) = Role::pair(&log, &agent_events, &files_events);
             let mut agent =
                 Core::load_behind(front.clone(), store.clone(), ActorId(1), data.path(), agent_events, Some(agents_role))
@@ -493,6 +499,36 @@ pub(crate) mod tests {
             pair.settle().await;
             assert_eq!(pair.since(before), ["prompt", "created meanwhile.txt"], "what's recorded late shows under the new turn");
             assert!(pair.agent.parked.is_empty());
+            pair.agree().await;
+        });
+    }
+
+    #[test]
+    fn who_a_thread_is_shared_with_is_known_to_both_sides() {
+        on_a_deep_stack(|| async {
+            let pair = Pair::start().await;
+            // As the server's listing tells the agent's side.
+            pair.agent.collaborators.set(pair.thread, vec!["bob".to_owned()]);
+            assert!(pair.files.collaborators.has(pair.thread, "bob"), "the files' side takes a collaborator's edits");
+        });
+    }
+
+    #[test]
+    fn a_side_that_commits_gives_the_other_a_turn() {
+        on_a_deep_stack(|| async {
+            let mut pair = Pair::start().await;
+            let _prompt = pair.hook("UserPromptSubmit", json!({"prompt": "write it"}));
+            pair.settle().await;
+            let before = pair.log().len();
+
+            // A change the files' side finds by itself, as a watcher's or a
+            // browser's edit is: no hook has the agent's side take a turn.
+            std::fs::write(pair.root.join("found.txt"), "by the person\n").expect("writes");
+            let checkout = *pair.files.checkouts.keys().next().expect("its checkout");
+            pair.files.rescan(checkout).await.expect("records it");
+            assert!(pair.since(before).is_empty(), "the agent's side has yet to take it in");
+            assert_eq!(pair.agent_turns().await, 1, "it's given a turn for it, once");
+            assert_eq!(pair.since(before), ["created found.txt"]);
             pair.agree().await;
         });
     }

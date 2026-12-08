@@ -191,8 +191,7 @@ impl Core {
     /// (ADR 0016).
     async fn warn_of_others_work(&self, source: ThreadId, thread: ThreadId) {
         let record = &self.threads[&source];
-        let others =
-            record.owner != self.own_user(source) || self.collaborators.get(&source).is_some_and(|people| !people.is_empty());
+        let others = record.owner != self.own_user(source) || !self.collaborators.of(source).is_empty();
         if others {
             let owner = if record.owner.is_empty() { "someone else".to_owned() } else { record.owner.clone() };
             self.notify(
