@@ -1,0 +1,1 @@
+- A machine restored from a backup that pulls what it had sent since, before writing anything new, now recovers its work in a fork as well. Its checkout used to stop recording the files it had changed, with "does not descend from … the actor's previous delta" in the daemon's log.

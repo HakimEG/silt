@@ -714,6 +714,18 @@ fn resume_here_uses_the_current_clone() {
 
 #[test]
 fn a_client_restored_from_a_backup_recovers_its_work_in_a_fork() {
+    restored_from_a_backup(false);
+}
+
+/// The same when the restored machine pulls what it had sent before the
+/// backup's time is over, and only then writes: nothing it pushes collides
+/// with the server's history, yet its checkout is older than its log.
+#[test]
+fn a_restored_client_that_pulled_first_still_recovers_its_work_in_a_fork() {
+    restored_from_a_backup(true);
+}
+
+fn restored_from_a_backup(pulls_first: bool) {
     let world = world();
     let (laptop, home) = (&world.laptop, &world.home);
     laptop.silt(&["claude"]);
@@ -743,6 +755,12 @@ fn a_client_restored_from_a_backup_recovers_its_work_in_a_fork() {
     fs::remove_dir_all(&laptop.silt_home).expect("remove");
     copy_dir(&backup, &laptop.silt_home);
     laptop.silt(&["daemon", "start"]);
+    if pulls_first {
+        assert!(
+            eventually(|| laptop.stdout(&["diff", &thread]).contains("+fn synced() {}")),
+            "the restored machine pulls what it sent before"
+        );
+    }
     fs::write(&main, fs::read_to_string(&main).expect("read") + "fn after_restore() {}\n").expect("write");
     laptop.next_turn();
 

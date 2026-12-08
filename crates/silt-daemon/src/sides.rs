@@ -83,6 +83,11 @@ impl Reach {
         Self { events }
     }
 
+    /// That side's queue of events.
+    pub(crate) fn events(&self) -> &mpsc::UnboundedSender<Event> {
+        &self.events
+    }
+
     /// Has that side do `job` in a turn of its own, without waiting for it.
     pub(crate) fn send(&self, job: impl for<'core> FnOnce(&'core mut Core) -> Doing<'core, ()> + Send + 'static) {
         let _ = self.events.send(Event::Job(Box::new(job)));
