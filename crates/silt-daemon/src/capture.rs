@@ -117,10 +117,21 @@ pub(crate) struct Marked {
 /// late of the turn before shows under it.
 pub(crate) const PROMPT_WAIT: Duration = Duration::from_secs(2);
 
-/// A hook whose mark and answer wait for what it asked of its checkout.
+/// A hook whose answer waits for what it asked of its checkout.
 pub(crate) struct Parked {
-    marked: Marked,
+    checkout: CheckoutId,
+    session_id: String,
+    waits: Waits,
     reply: oneshot::Sender<Response>,
+}
+
+/// What a parked hook still has to do once its checkout's queue reaches it.
+enum Waits {
+    /// Record its mark, then answer.
+    ToMark(Marked),
+    /// Answer: its mark is recorded, and asked whether git rewrote the
+    /// worktree during the tool, which whoever hears the answer may read.
+    ToAnswer(Response),
 }
 
 impl Core {
@@ -150,11 +161,12 @@ impl Core {
         // What it asked of its checkout is done on the files' side, or
         // after this event. A hook that asked nothing still waits behind an
         // earlier one of its checkout, so marks stay in order.
-        let behind = self.parked.values().any(|parked| parked.marked.checkout == marked.checkout);
+        let behind = self.parked.values().any(|parked| parked.checkout == marked.checkout);
         let asked = marked.asked && (self.defers_files || self.side.is_some());
         if asked || behind || self.files.pending(marked.checkout) {
             let (waited, checkout) = (self.files.waited(), marked.checkout);
-            self.parked.insert(waited, Parked { marked, reply });
+            let session_id = marked.session_id.clone();
+            self.parked.insert(waited, Parked { checkout, session_id, waits: Waits::ToMark(marked), reply });
             if let Err(error) = self.ask_files(checkout, Work::Reached(waited)).await {
                 tracing::warn!(%error, "could not wait for what a hook asked of its checkout");
             }
@@ -168,16 +180,58 @@ impl Core {
             }
             return;
         }
-        let finished = to_response(self.capture_finish(marked).await);
-        self.answer(reply, finished);
+        self.mark_and_answer(marked, reply).await;
     }
 
     /// What `waited` for a checkout's queue is reached: a hook's mark is
     /// recorded and the hook answered.
     pub(crate) async fn reached(&mut self, waited: Waited) {
-        if let Some(Parked { marked, reply }) = self.parked.remove(&waited) {
-            let finished = to_response(self.capture_finish(marked).await);
-            self.answer(reply, finished);
+        match self.parked.remove(&waited) {
+            Some(Parked { waits: Waits::ToMark(marked), reply, .. }) => self.mark_and_answer(marked, reply).await,
+            Some(Parked { waits: Waits::ToAnswer(finished), reply, .. }) => self.answer(reply, finished),
+            None => {}
+        }
+    }
+
+    /// Records a hook's mark and answers it. A tool's or a turn's end asks
+    /// of the checkout once more as its mark is made, whether git rewrote
+    /// the worktree meanwhile: the agent's side of a daemon answers once
+    /// the files' side has recorded that too, as a diff asked for right
+    /// after the hook would otherwise not have it yet (ADR 0169).
+    async fn mark_and_answer(&mut self, marked: Marked, reply: oneshot::Sender<Response>) {
+        let (checkout, session_id) = (marked.checkout, marked.session_id.clone());
+        let ends = matches!(marked.mark, TurnMark::ToolFinished { .. } | TurnMark::Stopped);
+        let finished = to_response(self.capture_finish(marked).await);
+        if self.side == Some(Side::Agent) && ends && self.files.pending(checkout) {
+            let waited = self.files.waited();
+            self.parked.insert(waited, Parked { checkout, session_id, waits: Waits::ToAnswer(finished), reply });
+            if let Err(error) = self.ask_files(checkout, Work::Reached(waited)).await {
+                tracing::warn!(%error, "could not wait for what a hook's mark asked of its checkout");
+            }
+            return;
+        }
+        self.answer(reply, finished);
+    }
+
+    /// Answers once what was asked of the thread's checkout so far is done.
+    /// A session's end asks for a last scan of it, whose changes are that
+    /// session's: whoever hears it has ended may change the checkout next,
+    /// so the agent's side of a daemon answers once the files' side has
+    /// recorded them (ADR 0169).
+    pub(crate) async fn answer_once_recorded(&mut self, thread: ThreadId, reply: oneshot::Sender<Response>, response: Response) {
+        let asked = self
+            .checkouts
+            .iter()
+            .find(|(id, checkout)| checkout.record.thread == thread && self.files.pending(**id))
+            .map(|(id, _)| *id)
+            .filter(|_| self.side == Some(Side::Agent));
+        let Some(checkout) = asked else {
+            return self.answer(reply, response);
+        };
+        let waited = self.files.waited();
+        self.parked.insert(waited, Parked { checkout, session_id: String::new(), waits: Waits::ToAnswer(response), reply });
+        if let Err(error) = self.ask_files(checkout, Work::Reached(waited)).await {
+            tracing::warn!(%error, "could not wait for a session's last scan");
         }
     }
 
@@ -186,15 +240,11 @@ impl Core {
     /// still waiting, so the session's marks stay in order. What's found
     /// later of the turn before shows under the new one.
     pub(crate) async fn waited_enough(&mut self, waited: Waited) {
-        let Some(session) = self.parked.get(&waited).map(|parked| parked.marked.session_id.clone()) else {
+        let Some(session) = self.parked.get(&waited).map(|parked| parked.session_id.clone()) else {
             return;
         };
-        let mut earlier: Vec<Waited> = self
-            .parked
-            .iter()
-            .filter(|(id, parked)| **id <= waited && parked.marked.session_id == session)
-            .map(|(id, _)| *id)
-            .collect();
+        let mut earlier: Vec<Waited> =
+            self.parked.iter().filter(|(id, parked)| **id <= waited && parked.session_id == session).map(|(id, _)| *id).collect();
         earlier.sort();
         for waited in earlier {
             self.reached(waited).await;

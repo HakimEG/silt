@@ -1665,7 +1665,10 @@ impl Core {
                 to_response(self.send(&threads, project.as_deref(), server.as_deref()).await)
             }
             Request::EndSession { thread } => match self.find_thread(&thread) {
-                Ok(thread) => to_response(self.end_session(thread).await),
+                Ok(thread) => {
+                    let ended = to_response(self.end_session(thread).await);
+                    return self.answer_once_recorded(thread, reply, ended).await;
+                }
                 Err(error) => Response::error(error),
             },
             Request::CloneOf { thread } => to_response(self.find_thread(&thread).and_then(|thread| self.clone_of(thread))),
