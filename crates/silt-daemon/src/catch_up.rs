@@ -172,7 +172,11 @@ impl Core {
             for (id, record) in stored {
                 let held = self.checkouts.get(&id).map(|checkout| &checkout.record);
                 if held != Some(&record) && record.path.exists() && self.threads.contains_key(&record.thread) {
-                    self.start_checkout(record, BTreeMap::new())?;
+                    // One row that can't be held, as when its clone is
+                    // gone, doesn't keep the rest from being read.
+                    if let Err(error) = self.start_checkout(record, BTreeMap::new()) {
+                        warn!(%error, checkout = %id, "could not take on a checkout the files' side holds");
+                    }
                 }
             }
         }

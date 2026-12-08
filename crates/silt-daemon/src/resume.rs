@@ -282,7 +282,7 @@ impl Core {
         let checkout_id = self.attach_checkout(thread, &checkout_path, !here).await?;
         self.materialize(checkout_id).await?;
 
-        let restored = self.restore_session(thread, family, &checkout_path, as_fork, target).await?;
+        let restored = self.restore_session(thread, family, (checkout_id, &checkout_path), as_fork, target).await?;
         let (agent, agent_cwd, start) = match restored {
             Some(restored) => (Some(restored.agent), restored.agent_cwd, Some(restored.start)),
             None => (target, checkout_path.clone(), None),
@@ -613,16 +613,20 @@ impl Core {
         &mut self,
         thread: ThreadId,
         family_id: FamilyId,
-        checkout: &Path,
+        (checkout_id, checkout): (CheckoutId, &Path),
         as_fork: bool,
         target: Option<&'static dyn Agent>,
     ) -> Result<Option<Restored>, CoreError> {
-        // Sessions are the agent's side's (ADR 0169).
+        // Sessions are the agent's side's (ADR 0169). The checkout is
+        // named by who attached it: the agent's side may not have read its
+        // row yet.
         if self.side == Some(crate::log_hub::Side::Files) {
             let checkout = checkout.to_owned();
             return self
                 .on_agent(move |agents| {
-                    Box::pin(async move { agents.restore_session(thread, family_id, &checkout, as_fork, target).await })
+                    Box::pin(
+                        async move { agents.restore_session(thread, family_id, (checkout_id, &checkout), as_fork, target).await },
+                    )
                 })
                 .await?;
         }
@@ -651,12 +655,6 @@ impl Core {
             })
             .unwrap_or_default();
         let agent_cwd = if relative.as_os_str().is_empty() { checkout.to_owned() } else { checkout.join(relative) };
-        let checkout_id = self
-            .checkouts
-            .values()
-            .find(|candidate| candidate.record.path == checkout && candidate.record.thread == thread)
-            .map(|candidate| candidate.record.id)
-            .expect("attached above");
         let same = if target.id() == source.id() {
             let recorded = self.recorded_session(family_id, &history, &session, as_fork, target).await?;
             let recorded = recorded.checked().map_err(|source| CoreError::Agent { doing: "restore the session", source })?;
