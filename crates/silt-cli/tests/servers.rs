@@ -120,11 +120,7 @@ fn signing_in_by_approving_the_device_in_the_browser() {
     assert_eq!(String::from_utf8_lossy(&approved.stdout), "200", "the device is approved");
 
     assert!(login.wait().expect("waits").success(), "the login signed in");
-    let status = common::silt_command()
-        .args(["auth", "status"])
-        .env("SILT_HOME", &silt_home)
-        .output()
-        .expect("status runs");
+    let status = common::silt_command().args(["auth", "status"]).env("SILT_HOME", &silt_home).output().expect("status runs");
     let said = String::from_utf8_lossy(&status.stdout);
     assert!(status.status.success() && said.contains(&server.url), "signed in to the server: {said}");
 }
